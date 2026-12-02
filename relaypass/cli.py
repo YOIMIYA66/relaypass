@@ -44,6 +44,12 @@ STATE_EXIT_CODES: dict[str, int] = {
 }
 
 
+class _RelayArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse's default sys.exit(2) would collide with the need_input exit code.
+        raise RelayError("invalid_args", message)
+
+
 def _read_text_arg(inline: str | None, file_path: str | None, label: str) -> str | None:
     if inline and file_path:
         raise RelayError("conflicting_args", f"Specify either --{label} or --{label}-file, not both")
@@ -65,7 +71,11 @@ def _add_common_store_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--config", type=Path, default=None, help="Explicit .relaypass.toml config file path")
     p.add_argument("--profile", default=None, help="Named profile from .relaypass.toml or ~/.config/relaypass/config.toml")
-    p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output (default: compact indented JSON)")
+    p.add_argument(
+        "--pretty",
+        action="store_true",
+        help="Pretty-print indented JSON output (default: compact single-line JSON)",
+    )
     p.add_argument("-q", "--quiet", action="store_true", default=None, help="Suppress stderr progress updates")
 
 
@@ -86,19 +96,19 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--allow-commit",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="Allow git HEAD to advance during worker execution (default: forbidden)",
     )
     p.add_argument(
         "--allow-opaque",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="Allow opaque/black-box model aliases such as Qoder Ultimate/Auto/Sonus",
     )
     p.add_argument(
         "--allow-non-git",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="Opt out of fail-closed git requirement when running in a non-git directory",
     )
@@ -117,25 +127,27 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _RelayArgumentParser(
         prog="relaypass",
         description="Cross-platform multi-agent CLI collaboration, handoff, and mechanical safety gate relay.",
     )
     parser.add_argument("--version", action="version", version=f"relaypass {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_RelayArgumentParser)
 
     # probe
     p_probe = sub.add_parser("probe", help="Inspect installed official CLI backends")
     p_probe.add_argument("--backend", action="append", default=[], help="Specific backend(s) to probe")
     p_probe.add_argument("--binary", default=None, help="Explicit binary path (valid with single --backend)")
+    p_probe.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
 
     # config
     p_cfg = sub.add_parser("config", help="Inspect resolved .relaypass.toml and global config profiles")
-    cfg_sub = p_cfg.add_subparsers(dest="config_command", required=True)
+    cfg_sub = p_cfg.add_subparsers(dest="config_command", required=True, parser_class=_RelayArgumentParser)
     p_cfg_show = cfg_sub.add_parser("show", help="Show loaded config files, available profiles, and merged values")
     p_cfg_show.add_argument("--cwd", type=Path, default=None, help="Repository directory to check for .relaypass.toml")
     p_cfg_show.add_argument("--config", type=Path, default=None, help="Explicit TOML config path")
     p_cfg_show.add_argument("--profile", default=None, help="Profile name to resolve")
+    p_cfg_show.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
 
     # start
     p_start = sub.add_parser("start", help="Start a delegated worker or readonly job")
@@ -168,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--model", default=None, help="Reviewer model (e.g. Kimi-K3.1-Pro)")
     p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
     p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
-    p_rev.add_argument("--allow-opaque", action="store_true", default=None)
+    p_rev.add_argument("--allow-opaque", action=argparse.BooleanOptionalAction, default=None)
     p_rev.add_argument("--timeout", type=int, default=None)
     p_rev.add_argument("--binary", default=None, help="Explicit reviewer executable path")
 
@@ -250,8 +262,11 @@ def _ensure_utf8_stdio() -> None:
             pass
 
 
-def _emit(data: dict[str, Any]) -> None:
-    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+def _emit(data: dict[str, Any], *, pretty: bool = False) -> None:
+    if pretty:
+        payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    else:
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
     try:
         sys.stdout.write(payload)
     except UnicodeEncodeError:
@@ -262,19 +277,22 @@ def _emit(data: dict[str, Any]) -> None:
 def main(argv: list[str] | None = None) -> int:
     _ensure_utf8_stdio()
     parser = build_parser()
-    args = parser.parse_args(argv)
+    pretty = False
 
     try:
+        args = parser.parse_args(argv)
+        pretty = bool(getattr(args, "pretty", False))
+
         if args.command == "probe":
             bins = {args.backend[0]: args.binary} if (args.binary and len(args.backend) == 1) else None
             out = probe_backends(args.backend or None, binaries=bins)
-            _emit(out)
+            _emit(out, pretty=pretty)
             return 0
 
         if args.command == "config":
             if args.config_command == "show":
                 out = resolve_config(cwd=args.cwd, profile=args.profile, config_path=args.config)
-                _emit(out)
+                _emit(out, pretty=pretty)
                 return 0
             raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
@@ -401,7 +419,13 @@ def main(argv: list[str] | None = None) -> int:
                 forbid_commit=bool(merged["forbid_commit"]),
                 allow_opaque=bool(merged["allow_opaque"]),
                 allow_non_git=bool(merged["allow_non_git"]),
-                enforce_verify=bool(merged["enforce_verify"]),
+                # Explicit CLI --no-enforce-verify must beat a job's stored enforce_verify=True;
+                # config true forces verification, config default defers (None) to the job on resume.
+                enforce_verify=(
+                    args.enforce_verify
+                    if args.enforce_verify is not None
+                    else (True if merged["enforce_verify"] else None)
+                ),
                 use_worktree=bool(merged["worktree"]),
                 quiet=bool(merged["quiet"]),
                 max_fix_rounds=int(merged["max_fix_rounds"]),
@@ -422,14 +446,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise RelayError("unknown_command", f"Unsupported command: {args.command}")
 
-        _emit(out)
+        _emit(out, pretty=pretty)
         return STATE_EXIT_CODES.get(str(out.get("state") or ""), 0)
 
     except RelayError as exc:
-        _emit({"error": exc.to_dict()})
+        _emit({"error": exc.to_dict()}, pretty=pretty)
         return 1
     except Exception as exc:  # pragma: no cover - defensive top-level boundary
-        _emit({"error": {"code": "unexpected_error", "message": str(exc)}})
+        _emit({"error": {"code": "unexpected_error", "message": str(exc)}}, pretty=pretty)
         return 1
 
 

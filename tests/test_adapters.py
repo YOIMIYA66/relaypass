@@ -215,3 +215,78 @@ def test_codex_claude_copilot_argv_and_parsers(tmp_path: Path):
     with pytest.raises(RelayError) as exc_unk:
         get_adapter("does-not-exist")
     assert exc_unk.value.code == "unknown_backend"
+
+
+def test_qoder_probe_isolates_quick_call_failures(monkeypatch: pytest.MonkeyPatch):
+    from relaypass.runner import probe_backends
+
+    adapter = qoder_mod.QoderAdapter()
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    help_txt = " ".join(f"--{flag}" for flag in qoder_mod.REQUIRED_FLAGS)
+
+    for failing_arg in ("--version", "--help", "--list-models"):
+        def flaky(exe, *args, _failing=failing_arg):
+            if args == (_failing,):
+                raise RelayError("qoder_probe_failed", f"qodercli {_failing} exited 1: boom")
+            if args == ("--version",):
+                return "1.1.103"
+            if args == ("--help",):
+                return help_txt
+            return "MODEL\nGLM-5.4\n"
+
+        monkeypatch.setattr(qoder_mod, "_quick_call", flaky)
+        res = adapter.probe()
+        assert res["backend"] == "qoder"
+        assert res["available"] is False
+        assert res["binary"] == "qodercli.exe"
+        assert "boom" in res["error"]
+
+        # One failing sub-invocation must not crash probing of other backends.
+        out = probe_backends(["qoder", "fake"])
+        assert out["backends"]["qoder"]["available"] is False
+        assert out["backends"]["fake"]["available"] is True
+
+
+@pytest.mark.parametrize("tools_field", [{}, {"tools": []}])
+def test_qoder_run_round_warns_when_init_omits_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tools_field: dict
+):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+    init_event = {
+        "type": "system",
+        "subtype": "init",
+        "session_id": sid,
+        "model": "Kimi-K3.1-Pro",
+        "permissionMode": "dontAsk",
+        **tools_field,
+    }
+    stdout = "\n".join([
+        json.dumps(init_event),
+        json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": sid,
+            "result": "Reviewed.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: ok",
+            "modelUsage": {"kmodel_latest": {"inputTokens": 10}},
+        }),
+    ])
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(qoder_mod, "_find_transcript", lambda s: None)
+    monkeypatch.setattr(
+        qoder_mod,
+        "run_cli",
+        lambda *a, **kw: RunOutput(exit_code=0, stdout=stdout, stderr="", duration_ms=50),
+    )
+    res = adapter.run_round(
+        prompt="review",
+        cwd=tmp_path,
+        role="reviewer",
+        model="Kimi-K3.1-Pro",
+        effort=None,
+        resume_session_id=None,
+        round_dir=tmp_path,
+        timeout=60,
+    )
+    assert any("omitted tools list" in w for w in res.warnings)

@@ -298,3 +298,50 @@ def test_duplicate_job_id_with_worktree_fails_and_preserves_existing_worktree(
     rc3, res3 = _run_cli(["cancel", "--state-dir", str(state), "dup-1"], capsys)
     assert rc3 == 0 and res3["cancellation"]["worktree_removed"] is True
     assert not wt_path.exists()
+
+
+@pytest.mark.parametrize(
+    "toml_text,expected_code",
+    [
+        ('[defaults]\nallow_commit = "false"\n', "config_invalid_type"),
+        ("[defaults]\nforbid_commit = 1\n", "config_invalid_type"),
+        ('[defaults]\ntimeout = "900"\n', "config_invalid_type"),
+        ("[defaults]\ntimeout = 0\n", "config_invalid_type"),
+        ("[defaults]\nmax_concurrent = true\n", "config_invalid_type"),
+        ("[defaults]\nmax_fix_rounds = -1\n", "config_invalid_type"),
+        ("[defaults]\nbackend = 42\n", "config_invalid_type"),
+        ("[defaults]\nenforce_verify = 0\n", "config_invalid_type"),
+        ("[default]\nbackend = \"fake\"\n", "config_unknown_key"),
+        ("stray_key = 1\n", "config_unknown_key"),
+        ('defaults = "oops"\n', "config_invalid_type"),
+        ("[profiles]\nfast = \"oops\"\n", "config_invalid_type"),
+        ("[profiles.fast]\ntimeout = true\n", "config_invalid_type"),
+    ],
+)
+def test_strict_toml_validation_fails_closed(tmp_path: Path, toml_text: str, expected_code: str):
+    cfg = tmp_path / "bad.toml"
+    cfg.write_text(toml_text, encoding="utf-8")
+    with pytest.raises(RelayError) as exc:
+        resolve_config(config_path=cfg, profile="fast")
+    assert exc.value.code == expected_code
+
+
+def test_strict_toml_accepts_valid_scalars(tmp_path: Path):
+    cfg = tmp_path / "good.toml"
+    cfg.write_text(
+        "[defaults]\nallow_commit = true\nmax_fix_rounds = 0\ntimeout = 900\nbackend = \"fake\"\n",
+        encoding="utf-8",
+    )
+    res = resolve_config(config_path=cfg)["resolved"]
+    assert res["forbid_commit"] is False
+    assert res["max_fix_rounds"] == 0
+    assert res["timeout"] == 900
+    assert res["backend"] == "fake"
+
+
+def test_config_show_reports_invalid_config_as_json_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    cfg = tmp_path / "typo.toml"
+    cfg.write_text('[default]\nbackend = "fake"\n', encoding="utf-8")
+    rc, out = _run_cli(["config", "show", "--config", str(cfg)], capsys)
+    assert rc == 1
+    assert out["error"]["code"] == "config_unknown_key"

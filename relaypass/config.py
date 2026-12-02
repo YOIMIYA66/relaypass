@@ -37,6 +37,10 @@ SCALAR_KEYS = frozenset({
 
 LIST_KEYS = frozenset({"allow", "deny", "audit_logs", "verify_cmds"})
 
+BOOL_KEYS = frozenset({"forbid_commit", "allow_opaque", "allow_non_git", "enforce_verify", "worktree", "quiet"})
+INT_KEYS = frozenset({"max_fix_rounds", "max_concurrent", "timeout"})
+STR_KEYS = frozenset({"backend", "model", "effort", "reviewer_backend", "reviewer_model", "reviewer_effort", "state_dir"})
+
 KEY_ALIASES: dict[str, str] = {
     "audit_log_unchanged": "audit_logs",
     "verify_cmd": "verify_cmds",
@@ -101,6 +105,19 @@ def _normalize_section(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
     for k, v in raw.items():
         key = KEY_ALIASES.get(k, k)
         if key in SCALAR_KEYS:
+            if key in BOOL_KEYS:
+                if not isinstance(v, bool):
+                    raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a boolean (true/false)")
+            elif key in INT_KEYS:
+                minimum = 0 if key == "max_fix_rounds" else 1
+                if isinstance(v, bool) or not isinstance(v, int) or v < minimum:
+                    raise RelayError(
+                        "config_invalid_type",
+                        f"Config key {k!r} in {source} must be an integer >= {minimum}",
+                    )
+            elif key in STR_KEYS:
+                if not isinstance(v, str):
+                    raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a string")
             out[key] = v
         elif key in LIST_KEYS:
             if isinstance(v, str):
@@ -110,7 +127,9 @@ def _normalize_section(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
             else:
                 raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a list of strings")
         elif key == "allow_commit":
-            out["forbid_commit"] = not bool(v)
+            if not isinstance(v, bool):
+                raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a boolean (true/false)")
+            out["forbid_commit"] = not v
         else:
             raise RelayError("config_unknown_key", f"Unknown config key {k!r} in {source}")
     return out
@@ -159,18 +178,30 @@ def resolve_config(
     for path in candidates:
         data = _load_toml(path)
         loaded_files.append(str(path))
+        unknown = sorted(set(data) - {"defaults", "profiles"})
+        if unknown:
+            raise RelayError(
+                "config_unknown_key",
+                f"Unknown top-level config key(s) in {path}: {', '.join(unknown)} (expected 'defaults' or 'profiles')",
+            )
         defaults_sec = data.get("defaults")
-        if isinstance(defaults_sec, dict):
+        if defaults_sec is not None:
+            if not isinstance(defaults_sec, dict):
+                raise RelayError("config_invalid_type", f"[defaults] in {path} must be a TOML table")
             _apply_layer(merged, _normalize_section(defaults_sec, source=f"{path}[defaults]"))
         profiles_sec = data.get("profiles")
-        if isinstance(profiles_sec, dict):
-            for pname in profiles_sec:
+        if profiles_sec is not None:
+            if not isinstance(profiles_sec, dict):
+                raise RelayError("config_invalid_type", f"[profiles] in {path} must be a TOML table")
+            for pname, psec in profiles_sec.items():
+                if not isinstance(psec, dict):
+                    raise RelayError("config_invalid_type", f"Profile {pname!r} in {path} must be a TOML table")
                 available_profiles.add(str(pname))
             if profile and profile in profiles_sec:
-                psec = profiles_sec[profile]
-                if not isinstance(psec, dict):
-                    raise RelayError("config_invalid_type", f"Profile {profile!r} in {path} must be a TOML table")
-                _apply_layer(merged, _normalize_section(psec, source=f"{path}[profiles.{profile}]"))
+                _apply_layer(
+                    merged,
+                    _normalize_section(profiles_sec[profile], source=f"{path}[profiles.{profile}]"),
+                )
                 profile_found = True
 
     if profile and not profile_found:

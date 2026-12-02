@@ -663,7 +663,7 @@ def run_cycle(
     forbid_commit: bool = True,
     allow_opaque: bool = False,
     allow_non_git: bool = False,
-    enforce_verify: bool = False,
+    enforce_verify: bool | None = None,
     use_worktree: bool = False,
     quiet: bool = False,
     max_fix_rounds: int = 1,
@@ -707,7 +707,7 @@ def run_cycle(
             forbid_commit=forbid_commit,
             allow_opaque=allow_opaque,
             allow_non_git=allow_non_git,
-            enforce_verify=enforce_verify,
+            enforce_verify=bool(enforce_verify),
             use_worktree=use_worktree,
             quiet=quiet,
             timeout=timeout,
@@ -723,7 +723,8 @@ def run_cycle(
     while True:
         job = store.load_job(active_job_id)
         eff_verify_cmds = list(verify_cmds) if verify_cmds else list(job.get("verify_cmds") or [])
-        eff_enforce = bool(enforce_verify or job.get("enforce_verify"))
+        # None means "not explicitly overridden": defer to the job's stored setting on resume.
+        eff_enforce = bool(job.get("enforce_verify")) if enforce_verify is None else bool(enforce_verify)
 
         # Optional mechanical pre-review verification gate: fail fast before spending reviewer credits.
         if eff_enforce and eff_verify_cmds:

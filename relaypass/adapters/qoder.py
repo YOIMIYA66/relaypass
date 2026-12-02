@@ -256,11 +256,14 @@ class QoderAdapter(BackendAdapter):
             exe = _resolve_binary(binary)
         except RelayError as exc:
             return {"backend": self.name, "available": False, "error": exc.message}
-        version = _quick_call(exe, "--version")
-        help_txt = _quick_call(exe, "--help")
-        flags = set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt))
-        missing = sorted(set(REQUIRED_FLAGS) - flags)
-        models = _parse_listed_models(_quick_call(exe, "--list-models"))
+        try:
+            version = _quick_call(exe, "--version")
+            help_txt = _quick_call(exe, "--help")
+            flags = set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt))
+            missing = sorted(set(REQUIRED_FLAGS) - flags)
+            models = _parse_listed_models(_quick_call(exe, "--list-models"))
+        except RelayError as exc:
+            return {"backend": self.name, "available": False, "binary": exe, "error": exc.message}
         return {
             "backend": self.name,
             "available": not missing,
@@ -412,6 +415,8 @@ class QoderAdapter(BackendAdapter):
                 "qoder_tool_leak",
                 f"Disallowed tools offered by qodercli in role={role}: {leaked}",
             )
+        if deny_t and not parsed["offered_tools"]:
+            warnings.append("Qoder init event omitted tools list; could not verify disallowed proxy tools")
 
         # Cross-check native key & reasoning effort against Qoder's own transcript
         transcript_path: str | None = None

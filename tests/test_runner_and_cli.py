@@ -559,3 +559,198 @@ def test_reply_and_review_revalidate_job_state_under_their_slot(tmp_path: Path, 
         assert exc.value.code == "job_terminal"
         assert store.load_job(jid)["state"] == "cancelled"
         assert store.get_active_slot(jid) is None
+
+
+def test_invalid_cli_args_return_exit1_json_invalid_args_not_exit2(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    bad_argvs = [
+        [],  # missing subcommand
+        ["start", "--brief", "x"],  # missing required --cwd
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--bogus"],  # unknown flag
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--max-fix-rounds", "abc"],  # bad int
+        ["jobs", "--limit", "abc"],
+        ["status"],  # missing positional job_id
+    ]
+    for argv in bad_argvs:
+        rc, res = _run_cli(argv, capsys)
+        assert rc == 1, (argv, rc)
+        assert res["error"]["code"] == "invalid_args", (argv, res)
+
+
+def test_pretty_flag_controls_compact_vs_indented_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    state = str(tmp_path / "state")
+    rc = cli_main(["jobs", "--state-dir", state])
+    compact = capsys.readouterr().out
+    assert rc == 0
+    assert len(compact.strip().splitlines()) == 1
+    assert json.loads(compact)["jobs"] == []
+
+    rc = cli_main(["jobs", "--state-dir", state, "--pretty"])
+    pretty = capsys.readouterr().out
+    assert rc == 0
+    assert len(pretty.splitlines()) > 1
+    assert '\n  "' in pretty
+    assert json.loads(pretty) == json.loads(compact)
+
+
+def test_no_allow_commit_overrides_toml_allow_commit_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    cfg = tmp_path / "allow_commit.toml"
+    cfg.write_text("[defaults]\nallow_commit = true\n", encoding="utf-8")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+            "git_commit": "worker commit",
+            "response": "Done.\nRELAY_STATUS: DONE",
+        }),
+    )
+
+    def run_start(label: str, extra: list[str]) -> tuple[int, dict]:
+        repo = tmp_path / f"repo-{label}"
+        _init_repo(repo)
+        return _run_cli(
+            [
+                "start",
+                "--quiet",
+                "--config",
+                str(cfg),
+                "--state-dir",
+                str(tmp_path / f"state-{label}"),
+                "--cwd",
+                str(repo),
+                "--backend",
+                "fake",
+                "--allow",
+                "src/calc.py",
+                "--brief",
+                "Fix add()",
+            ]
+            + extra,
+            capsys,
+        )
+
+    # TOML allow_commit = true alone permits the commit.
+    rc1, res1 = run_start("a", [])
+    assert rc1 == 0
+    assert res1["state"] == "awaiting_review"
+
+    # Explicit --no-allow-commit must override the TOML true and fail closed.
+    rc2, res2 = run_start("b", ["--no-allow-commit"])
+    assert rc2 == 5
+    assert res2["state"] == "gate_failed"
+    assert any("Unauthorized git commit" in v for v in res2["last_round"]["gate"]["violations"])
+
+
+def test_resume_cycle_no_enforce_verify_overrides_job_stored_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    failing_verify = 'python -B -c "import sys; sys.exit(1)"'
+
+    def start_paused_job(script_name: str) -> dict:
+        script = tmp_path / script_name
+        script.write_text(
+            json.dumps([{
+                "session_id": "sess-ovr-001",
+                "response": "Question?\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: proceed?",
+            }]),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+        rc, res = _run_cli(
+            [
+                "cycle",
+                "--quiet",
+                "--state-dir",
+                str(state),
+                "--cwd",
+                str(repo),
+                "--backend",
+                "fake",
+                "--allow",
+                "src/calc.py",
+                "--verify-cmd",
+                failing_verify,
+                "--enforce-verify",
+                "--brief",
+                "Fix add()",
+            ],
+            capsys,
+        )
+        assert rc == 2
+        assert res["state"] == "need_input"
+        assert JobStore(state).load_job(res["job_id"])["enforce_verify"] is True
+        return res
+
+    resume_script = tmp_path / "resume_ok.json"
+    resume_script.write_text(
+        json.dumps([
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Done.\nRELAY_STATUS: DONE",
+            },
+            {
+                "expect_role": "reviewer",
+                "expect_resume": False,
+                "response": "Clean.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: ok",
+            },
+        ]),
+        encoding="utf-8",
+    )
+
+    # Explicit --no-enforce-verify beats the job's stored enforce_verify=True: verify gate skipped.
+    res1 = start_paused_job("pause1.json")
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(resume_script))
+    rc2, res2 = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--resume-job",
+            res1["job_id"],
+            "--message",
+            "Yes, proceed.",
+            "--no-enforce-verify",
+            "--max-fix-rounds",
+            "0",
+        ],
+        capsys,
+    )
+    assert rc2 == 0
+    assert res2["state"] == "ready_for_final_review"
+    assert res2["last_verify"] is None
+
+    # Without an explicit flag, the job's stored enforce_verify=True still runs the (failing) verify gate.
+    res3 = start_paused_job("pause2.json")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps([{
+            "expect_resume": True,
+            "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+            "response": "Done.\nRELAY_STATUS: DONE",
+        }]),
+    )
+    rc4, res4 = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--resume-job",
+            res3["job_id"],
+            "--message",
+            "Yes, proceed.",
+            "--max-fix-rounds",
+            "0",
+        ],
+        capsys,
+    )
+    assert rc4 == 6
+    assert res4["state"] == "verify_failed"
+    assert res4["last_verify"]["passed"] is False
