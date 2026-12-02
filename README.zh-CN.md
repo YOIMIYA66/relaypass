@@ -50,7 +50,7 @@
 </p>
 
 <p align="center">
-  <sub>由 <a href="https://github.com/tt-a1i/archify">Archify</a> 基于源码实证生成并校验 · <a href="docs/assets/workflow-zh.html">独立交互式 HTML 图表</a></sub>
+  <sub>交互式流程图：<a href="docs/assets/workflow-zh.html">docs/assets/workflow-zh.html</a></sub>
 </p>
 
 ---

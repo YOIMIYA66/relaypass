@@ -50,7 +50,7 @@ Modern AI engineering rarely uses just one model: you plan with a Coordinator (e
 </p>
 
 <p align="center">
-  <sub>Source-backed workflow diagram generated & validated with <a href="https://github.com/tt-a1i/archify">Archify</a> · <a href="docs/assets/workflow.html">Standalone interactive HTML</a></sub>
+  <sub>Interactive workflow diagram: <a href="docs/assets/workflow.html">docs/assets/workflow.html</a></sub>
 </p>
 
 ---
