@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 837 660" data-reader-fit="width-first" data-layout-contract="readable-v2" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-preset="classic" data-quality-profile="showcase" data-node-ui="" xmlns="http://www.w3.org/2000/svg" width="837" height="660" data-theme="dark" data-archify-bake="static">
-        <title id="archify-diagram-title">agent-relay 双复核委派闭环架构</title>
+<svg viewBox="0 0 853 660" data-reader-fit="width-first" data-layout-contract="readable-v2" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-preset="classic" data-quality-profile="showcase" data-node-ui="" xmlns="http://www.w3.org/2000/svg" width="853" height="660" data-theme="dark" data-archify-bake="static">
+        <title id="archify-diagram-title">relaypass 多 Agent 协作与机械门禁闭环</title>
         <desc id="archify-diagram-description">由 Archify 生成的工作流图。</desc>
         <style><![CDATA[
 /*
@@ -317,7 +317,7 @@ svg[data-preset="blueprint"][data-relationship-preview-active] [data-relationshi
 .c-region { fill: rgba(251, 191, 36, 0.05); stroke: #fbbf24; stroke-dasharray: 8,4; }
 .c-lane { fill: rgba(15, 23, 42, 0.22); stroke: #334155; stroke-dasharray: 6,6; }
 svg[data-theme="dark"] { --bg: #020617; --grid: #1e293b; --canvas-dot: rgba(148, 163, 184, 0.16); --text: #ffffff; --text-muted: #94a3b8; --text-dim: #475569; --text-faint: #7d8da1; --panel: rgba(15, 23, 42, 0.5); --panel-border: #1e293b; --lane-fill: rgba(15, 23, 42, 0.22); --lane-stroke: #334155; --arrow: #94a3b8; --arrow-emphasis: #34d399; --arrow-security: #e28295; --arrow-dashed: #9d8df1; --edge-label: #94a3b8; --mask: #0f172a; --frontend-fill: rgba(8, 51, 68, 0.4); --frontend-stroke: #22d3ee; --backend-fill: rgba(6, 78, 59, 0.4); --backend-stroke: #34d399; --database-fill: rgba(76, 29, 149, 0.4); --database-stroke: #a78bfa; --cloud-fill: rgba(120, 53, 15, 0.3); --cloud-stroke: #fbbf24; --security-fill: rgba(136, 19, 55, 0.4); --security-stroke: #fb7185; --messagebus-fill: rgba(251, 146, 60, 0.3); --messagebus-stroke: #fb923c; --external-fill: rgba(30, 41, 59, 0.5); --external-stroke: #94a3b8; --toolbar-bg: rgba(15, 23, 42, 0.8); --toolbar-border: #334155; --toolbar-text: #e2e8f0; --toolbar-hover: rgba(15, 23, 42, 0.95); --toolbar-menu-bg: #0f172a; }
-]]></style><rect class="archify-bake-background" x="0" y="0" width="837" height="660" fill="#020617"/><!-- Definitions -->
+]]></style><rect class="archify-bake-background" x="0" y="0" width="853" height="660" fill="#020617"/><!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
             <polygon points="0 0, 10 3.5, 0 7" class="m-default" />
@@ -359,23 +359,23 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Swimlanes -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="777" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="789" height="106" rx="10" class="c-lane" stroke-width="1"/>
         <text x="54" y="74" class="t-muted" font-size="10" font-weight="600">01 / 协调者与人类拍板</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="178" width="777" height="106" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="200" class="t-muted" font-size="10" font-weight="600">02 / agent-relay 编排引擎</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="178" width="789" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="200" class="t-muted" font-size="10" font-weight="600">02 / relaypass 协作引擎</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="304" width="777" height="106" rx="10" class="c-lane" stroke-width="1"/>
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="exception-lane" data-composition-frame-id="lane-2-exception" x="46" y="310" width="765" height="94" rx="8" class="c-security-group" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="304" width="789" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="exception-lane" data-composition-frame-id="lane-2-exception" x="46" y="310" width="777" height="94" rx="8" class="c-security-group" stroke-width="1"/>
         <text x="54" y="326" class="t-security" font-size="10" font-weight="600">EX / 机械安全与验证门禁</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" x="40" y="430" width="777" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" x="40" y="430" width="789" height="106" rx="10" class="c-lane" stroke-width="1"/>
         <text x="54" y="452" class="t-muted" font-size="10" font-weight="600">04 / 官方原生 CLI 代理</text>
 
         <!-- Phase headers -->
         <path d="M 70 35 H 266" class="a-default phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
-        <rect x="141.2" y="27" width="53.6" height="16" rx="8" class="c-mask phase-chip"/>
-        <text x="168" y="38.5" class="t-muted" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">1. 派单</text>
+        <rect x="126.8" y="27" width="82.4" height="16" rx="8" class="c-mask phase-chip"/>
+        <text x="168" y="38.5" class="t-muted" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">1. 配置与派单</text>
         <path d="M 310 35 H 506" class="a-emphasis phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
         <rect x="366.8" y="27" width="82.4" height="16" rx="8" class="c-mask phase-chip"/>
         <text x="408" y="38.5" class="t-backend" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">2. 执行与门禁</text>
@@ -394,15 +394,15 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <path data-edge-from="file_gate" data-edge-to="verify_gate" data-edge-label="门禁通过" data-edge-key="4" data-edge-id="e-gate-pass" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="536,372;592.4,372" d="M 536 372 L 592.4 372" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <path data-edge-from="worker" data-edge-to="resume" data-edge-label="NEED_INPUT" data-edge-key="5" data-edge-id="e-need-input" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="348,464;348,154" d="M 348 464 L 348 154" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
         <path data-edge-from="resume" data-edge-to="worker" data-edge-label="reply" data-edge-key="6" data-edge-id="e-reply" data-composition-routing="workflow-v2-auto" data-edge-role="return" data-composition-points="300,120;283,120;283,311;49,311;49,498;300,498" d="M 300 120 L 291 120 Q 283 120 283 128 L 283 303 Q 283 311 275 311 L 57 311 Q 49 311 49 319 L 49 490 Q 49 498 57 498 L 300 498" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
-        <path data-edge-from="reviewer" data-edge-to="autofix" data-edge-label="FAIL" data-edge-key="7" data-edge-id="e-review-fail" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="694.4,498;782.4,498;782.4,280" d="M 694.4 498 L 774.4 498 Q 782.4 498 782.4 490 L 782.4 280" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="reviewer" data-edge-to="accept" data-edge-label="PASS + 零改动" data-edge-key="8" data-edge-id="e-review-pass" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="638.4,532;638.4,552;820.4,552;820.4,120;804.4,120" d="M 638.4 532 L 638.4 544 Q 638.4 552 646.4 552 L 812.4 552 Q 820.4 552 820.4 544 L 820.4 128 Q 820.4 120 812.4 120 L 804.4 120" class="a-emphasis" data-animate="edge" style="--step:5" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="reviewer" data-edge-to="autofix" data-edge-label="FAIL" data-edge-key="7" data-edge-id="e-review-fail" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="694.4,505;782.4,505;782.4,280" d="M 694.4 505 L 774.4 505 Q 782.4 505 782.4 497 L 782.4 280" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="reviewer" data-edge-to="accept" data-edge-label="PASS + 零改动" data-edge-key="8" data-edge-id="e-review-pass" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="638.4,532;638.4,552;836.4,552;836.4,120;820.4,120" d="M 638.4 532 L 638.4 544 Q 638.4 552 646.4 552 L 828.4 552 Q 836.4 552 836.4 544 L 836.4 128 Q 836.4 120 828.4 120 L 820.4 120" class="a-emphasis" data-animate="edge" style="--step:5" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <path data-edge-from="cycle" data-edge-to="worker" data-edge-label="start" data-edge-key="9" data-edge-id="e-start" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="182,246;20,246;20,548;348,548;348,532" d="M 182 246 L 28 246 Q 20 246 20 254 L 20 540 Q 20 548 28 548 L 340 548 Q 348 548 348 540 L 348 532" class="a-emphasis" data-animate="edge" style="--step:1" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <path data-edge-from="verify_gate" data-edge-to="autofix" data-edge-label="验证失败" data-edge-key="10" data-edge-id="e-verify-fail" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="684.4,372;758.4,372;758.4,280" d="M 684.4 372 L 750.4 372 Q 758.4 372 758.4 364 L 758.4 280" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
         <path data-edge-from="verify_gate" data-edge-to="reviewer" data-edge-label="验证通过" data-edge-key="11" data-edge-id="e-verify-pass" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="638.4,406;638.4,464" d="M 638.4 406 L 638.4 464" class="a-emphasis" data-animate="edge" style="--step:4" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
 
         <!-- Nodes -->
-        <g id="node-coord" data-node-id="coord" data-node-label="协调者 Coordinator" tabindex="0" role="button" aria-label="聚焦协调者 Coordinator，规划范围与最终提交, 协调者与人类拍板 › 1. 派单" aria-pressed="false" data-node-kind="external" data-node-sublabel="规划范围与最终提交" data-node-tag="唯一 git commit 权" data-node-context="协调者与人类拍板 › 1. 派单">
-          <title>协调者 Coordinator · 规划范围与最终提交 · 协调者与人类拍板 › 1. 派单 · 唯一 git commit 权</title>
+        <g id="node-coord" data-node-id="coord" data-node-label="协调者 Coordinator" tabindex="0" role="button" aria-label="聚焦协调者 Coordinator，规划、档位配置与提交, 协调者与人类拍板 › 1. 配置与派单" aria-pressed="false" data-node-kind="external" data-node-sublabel="规划、档位配置与提交" data-node-tag=".relaypass.toml" data-node-context="协调者与人类拍板 › 1. 配置与派单">
+          <title>协调者 Coordinator · 规划、档位配置与提交 · 协调者与人类拍板 › 1. 配置与派单 · .relaypass.toml</title>
           <rect x="48" y="86" width="120" height="68" rx="8" class="c-mask"/>
           <rect x="48" y="86" width="120" height="68" rx="8" class="c-external" data-animate="node" style="--step:0" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(54 92) scale(0.6875)">
@@ -410,8 +410,8 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="108" y="119.4" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">协调者 Coordinator</text>
-          <text data-detail="context" x="108" y="134.1" class="t-muted" font-size="8" text-anchor="middle">规划范围与最终提交</text>
-        <text data-detail="fine" x="108" y="146.9" class="t-external" font-size="7" text-anchor="middle">唯一 git commit 权</text>
+          <text data-detail="context" x="108" y="134.1" class="t-muted" font-size="8" text-anchor="middle">规划、档位配置与提交</text>
+        <text data-detail="fine" x="108" y="146.9" class="t-external" font-size="7" text-anchor="middle">.relaypass.toml</text>
         </g>
 
         <g id="node-resume" data-node-id="resume" data-node-label="NEED_INPUT 续接" tabindex="0" role="button" aria-label="聚焦NEED_INPUT 续接，退出码 2 -&gt; 同会话回复, 协调者与人类拍板 › 2. 执行与门禁" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="退出码 2 -&gt; 同会话回复" data-node-tag="--resume" data-node-context="协调者与人类拍板 › 2. 执行与门禁">
@@ -429,32 +429,32 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="fine" x="348" y="144" class="t-frontend" font-size="7" text-anchor="middle">--resume</text>
         </g>
 
-        <g id="node-accept" data-node-id="accept" data-node-label="二度复核与提交" tabindex="0" role="button" aria-label="聚焦二度复核与提交，审 diff + 验证 + accept, 协调者与人类拍板 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="backend" data-node-sublabel="审 diff + 验证 + accept" data-node-tag="退出码 0" data-node-context="协调者与人类拍板 › 3. 验证、复核与提交">
-          <title>二度复核与提交 · 审 diff + 验证 + accept · 协调者与人类拍板 › 3. 验证、复核与提交 · 退出码 0</title>
-          <rect x="712.4" y="86" width="92" height="68" rx="8" class="c-mask"/>
-          <rect x="712.4" y="86" width="92" height="68" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(718.4 92) scale(0.6875)">
+        <g id="node-accept" data-node-id="accept" data-node-label="二度复核与提交" tabindex="0" role="button" aria-label="聚焦二度复核与提交，审 diff / patch + accept, 协调者与人类拍板 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="backend" data-node-sublabel="审 diff / patch + accept" data-node-tag="退出码 0 / revert" data-node-context="协调者与人类拍板 › 3. 验证、复核与提交">
+          <title>二度复核与提交 · 审 diff / patch + accept · 协调者与人类拍板 › 3. 验证、复核与提交 · 退出码 0 / revert</title>
+          <rect x="696.4" y="86" width="124" height="68" rx="8" class="c-mask"/>
+          <rect x="696.4" y="86" width="124" height="68" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(702.4 92) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="758.4" y="119" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">二度复核与提交</text>
-          <text data-detail="context" x="758.4" y="131.2" class="t-muted" font-size="6" text-anchor="middle">审 diff + 验证 + accept</text>
-        <text data-detail="fine" x="758.4" y="143.4" class="t-backend" font-size="7" text-anchor="middle">退出码 0</text>
+          <text data-node-label="" data-detail-anchor="" x="758.4" y="120.2" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">二度复核与提交</text>
+          <text data-detail="context" x="758.4" y="135.1" class="t-muted" font-size="8" text-anchor="middle">审 diff / patch + accept</text>
+        <text data-detail="fine" x="758.4" y="147.9" class="t-backend" font-size="7" text-anchor="middle">退出码 0 / revert</text>
         </g>
 
-        <g id="node-cycle" data-node-id="cycle" data-node-label="Relay Cycle" tabindex="0" role="button" aria-label="聚焦Relay Cycle，并发锁 + git 快照, agent-relay 编排引擎 › 1. 派单" aria-pressed="false" data-node-kind="backend" data-node-sublabel="并发锁 + git 快照" data-node-tag="默认上限 4 并发" data-node-context="agent-relay 编排引擎 › 1. 派单">
-          <title>Relay Cycle · 并发锁 + git 快照 · agent-relay 编排引擎 › 1. 派单 · 默认上限 4 并发</title>
+        <g id="node-cycle" data-node-id="cycle" data-node-label="Relay Cycle" tabindex="0" role="button" aria-label="聚焦Relay Cycle，并发锁 + worktree 隔离, relaypass 协作引擎 › 1. 配置与派单" aria-pressed="false" data-node-kind="backend" data-node-sublabel="并发锁 + worktree 隔离" data-node-tag="默认上限 4 并发" data-node-context="relaypass 协作引擎 › 1. 配置与派单">
+          <title>Relay Cycle · 并发锁 + worktree 隔离 · relaypass 协作引擎 › 1. 配置与派单 · 默认上限 4 并发</title>
           <rect x="182" y="212" width="92" height="68" rx="8" class="c-mask"/>
           <rect x="182" y="212" width="92" height="68" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(188 218) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="228" y="246.2" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Relay Cycle</text>
-          <text data-detail="context" x="228" y="261.1" class="t-muted" font-size="8" text-anchor="middle">并发锁 + git 快照</text>
-        <text data-detail="fine" x="228" y="273.9" class="t-backend" font-size="7" text-anchor="middle">默认上限 4 并发</text>
+          <text data-detail="context" x="228" y="259.1" class="t-muted" font-size="6.3" text-anchor="middle">并发锁 + worktree 隔离</text>
+        <text data-detail="fine" x="228" y="271.4" class="t-backend" font-size="7" text-anchor="middle">默认上限 4 并发</text>
         </g>
 
-        <g id="node-autofix" data-node-id="autofix" data-node-label="自动复修中继" tabindex="0" role="button" aria-label="聚焦自动复修中继，续接同一 Worker 会话, agent-relay 编排引擎 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="续接同一 Worker 会话" data-node-tag="耗尽退出码 4" data-node-context="agent-relay 编排引擎 › 3. 验证、复核与提交">
-          <title>自动复修中继 · 续接同一 Worker 会话 · agent-relay 编排引擎 › 3. 验证、复核与提交 · 耗尽退出码 4</title>
+        <g id="node-autofix" data-node-id="autofix" data-node-label="自动复修中继" tabindex="0" role="button" aria-label="聚焦自动复修中继，续接同一 Worker 会话, relaypass 协作引擎 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="续接同一 Worker 会话" data-node-tag="耗尽退出码 4" data-node-context="relaypass 协作引擎 › 3. 验证、复核与提交">
+          <title>自动复修中继 · 续接同一 Worker 会话 · relaypass 协作引擎 › 3. 验证、复核与提交 · 耗尽退出码 4</title>
           <rect x="712.4" y="212" width="92" height="68" rx="8" class="c-mask"/>
           <rect x="712.4" y="212" width="92" height="68" rx="8" class="c-messagebus" data-animate="node" style="--step:11" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(718.4 218) scale(0.6875)">
@@ -468,8 +468,8 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="fine" x="758.4" y="272.4" class="t-messagebus" font-size="7" text-anchor="middle">耗尽退出码 4</text>
         </g>
 
-        <g id="node-blocked" data-node-id="blocked" data-node-label="硬关卡人工升级" tabindex="0" role="button" aria-label="聚焦硬关卡人工升级，BLOCKED 立即停下, 机械安全与验证门禁 › 1. 派单" aria-pressed="false" data-node-kind="security" data-node-sublabel="BLOCKED 立即停下" data-node-tag="退出码 3" data-node-context="机械安全与验证门禁 › 1. 派单">
-          <title>硬关卡人工升级 · BLOCKED 立即停下 · 机械安全与验证门禁 › 1. 派单 · 退出码 3</title>
+        <g id="node-blocked" data-node-id="blocked" data-node-label="硬关卡人工升级" tabindex="0" role="button" aria-label="聚焦硬关卡人工升级，BLOCKED 立即停下, 机械安全与验证门禁 › 1. 配置与派单" aria-pressed="false" data-node-kind="security" data-node-sublabel="BLOCKED 立即停下" data-node-tag="退出码 3" data-node-context="机械安全与验证门禁 › 1. 配置与派单">
+          <title>硬关卡人工升级 · BLOCKED 立即停下 · 机械安全与验证门禁 › 1. 配置与派单 · 退出码 3</title>
           <rect x="182" y="338" width="92" height="68" rx="8" class="c-mask"/>
           <rect x="182" y="338" width="92" height="68" rx="8" class="c-security" data-animate="node" style="--step:12" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(188 344) scale(0.6875)">
@@ -481,8 +481,8 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="fine" x="228" y="398.4" class="t-security" font-size="7" text-anchor="middle">退出码 3</text>
         </g>
 
-        <g id="node-file_gate" data-node-id="file_gate" data-node-label="文件与 Git 门禁" tabindex="0" role="button" aria-label="聚焦文件与 Git 门禁，allow / deny / HEAD / 日志, 机械安全与验证门禁 › 2. 执行与门禁" aria-pressed="false" data-node-kind="security" data-node-sublabel="allow / deny / HEAD / 日志" data-node-tag="违规退出码 5" data-node-context="机械安全与验证门禁 › 2. 执行与门禁">
-          <title>文件与 Git 门禁 · allow / deny / HEAD / 日志 · 机械安全与验证门禁 › 2. 执行与门禁 · 违规退出码 5</title>
+        <g id="node-file_gate" data-node-id="file_gate" data-node-label="文件与 Git 门禁" tabindex="0" role="button" aria-label="聚焦文件与 Git 门禁，allow / deny / HEAD / 日志, 机械安全与验证门禁 › 2. 执行与门禁" aria-pressed="false" data-node-kind="security" data-node-sublabel="allow / deny / HEAD / 日志" data-node-tag="退出码 5 -&gt; revert" data-node-context="机械安全与验证门禁 › 2. 执行与门禁">
+          <title>文件与 Git 门禁 · allow / deny / HEAD / 日志 · 机械安全与验证门禁 › 2. 执行与门禁 · 退出码 5 -&gt; revert</title>
           <rect x="400" y="338" width="136" height="68" rx="8" class="c-mask"/>
           <rect x="400" y="338" width="136" height="68" rx="8" class="c-security" data-animate="node" style="--step:3" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(406 344) scale(0.6875)">
@@ -491,7 +491,7 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
           </g>
           <text data-node-label="" data-detail-anchor="" x="468" y="372.2" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">文件与 Git 门禁</text>
           <text data-detail="context" x="468" y="387.1" class="t-muted" font-size="8" text-anchor="middle">allow / deny / HEAD / 日志</text>
-        <text data-detail="fine" x="468" y="399.9" class="t-security" font-size="7" text-anchor="middle">违规退出码 5</text>
+        <text data-detail="fine" x="468" y="399.9" class="t-security" font-size="7" text-anchor="middle">退出码 5 -&gt; revert</text>
         </g>
 
         <g id="node-verify_gate" data-node-id="verify_gate" data-node-label="本地验证门禁" tabindex="0" role="button" aria-label="聚焦本地验证门禁，--enforce-verify 命令, 机械安全与验证门禁 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="security" data-node-sublabel="--enforce-verify 命令" data-node-tag="耗尽退出码 6" data-node-context="机械安全与验证门禁 › 3. 验证、复核与提交">
@@ -561,12 +561,12 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
           <text x="174.5" y="488" class="t-edge-dashed" font-size="8" text-anchor="middle">reply</text>
         </g>
         <g data-detail="context" data-edge-from="reviewer" data-edge-to="autofix" data-edge-label="FAIL" data-edge-key="7" data-edge-id="e-review-fail">
-          <rect x="723.4" y="478" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="738.4" y="488" class="t-edge-security" font-size="8" text-anchor="middle">FAIL</text>
+          <rect x="723.4" y="485" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="738.4" y="495" class="t-edge-security" font-size="8" text-anchor="middle">FAIL</text>
         </g>
         <g data-detail="context" data-edge-from="reviewer" data-edge-to="accept" data-edge-label="PASS + 零改动" data-edge-key="8" data-edge-id="e-review-pass">
-          <rect x="693.1999999999999" y="532" width="72.4" height="14" rx="3" class="c-mask"/>
-          <text x="729.4" y="542" class="t-edge-emphasis" font-size="8" text-anchor="middle">PASS + 零改动</text>
+          <rect x="701.1999999999999" y="532" width="72.4" height="14" rx="3" class="c-mask"/>
+          <text x="737.4" y="542" class="t-edge-emphasis" font-size="8" text-anchor="middle">PASS + 零改动</text>
         </g>
         <g data-detail="context" data-edge-from="cycle" data-edge-to="worker" data-edge-label="start" data-edge-key="9" data-edge-id="e-start">
           <rect x="167" y="528" width="34" height="14" rx="3" class="c-mask"/>

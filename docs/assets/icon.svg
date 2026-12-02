@@ -7,31 +7,31 @@
       <stop offset="100%" stop-color="#060913"/>
     </linearGradient>
 
-    <!-- Subtle ambient glows -->
-    <radialGradient id="glowTop" cx="28%" cy="22%" r="55%">
-      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.18"/>
+    <!-- Restrained ambient glows -->
+    <radialGradient id="glowTop" cx="28%" cy="22%" r="54%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.16"/>
       <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glowBot" cx="76%" cy="78%" r="55%">
-      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.18"/>
+    <radialGradient id="glowBot" cx="76%" cy="78%" r="54%">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.16"/>
       <stop offset="100%" stop-color="#818CF8" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Squircle glass rim -->
+    <!-- Crisp squircle glass rim -->
     <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45"/>
-      <stop offset="50%" stop-color="#334155" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.45"/>
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.5"/>
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.5"/>
     </linearGradient>
 
-    <!-- Forward Worker arc gradient: electric cyan -> vibrant emerald -->
-    <linearGradient id="arcForward" x1="15%" y1="30%" x2="88%" y2="50%">
+    <!-- Forward Worker arc gradient: electric cyan to vibrant emerald -->
+    <linearGradient id="arcForward" x1="12%" y1="30%" x2="88%" y2="50%">
       <stop offset="0%" stop-color="#22D3EE"/>
       <stop offset="100%" stop-color="#10B981"/>
     </linearGradient>
 
-    <!-- Return Review/Resume arc gradient: indigo -> sky blue -->
-    <linearGradient id="arcReturn" x1="85%" y1="70%" x2="12%" y2="50%">
+    <!-- Return Review and Resume arc gradient: indigo to sky blue -->
+    <linearGradient id="arcReturn" x1="88%" y1="70%" x2="12%" y2="50%">
       <stop offset="0%" stop-color="#818CF8"/>
       <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
@@ -47,65 +47,63 @@
       <stop offset="100%" stop-color="#BAE6FD"/>
     </linearGradient>
 
-    <!-- Subtle drop shadow for crisp depth -->
-    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000000" flood-opacity="0.45"/>
+    <!-- Subtle crisp drop shadow -->
+    <filter id="softGlow" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="5" stdDeviation="8" flood-color="#000000" flood-opacity="0.34"/>
     </filter>
   </defs>
 
-  <!-- Rounded squircle badge -->
-  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bgGrad)"/>
-  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#glowTop)"/>
-  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#glowBot)"/>
-  <rect x="21.5" y="21.5" width="469" height="469" rx="110.5" fill="none" stroke="url(#rimGrad)" stroke-width="3"/>
+  <!-- Tightened squircle badge (10px margin = ~2% for full visual weight at 80x80) -->
+  <rect x="10" y="10" width="492" height="492" rx="116" fill="url(#bgGrad)"/>
+  <rect x="10" y="10" width="492" height="492" rx="116" fill="url(#glowTop)"/>
+  <rect x="10" y="10" width="492" height="492" rx="116" fill="url(#glowBot)"/>
+  <rect x="12" y="12" width="488" height="488" rx="114" fill="none" stroke="url(#rimGrad)" stroke-width="4"/>
 
   <!-- Subtle precision orbital guide ring -->
-  <circle cx="256" cy="256" r="134" fill="none" stroke="#1E293B" stroke-width="2" stroke-dasharray="6 10" opacity="0.85"/>
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#1E293B" stroke-width="2.5" stroke-dasharray="6 10" opacity="0.85"/>
 
   <g filter="url(#softGlow)">
-    <!-- Upper-Right Forward Relay Arc (Worker dispatch -> execution) -->
-    <!-- Center (256,256), R=134: start ~198 deg (128.6, 214.6), end ~340 deg (381.9, 210.2) -->
-    <path d="M 129 214 A 134 134 0 0 1 378 201"
+    <!-- Upper-Right Forward Relay Arc (R=144, 197 deg to 340 deg) -->
+    <path d="M 118 214 A 144 144 0 0 1 391 207"
           fill="none"
           stroke="url(#arcForward)"
-          stroke-width="32"
+          stroke-width="35"
           stroke-linecap="round"/>
-    <!-- Forward arrowhead pointing cleanly along tangent -->
-    <path d="M 384 156 L 403 224 L 336 218 Z"
+    <!-- Forward arrowhead aligned cleanly along tangent -->
+    <path d="M 397 157 L 417 229 L 346 222 Z"
           fill="#10B981"
           stroke="#10B981"
-          stroke-width="10"
+          stroke-width="11"
           stroke-linejoin="round"/>
 
-    <!-- Lower-Left Return Relay Arc (Independent Reviewer & bidirectional resume) -->
-    <!-- 180 deg rotationally symmetric: start ~18 deg (383, 298), end ~160 deg (134, 311) -->
-    <path d="M 383 298 A 134 134 0 0 1 134 311"
+    <!-- Lower-Left Return Relay Arc (exact 180 deg rotational symmetry: 17 deg to 160 deg) -->
+    <path d="M 394 298 A 144 144 0 0 1 121 305"
           fill="none"
           stroke="url(#arcReturn)"
-          stroke-width="32"
+          stroke-width="35"
           stroke-linecap="round"/>
-    <!-- Return arrowhead pointing cleanly along tangent -->
-    <path d="M 128 356 L 109 288 L 176 294 Z"
+    <!-- Return arrowhead aligned cleanly along tangent -->
+    <path d="M 115 355 L 95 283 L 166 290 Z"
           fill="#38BDF8"
           stroke="#38BDF8"
-          stroke-width="10"
+          stroke-width="11"
           stroke-linejoin="round"/>
 
-    <!-- Central Mechanical Safety Gate (precision rounded diamond badge) -->
-    <rect x="206" y="206" width="100" height="100" rx="22"
+    <!-- Enlarged Central Mechanical Safety Gate (+16% for crisp legibility at 80px and 32px) -->
+    <rect x="198" y="198" width="116" height="116" rx="25"
           transform="rotate(45 256 256)"
           fill="#0F172A"
           stroke="url(#coreStroke)"
-          stroke-width="8"/>
+          stroke-width="9.5"/>
 
-    <!-- Crisp luminous gate core + verification check -->
-    <rect x="228" y="228" width="56" height="56" rx="13"
+    <!-- Luminous gate core with bold crisp verification check -->
+    <rect x="222" y="222" width="68" height="68" rx="15"
           transform="rotate(45 256 256)"
           fill="url(#coreFill)"/>
-    <path d="M 240 257 L 251 268 L 274 244"
+    <path d="M 235 257 L 249 271 L 278 241"
           fill="none"
           stroke="#0B1120"
-          stroke-width="8.5"
+          stroke-width="10.5"
           stroke-linecap="round"
           stroke-linejoin="round"/>
   </g>
