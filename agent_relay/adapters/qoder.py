@@ -1,0 +1,470 @@
+"""First-class cross-platform Qoder CLI (qodercli 1.1.103+) backend adapter.
+
+Inspired by MIT-licensed qoder_backend findings in rullerzhou-afk/codex-cli-delegate,
+rewritten from scratch for native Windows + POSIX support, expanded model coverage
+(GLM-5.4, DeepSeek-Flash, Kimi-K3.1-Pro, Qwen4-Max, etc.), strict read-only reviewer
+tool isolation, and real credit/transcript verification.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from ..core import RelayError, RoundResult
+from ..process import run_cli
+from .base import BackendAdapter
+
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+# Recommended credit-balanced role defaults (empirically verified on qodercli 1.1.103).
+ROLE_DEFAULTS: dict[str, tuple[str, str]] = {
+    "worker": ("GLM-5.4", "high"),
+    "reviewer": ("Kimi-K3.1-Pro", "high"),
+    "readonly": ("DeepSeek-Flash", "high"),
+}
+
+# Verified reasoning efforts per selectable concrete model.
+MODEL_DEFAULT_EFFORT: dict[str, str] = {
+    "GLM-5.4": "high",
+    "DeepSeek-Flash": "high",
+    "Kimi-K3.1-Pro": "high",
+    "Qwen4-Max": "xhigh",
+    "Step-5": "high",
+    "GLM-5.3": "high",
+    "GLM-5.3-Flash": "high",
+    "DeepSeek-V4-Pro": "high",
+    "Qwen3.8-Max": "high",
+    "Qwen3.8-Flash": "high",
+    "Kimi-K2.8-Preview": "high",
+    "MiniMax-M3.1-Flash": "high",
+}
+
+# Observed internal model keys recorded by qodercli 1.1.103 in modelUsage & transcript runtime-config.
+KNOWN_NATIVE_KEYS: dict[str, str] = {
+    "GLM-5.4": "gmodel_latest",
+    "DeepSeek-Flash": "dfmodel",
+    "Kimi-K3.1-Pro": "kmodel_latest",
+    "Qwen4-Max": "qmodel_latest",
+    "Step-5": "jmodel",
+    "GLM-5.3-Flash": "gfmodel",
+}
+
+# Opaque tiers / undisclosed black-box built-in models refused unless --allow-opaque is explicitly set.
+OPAQUE_MODELS = frozenset({"Auto", "Ultimate", "Fast", "Efficient", "Sonus", "Cantus"})
+
+# Built-in MCP proxy tools offered by qodercli 1.1.103 even under restricted --tools.
+DENIED_MCP_PROXY_TOOLS = ("mcp_call", "mcp_get", "mcp_list")
+
+ROLE_TOOLS: dict[str, tuple[list[str], list[str]]] = {
+    # (allowed_tools, disallowed_tools)
+    "worker": (
+        ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
+        list(DENIED_MCP_PROXY_TOOLS),
+    ),
+    "reviewer": (
+        ["Read", "Glob", "Grep", "Bash"],
+        ["Edit", "Write", *DENIED_MCP_PROXY_TOOLS],
+    ),
+    "readonly": (
+        ["Read", "Glob", "Grep"],
+        ["Edit", "Write", "Bash", *DENIED_MCP_PROXY_TOOLS],
+    ),
+}
+
+RUN_SETTINGS = {
+    "general": {"enableAutoUpdate": False},
+    "aiCodeStatistics": {"enabled": False},
+}
+
+STRIP_ENV_VARS = frozenset({
+    "QODER_SESSION_ID",
+    "QODER_MODEL",
+    "QODER_PERMISSION_MODE",
+    "QODER_WORKING_DIR",
+})
+
+REQUIRED_FLAGS = (
+    "print",
+    "output-format",
+    "model",
+    "reasoning-effort",
+    "permission-mode",
+    "tools",
+    "allowed-tools",
+    "disallowed-tools",
+    "resume",
+    "setting-sources",
+    "strict-mcp-config",
+    "settings",
+)
+
+
+def _qoder_home() -> Path:
+    return Path(os.environ.get("QODER_CONFIG_DIR") or (Path.home() / ".qoder")).expanduser().resolve()
+
+
+def _resolve_binary(explicit: str | None = None) -> str:
+    cand = explicit or shutil.which("qodercli")
+    if not cand:
+        raise RelayError("qoder_missing", "qodercli not found on PATH; pass --binary or add qodercli to PATH")
+    return str(Path(cand).resolve())
+
+
+def _clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in STRIP_ENV_VARS}
+
+
+def _quick_call(binary: str, *args: str) -> str:
+    try:
+        r = subprocess.run(
+            [binary, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env=_clean_env(),
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RelayError("qoder_probe_failed", f"qodercli {' '.join(args)} failed: {exc}") from exc
+    if r.returncode != 0:
+        raise RelayError("qoder_probe_failed", f"qodercli {' '.join(args)} exited {r.returncode}: {r.stderr[:240]}")
+    return ANSI_RE.sub("", r.stdout or "").strip()
+
+
+def _parse_listed_models(text: str) -> list[str]:
+    out = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s and s != "MODEL":
+            out.append(s)
+    return out
+
+
+def _find_transcript(session_id: str, settle_s: float = 2.0) -> Path | None:
+    proj = _qoder_home() / "projects"
+    if not proj.is_dir():
+        return None
+    deadline = time.monotonic() + settle_s
+    while True:
+        matches = list(proj.rglob(f"{session_id}.jsonl"))
+        if matches:
+            return matches[0]
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.2)
+
+
+def _read_transcript_meta(path: Path) -> tuple[str | None, str | None]:
+    """Read last runtime-config (native_model, reasoningEffort) from Qoder's session transcript."""
+    native_model: str | None = None
+    effort: str | None = None
+    try:
+        for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                ev = json.loads(ln)
+            except ValueError:
+                continue
+            if ev.get("type") == "runtime-config":
+                if ev.get("model"):
+                    native_model = str(ev["model"])
+                if "reasoningEffort" in ev:
+                    effort = ev["reasoningEffort"]
+    except OSError:
+        pass
+    return native_model, effort
+
+
+def parse_stream_json(stdout_text: str) -> dict[str, Any]:
+    """Parse qodercli --output-format stream-json output into structured metadata + text."""
+    init_events: list[dict[str, Any]] = []
+    result_events: list[dict[str, Any]] = []
+    assistant_chunks: list[str] = []
+
+    for raw in stdout_text.splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        try:
+            ev = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        ev_type = ev.get("type")
+        subtype = ev.get("subtype")
+        if ev_type == "system" and subtype == "init":
+            init_events.append(ev)
+        elif ev_type == "result":
+            result_events.append(ev)
+        elif ev_type == "assistant":
+            msg = ev.get("message")
+            if isinstance(msg, dict):
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for blk in content:
+                        if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                            assistant_chunks.append(blk["text"])
+                elif isinstance(content, str):
+                    assistant_chunks.append(content)
+
+    init = init_events[-1] if init_events else {}
+    res = result_events[-1] if result_events else {}
+    text = res.get("result") if isinstance(res.get("result"), str) else "\n".join(assistant_chunks).strip()
+    model_usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
+    credits_val = res.get("total_credits")
+    if credits_val is None and isinstance(res.get("credits"), (int, float)):
+        credits_val = res.get("credits")
+    cost_usd = res.get("total_cost_usd")
+    return {
+        "init_count": len(init_events),
+        "result_count": len(result_events),
+        "session_id": res.get("session_id") or init.get("session_id"),
+        "init_model": init.get("model"),
+        "permission_mode": init.get("permissionMode"),
+        "offered_tools": init.get("tools") or [],
+        "init_cwd": init.get("cwd"),
+        "subtype": res.get("subtype"),
+        "is_error": res.get("is_error"),
+        "response_text": text or "",
+        "model_usage_keys": sorted(model_usage.keys()),
+        "credits": float(credits_val) if isinstance(credits_val, (int, float)) else None,
+        "cost_usd": float(cost_usd) if isinstance(cost_usd, (int, float)) else None,
+        "num_turns": res.get("num_turns"),
+        "duration_api_ms": res.get("duration_api_ms"),
+        "permission_denials": res.get("permission_denials") or [],
+    }
+
+
+class QoderAdapter(BackendAdapter):
+    name = "qoder"
+    supports_resume = True
+
+    def probe(self, *, binary: str | None = None) -> dict[str, Any]:
+        try:
+            exe = _resolve_binary(binary)
+        except RelayError as exc:
+            return {"backend": self.name, "available": False, "error": exc.message}
+        version = _quick_call(exe, "--version")
+        help_txt = _quick_call(exe, "--help")
+        flags = set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt))
+        missing = sorted(set(REQUIRED_FLAGS) - flags)
+        models = _parse_listed_models(_quick_call(exe, "--list-models"))
+        return {
+            "backend": self.name,
+            "available": not missing,
+            "binary": exe,
+            "version": version,
+            "supports_resume": True,
+            "missing_flags": missing,
+            "models": models,
+            "recommended": ROLE_DEFAULTS,
+        }
+
+    def resolve_model(
+        self,
+        model: str | None,
+        effort: str | None,
+        *,
+        role: str,
+        allow_opaque: bool = False,
+        binary: str | None = None,
+    ) -> tuple[str, str | None]:
+        default_m, default_e = ROLE_DEFAULTS.get(role, ROLE_DEFAULTS["worker"])
+        chosen = model or default_m
+        if chosen in OPAQUE_MODELS and not allow_opaque:
+            raise RelayError(
+                "qoder_opaque_model",
+                f"Model {chosen!r} is an opaque tier/black-box model; pick a concrete model "
+                f"(e.g. GLM-5.4, DeepSeek-Flash, Kimi-K3.1-Pro, Qwen4-Max) or pass --allow-opaque.",
+            )
+        exe = _resolve_binary(binary)
+        listed = _parse_listed_models(_quick_call(exe, "--list-models"))
+        if chosen not in listed:
+            raise RelayError(
+                "qoder_model_unavailable",
+                f"Model {chosen!r} is not listed by this Qoder account (available: {', '.join(listed)})",
+            )
+        chosen_effort = effort or MODEL_DEFAULT_EFFORT.get(chosen, default_e)
+        return chosen, chosen_effort
+
+    def build_argv(
+        self,
+        *,
+        binary: str,
+        cwd: Path,
+        role: str,
+        model: str,
+        effort: str | None,
+        resume_session_id: str | None,
+        extra_tools: list[str] | None = None,
+    ) -> list[str]:
+        allow_t, deny_t = ROLE_TOOLS.get(role, ROLE_TOOLS["readonly"])
+        allow_list = list(extra_tools) if extra_tools else list(allow_t)
+        argv = [
+            binary,
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+        ]
+        if effort:
+            argv += ["--reasoning-effort", effort]
+        argv += [
+            "--permission-mode",
+            "dont_ask",
+            "--tools",
+            ",".join(allow_list),
+            "--allowed-tools",
+            ",".join(allow_list),
+            "--disallowed-tools",
+            ",".join(deny_t),
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--settings",
+            json.dumps(RUN_SETTINGS, separators=(",", ":")),
+            "--cwd",
+            str(cwd.resolve()),
+        ]
+        if resume_session_id:
+            argv += ["--resume", resume_session_id]
+        return argv
+
+    def run_round(
+        self,
+        *,
+        prompt: str,
+        cwd: Path,
+        role: str,
+        model: str,
+        effort: str | None,
+        resume_session_id: str | None,
+        round_dir: Path,
+        timeout: int,
+        binary: str | None = None,
+        extra_tools: list[str] | None = None,
+    ) -> RoundResult:
+        exe = _resolve_binary(binary)
+        argv = self.build_argv(
+            binary=exe,
+            cwd=cwd,
+            role=role,
+            model=model,
+            effort=effort,
+            resume_session_id=resume_session_id,
+            extra_tools=extra_tools,
+        )
+        out = run_cli(
+            argv,
+            cwd=cwd,
+            stdin_text=prompt,
+            env=_clean_env(),
+            timeout=timeout,
+            stdout_path=round_dir / "stdout.jsonl",
+            stderr_path=round_dir / "stderr.log",
+        )
+        if out.timed_out:
+            raise RelayError("qoder_timeout", f"qodercli timed out after {timeout}s")
+
+        parsed = parse_stream_json(out.stdout)
+        warnings: list[str] = []
+
+        if out.exit_code != 0:
+            raise RelayError(
+                "qoder_nonzero_exit",
+                f"qodercli exited {out.exit_code}: {(out.stderr or parsed['response_text'])[:400]}",
+                details={"exit_code": out.exit_code, "parsed": parsed},
+            )
+        if parsed["result_count"] == 0 or parsed["is_error"] is not False or parsed["subtype"] != "success":
+            raise RelayError(
+                "qoder_result_invalid",
+                f"qodercli did not emit a clean success result (subtype={parsed['subtype']!r}, is_error={parsed['is_error']!r})",
+                details={"parsed": parsed},
+            )
+
+        sid = parsed["session_id"]
+        if not sid or not UUID_RE.fullmatch(sid):
+            warnings.append(f"Unexpected or missing Qoder session_id: {sid!r}")
+        elif resume_session_id and sid != resume_session_id:
+            raise RelayError(
+                "qoder_session_mismatch",
+                f"Expected resumed session {resume_session_id}, got {sid}",
+            )
+
+        # Verify tool isolation (no disallowed tools leaked into offered tools)
+        _, deny_t = ROLE_TOOLS.get(role, ROLE_TOOLS["readonly"])
+        leaked = sorted(set(parsed["offered_tools"]) & set(deny_t))
+        if leaked:
+            raise RelayError(
+                "qoder_tool_leak",
+                f"Disallowed tools offered by qodercli in role={role}: {leaked}",
+            )
+
+        # Cross-check native key & reasoning effort against Qoder's own transcript
+        transcript_path: str | None = None
+        verified_effort: str | None = None
+        native_keys = list(parsed["model_usage_keys"])
+        if sid:
+            tp = _find_transcript(sid)
+            if tp is not None:
+                transcript_path = str(tp)
+                t_model, t_effort = _read_transcript_meta(tp)
+                verified_effort = t_effort
+                if t_model and t_model not in native_keys:
+                    native_keys.append(t_model)
+                if effort and t_effort is None:
+                    warnings.append(
+                        f"Requested reasoning_effort={effort!r}, but Qoder transcript recorded reasoningEffort=null"
+                    )
+                elif effort and t_effort != effort:
+                    warnings.append(
+                        f"Requested reasoning_effort={effort!r}, Qoder transcript recorded {t_effort!r}"
+                    )
+
+        expected_key = KNOWN_NATIVE_KEYS.get(model)
+        if expected_key and native_keys and expected_key not in native_keys:
+            warnings.append(
+                f"Model {model!r} mapped to unexpected native key(s) {native_keys} (expected {expected_key!r})"
+            )
+        if parsed["permission_denials"]:
+            warnings.append(
+                f"qodercli denied {len(parsed['permission_denials'])} tool call(s) under dont_ask permission mode"
+            )
+
+        return RoundResult(
+            backend=self.name,
+            model=model,
+            effort=effort,
+            role=role,
+            native_session_id=sid,
+            response_text=parsed["response_text"],
+            exit_code=out.exit_code,
+            duration_ms=out.duration_ms,
+            credits=parsed["credits"],
+            cost_usd=parsed["cost_usd"],
+            num_turns=parsed["num_turns"],
+            native_model_keys=native_keys,
+            verified_effort=verified_effort,
+            transcript_path=transcript_path,
+            warnings=warnings,
+            raw_meta={
+                "init_model": parsed["init_model"],
+                "permission_mode": parsed["permission_mode"],
+                "offered_tools": parsed["offered_tools"],
+                "permission_denials": parsed["permission_denials"],
+                "duration_api_ms": parsed["duration_api_ms"],
+            },
+        )

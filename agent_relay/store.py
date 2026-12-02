@@ -1,0 +1,169 @@
+"""Persistent job/round store, atomic JSON writes, and bounded multi-open concurrency control."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+from pathlib import Path
+from typing import Any
+
+from .core import DEFAULT_MAX_CONCURRENT, RelayError, utc_now
+from .policy import globs_may_overlap
+from .process import file_lock, pid_alive
+
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def default_state_dir() -> Path:
+    env = os.environ.get("AGENT_RELAY_STATE_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    return Path(__file__).resolve().parents[1] / "state"
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+class JobStore:
+    """Manages job metadata, per-round artifacts, and bounded parallel active-job slots."""
+
+    def __init__(self, state_dir: Path | None = None, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT):
+        self.root = (state_dir or default_state_dir()).resolve()
+        self.jobs_dir = self.root / "jobs"
+        self.active_path = self.root / "active.json"
+        self.lock_path = self.root / "active.lock"
+        self.max_concurrent = max(1, int(max_concurrent))
+        self.jobs_dir.mkdir(parents=True, exist_ok=True)
+
+    def make_job_id(self, prefix: str = "job") -> str:
+        clean = re.sub(r"[^A-Za-z0-9._-]+", "-", prefix.strip()) or "job"
+        clean = clean.strip("-.")[:32] or "job"
+        stamp = utc_now().replace(":", "").replace("-", "").replace("+0000", "Z").replace("T", "_")
+        return f"{clean}-{stamp}-{secrets.token_hex(3)}"
+
+    def validate_job_id(self, job_id: str) -> str:
+        if not JOB_ID_RE.fullmatch(job_id):
+            raise RelayError("invalid_job_id", f"Invalid job_id {job_id!r}; use [A-Za-z0-9._-]")
+        return job_id
+
+    def job_dir(self, job_id: str) -> Path:
+        self.validate_job_id(job_id)
+        return self.jobs_dir / job_id
+
+    def job_file(self, job_id: str) -> Path:
+        return self.job_dir(job_id) / "job.json"
+
+    def round_dir(self, job_id: str, round_index: int) -> Path:
+        d = self.job_dir(job_id) / "rounds" / f"round_{round_index:02d}"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def create_job(self, job_data: dict[str, Any]) -> dict[str, Any]:
+        jid = self.validate_job_id(job_data["job_id"])
+        jf = self.job_file(jid)
+        if jf.exists():
+            raise RelayError("job_exists", f"Job {jid!r} already exists")
+        _atomic_write_json(jf, job_data)
+        return job_data
+
+    def load_job(self, job_id: str) -> dict[str, Any]:
+        jf = self.job_file(job_id)
+        if not jf.is_file():
+            raise RelayError("job_not_found", f"Job {job_id!r} not found in {self.jobs_dir}")
+        return json.loads(jf.read_text(encoding="utf-8"))
+
+    def save_job(self, job_data: dict[str, Any]) -> None:
+        jid = self.validate_job_id(job_data["job_id"])
+        job_data["updated_at"] = utc_now()
+        _atomic_write_json(self.job_file(jid), job_data)
+
+    def list_jobs(self, *, limit: int = 30) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if not self.jobs_dir.is_dir():
+            return out
+        for p in self.jobs_dir.iterdir():
+            jf = p / "job.json"
+            if jf.is_file():
+                try:
+                    out.append(json.loads(jf.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    continue
+        out.sort(key=lambda j: j.get("updated_at") or j.get("created_at") or "", reverse=True)
+        return out[:limit]
+
+    # ---- Bounded multi-open concurrency & write-overlap slots ----
+
+    def _read_active_unlocked(self) -> dict[str, dict[str, Any]]:
+        if not self.active_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.active_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        # Evict dead PIDs automatically so crashes never permanently wedge slots.
+        alive: dict[str, dict[str, Any]] = {}
+        for jid, slot in raw.items():
+            pid = slot.get("pid")
+            if isinstance(pid, int) and pid_alive(pid):
+                alive[jid] = slot
+        return alive
+
+    def acquire_slot(
+        self,
+        job_id: str,
+        *,
+        cwd: Path,
+        role: str,
+        allow_globs: list[str],
+    ) -> None:
+        """Reserve an active execution slot with bounded parallelism and write-overlap protection."""
+        norm_cwd = str(cwd.resolve()).casefold()
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            if job_id in active:
+                raise RelayError("job_already_running", f"Job {job_id!r} is already active (pid={active[job_id].get('pid')})")
+            if len(active) >= self.max_concurrent:
+                raise RelayError(
+                    "concurrency_limit",
+                    f"Active delegated jobs ({len(active)}) reached max_concurrent={self.max_concurrent}; "
+                    f"active={sorted(active)}",
+                )
+            # Parallel read-only/review jobs are always safe; parallel write jobs on the same cwd
+            # are permitted when their --allow globs are disjoint (or run in separate worktrees).
+            if role == "worker":
+                for other_id, slot in active.items():
+                    if slot.get("role") == "worker" and slot.get("cwd_key") == norm_cwd:
+                        if globs_may_overlap(allow_globs, slot.get("allow_globs") or []):
+                            raise RelayError(
+                                "write_overlap",
+                                f"Worker {job_id!r} overlaps active worker {other_id!r} on {cwd}; "
+                                "use disjoint --allow globs or a separate git worktree.",
+                            )
+            active[job_id] = {
+                "pid": os.getpid(),
+                "cwd": str(cwd.resolve()),
+                "cwd_key": norm_cwd,
+                "role": role,
+                "allow_globs": list(allow_globs),
+                "started_at": utc_now(),
+            }
+            _atomic_write_json(self.active_path, active)
+
+    def release_slot(self, job_id: str) -> None:
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            if job_id in active:
+                del active[job_id]
+                _atomic_write_json(self.active_path, active)
+
+    def active_slots(self) -> dict[str, dict[str, Any]]:
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            _atomic_write_json(self.active_path, active)
+            return active

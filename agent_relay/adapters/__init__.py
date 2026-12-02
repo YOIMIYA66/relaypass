@@ -1,0 +1,35 @@
+"""Registry of supported official CLI backend adapters."""
+
+from __future__ import annotations
+
+from ..core import RelayError
+from .base import BackendAdapter
+from .claude import ClaudeAdapter
+from .codex import CodexAdapter
+from .copilot import CopilotAdapter
+from .fake import FakeAdapter
+from .qoder import QoderAdapter
+
+ADAPTERS: dict[str, BackendAdapter] = {
+    "qoder": QoderAdapter(),
+    "codex": CodexAdapter(),
+    "claude": ClaudeAdapter(),
+    "copilot": CopilotAdapter(),
+    "fake": FakeAdapter(),
+}
+
+REAL_BACKENDS = ("qoder", "codex", "claude", "copilot")
+
+
+def get_adapter(name: str) -> BackendAdapter:
+    key = (name or "").strip().lower()
+    if key not in ADAPTERS:
+        raise RelayError(
+            "unknown_backend",
+            f"Unknown backend {name!r}; supported: {', '.join(sorted(ADAPTERS))}",
+        )
+    return ADAPTERS[key]
+
+
+def list_backends(*, include_fake: bool = False) -> list[str]:
+    return list(ADAPTERS.keys()) if include_fake else list(REAL_BACKENDS)
