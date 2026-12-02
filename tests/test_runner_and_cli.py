@@ -318,7 +318,7 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
     repo = tmp_path / "repo"
     state = tmp_path / "state"
     _init_repo(repo)
-    verify_cmd = 'python -c "import sys; sys.path.insert(0, \'src\'); import calc; assert calc.add(2, 3) == 5"'
+    verify_cmd = 'python -B -c "import sys; sys.path.insert(0, \'src\'); import calc; assert calc.add(2, 3) == 5"'
 
     # Scenario A: Worker writes buggy code -> enforce-verify catches it -> resumes SAME worker -> fixes -> Reviewer runs once & PASS!
     script = tmp_path / "verify_fix.json"

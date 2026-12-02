@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/icon.svg" alt="agent-relay icon" width="96" height="96">
+
 # agent-relay
 
 **Vendor-neutral, Windows-native & cross-platform multi-agent CLI delegation and bidirectional review relay.**

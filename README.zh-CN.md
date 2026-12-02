@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/icon.svg" alt="agent-relay icon" width="96" height="96">
+
 # agent-relay
 
 **跨平台（原生 Windows + macOS/Linux）、厂商中立的多代理 CLI 委派与双向复核中继工具。**
