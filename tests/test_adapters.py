@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from agent_relay.adapters import get_adapter
-from agent_relay.adapters import qoder as qoder_mod
-from agent_relay.adapters.claude import ClaudeAdapter, parse_claude_json
-from agent_relay.adapters.codex import CodexAdapter, parse_codex_jsonl
-from agent_relay.adapters.copilot import CopilotAdapter, parse_copilot_jsonl
-from agent_relay.core import RelayError
-from agent_relay.process import RunOutput
+from relaypass.adapters import get_adapter
+from relaypass.adapters import qoder as qoder_mod
+from relaypass.adapters.claude import ClaudeAdapter, parse_claude_json
+from relaypass.adapters.codex import CodexAdapter, parse_codex_jsonl
+from relaypass.adapters.copilot import CopilotAdapter, parse_copilot_jsonl
+from relaypass.core import RelayError
+from relaypass.process import RunOutput
 
 
 def test_qoder_opaque_guard_and_model_resolution(monkeypatch: pytest.MonkeyPatch):

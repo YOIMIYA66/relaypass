@@ -18,20 +18,25 @@ from .core import (
     utc_now,
 )
 from .policy import (
+    backup_pre_dirty_files,
     capture_snapshot,
+    create_worktree,
     evaluate_gate,
+    export_worktree_patch,
     format_verify_failure,
     git_diff_excerpt,
+    remove_worktree,
+    revert_touched_files,
     run_verify_commands,
 )
 from .store import JobStore
 
-TERMINAL_STATES = frozenset({"accepted", "cancelled"})
+TERMINAL_STATES = frozenset({"accepted", "cancelled", "reverted"})
 
 
 def _progress(quiet: bool, msg: str) -> None:
     if not quiet:
-        sys.stderr.write(f"[agent-relay] {msg}\n")
+        sys.stderr.write(f"[relaypass] {msg}\n")
         sys.stderr.flush()
 
 
@@ -128,6 +133,9 @@ def _compact_payload(job: dict[str, Any], *, extra: dict[str, Any] | None = None
         "state": job["state"],
         "ready_for_final_review": job["state"] == "ready_for_final_review",
         "cwd": job["cwd"],
+        "source_cwd": job.get("source_cwd"),
+        "worktree_path": job.get("worktree_path"),
+        "patch_path": job.get("patch_path"),
         "role": job["role"],
         "backend": job["backend"],
         "model": job["model"],
@@ -192,6 +200,7 @@ def start_job(
     allow_opaque: bool = False,
     allow_non_git: bool = False,
     enforce_verify: bool = False,
+    use_worktree: bool = False,
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
@@ -199,9 +208,9 @@ def start_job(
     """Start a new delegated job (worker or readonly) with mechanical pre/post gates."""
     if role not in ("worker", "readonly"):
         raise RelayError("invalid_role", f"start_job supports role 'worker' or 'readonly', got {role!r}")
-    resolved_cwd = cwd.resolve()
-    if not resolved_cwd.is_dir():
-        raise RelayError("invalid_cwd", f"Working directory does not exist: {resolved_cwd}")
+    source_cwd = cwd.resolve()
+    if not source_cwd.is_dir():
+        raise RelayError("invalid_cwd", f"Working directory does not exist: {source_cwd}")
     if not (brief or "").strip():
         raise RelayError("empty_brief", "Task brief cannot be empty")
 
@@ -220,15 +229,37 @@ def start_job(
     verify_list = list(verify_cmds or [])
 
     jid = store.validate_job_id(job_id) if job_id else store.make_job_id(f"{backend}-{role}")
-    store.acquire_slot(jid, cwd=resolved_cwd, role=role, allow_globs=allow_list)
+    worktree_info: dict[str, str] | None = None
+    exec_cwd = source_cwd
+    if use_worktree:
+        wt_path = store.root / "worktrees" / jid
+        worktree_info = create_worktree(source_cwd, wt_path)
+        exec_cwd = Path(worktree_info["worktree_path"])
+        _progress(quiet, f"created isolated worktree at {exec_cwd}")
+
     try:
-        before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+        store.acquire_slot(jid, cwd=exec_cwd, role=role, allow_globs=allow_list)
+    except Exception:
+        if worktree_info:
+            remove_worktree(source_cwd, Path(worktree_info["worktree_path"]))
+        raise
+
+    try:
+        before = capture_snapshot(exec_cwd, audit_logs=audit_list)
+        backup_dir = store.job_dir(jid) / "pre_dirty_backups"
+        if not use_worktree and before.files:
+            backup_pre_dirty_files(exec_cwd, before, backup_dir)
         job: dict[str, Any] = {
             "job_id": jid,
             "created_at": utc_now(),
             "updated_at": utc_now(),
             "state": "running",
-            "cwd": str(resolved_cwd),
+            "cwd": str(exec_cwd),
+            "source_cwd": str(source_cwd) if worktree_info else None,
+            "worktree_path": worktree_info["worktree_path"] if worktree_info else None,
+            "use_worktree": bool(worktree_info),
+            "patch_path": None,
+            "backup_dir": str(backup_dir) if (not use_worktree and before.files) else None,
             "role": role,
             "backend": adapter.name,
             "model": resolved_model,
@@ -269,7 +300,7 @@ def start_job(
         try:
             result = adapter.run_round(
                 prompt=wrapped_prompt,
-                cwd=resolved_cwd,
+                cwd=exec_cwd,
                 role=role,
                 model=resolved_model,
                 effort=resolved_effort,
@@ -284,7 +315,7 @@ def start_job(
             store.save_job(job)
             raise
 
-        after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+        after = capture_snapshot(exec_cwd, audit_logs=audit_list)
         gate = evaluate_gate(
             before,
             after,
@@ -307,6 +338,8 @@ def start_job(
 
         job["native_session_id"] = result.native_session_id
         job["touched_files"] = list(gate.touched_files)
+        if worktree_info and gate.touched_files:
+            job["patch_path"] = export_worktree_patch(exec_cwd, gate.touched_files, store.job_dir(jid) / "changes.patch")
         job["rounds"].append(rec)
         job["credits_summary"] = _recompute_credits(job["rounds"])
         job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
@@ -419,6 +452,8 @@ def reply_job(
 
         job["native_session_id"] = result.native_session_id or sid
         job["touched_files"] = cumulative
+        if job.get("use_worktree") and cumulative:
+            job["patch_path"] = export_worktree_patch(resolved_cwd, cumulative, store.job_dir(job_id) / "changes.patch")
         job["rounds"].append(rec)
         job["credits_summary"] = _recompute_credits(job["rounds"])
         job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
@@ -599,6 +634,7 @@ def run_cycle(
     allow_opaque: bool = False,
     allow_non_git: bool = False,
     enforce_verify: bool = False,
+    use_worktree: bool = False,
     quiet: bool = False,
     max_fix_rounds: int = 1,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
@@ -642,6 +678,7 @@ def run_cycle(
             allow_opaque=allow_opaque,
             allow_non_git=allow_non_git,
             enforce_verify=enforce_verify,
+            use_worktree=use_worktree,
             quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
@@ -751,21 +788,63 @@ def run_cycle(
             return step
 
 
-def accept_job(store: JobStore, *, job_id: str, note: str = "") -> dict[str, Any]:
+def accept_job(store: JobStore, *, job_id: str, note: str = "", keep_worktree: bool = False) -> dict[str, Any]:
     job = store.load_job(job_id)
+    wt_removed = False
+    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
+        wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
     job["state"] = "accepted"
-    job["acceptance"] = {"accepted_at": utc_now(), "note": note.strip()}
+    job["acceptance"] = {"accepted_at": utc_now(), "note": note.strip(), "worktree_removed": wt_removed}
     store.save_job(job)
     return _compact_payload(job, extra={"acceptance": job["acceptance"]})
 
 
-def cancel_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, Any]:
+def cancel_job(store: JobStore, *, job_id: str, reason: str = "", keep_worktree: bool = False) -> dict[str, Any]:
     job = store.load_job(job_id)
     store.release_slot(job_id)
+    wt_removed = False
+    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
+        wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
     job["state"] = "cancelled"
-    job["cancellation"] = {"cancelled_at": utc_now(), "reason": reason.strip()}
+    job["cancellation"] = {"cancelled_at": utc_now(), "reason": reason.strip(), "worktree_removed": wt_removed}
     store.save_job(job)
     return _compact_payload(job, extra={"cancellation": job["cancellation"]})
+
+
+def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, Any]:
+    """Safely revert ONLY files touched by this job (or remove its isolated worktree) without harming unrelated WIP."""
+    job = store.load_job(job_id)
+    store.release_slot(job_id)
+
+    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path"):
+        wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
+        revert_info: dict[str, Any] = {
+            "reverted_at": utc_now(),
+            "reason": reason.strip(),
+            "worktree_removed": wt_removed,
+            "restored": [],
+            "deleted": [],
+            "skipped": [],
+        }
+    else:
+        backup_dir = Path(job["backup_dir"]) if job.get("backup_dir") else None
+        outcome = revert_touched_files(
+            Path(job["cwd"]),
+            list(job.get("touched_files") or []),
+            job.get("initial_snapshot") or {},
+            backup_dir,
+        )
+        revert_info = {
+            "reverted_at": utc_now(),
+            "reason": reason.strip(),
+            "worktree_removed": False,
+            **outcome,
+        }
+
+    job["state"] = "reverted"
+    job["revert"] = revert_info
+    store.save_job(job)
+    return _compact_payload(job, extra={"revert": revert_info})
 
 
 def show_status(store: JobStore, *, job_id: str) -> dict[str, Any]:

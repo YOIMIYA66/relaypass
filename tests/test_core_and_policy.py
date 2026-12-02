@@ -5,8 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from agent_relay.core import parse_turn_response
-from agent_relay.policy import (
+from relaypass.core import parse_turn_response
+from relaypass.policy import (
     capture_snapshot,
     compute_delta,
     evaluate_gate,

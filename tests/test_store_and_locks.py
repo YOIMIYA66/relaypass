@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from agent_relay.core import RelayError
-from agent_relay.process import file_lock, pid_alive
-from agent_relay.store import JobStore
+from relaypass.core import RelayError
+from relaypass.process import file_lock, pid_alive
+from relaypass.store import JobStore
 
 
 def test_pid_alive_and_stale_lock_eviction(tmp_path: Path):

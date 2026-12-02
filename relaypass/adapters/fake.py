@@ -14,7 +14,7 @@ from .base import BackendAdapter
 
 
 def _load_step() -> dict[str, Any]:
-    raw = os.environ.get("AGENT_RELAY_FAKE_SCRIPT")
+    raw = os.environ.get("RELAYPASS_FAKE_SCRIPT")
     if not raw:
         return {
             "response": "Fake backend completed.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: default fake response\n",

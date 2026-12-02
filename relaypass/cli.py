@@ -1,12 +1,12 @@
-"""Command-line interface for agent-relay.
+"""Command-line interface for relaypass.
 
 Exit codes:
-  0 - Success / ready (`completed`, `awaiting_review`, `ready_for_final_review`, `accepted`, `cancelled`, queries)
-  1 - Runtime, validation, adapter, or concurrency error (`RelayError`)
+  0 - Success / ready (`completed`, `awaiting_review`, `ready_for_final_review`, `accepted`, `cancelled`, `reverted`, queries)
+  1 - Runtime, validation, adapter, config, or concurrency error (`RelayError`)
   2 - `need_input` (delegated agent asked a question; coordinator should call `reply` or `cycle --resume-job`)
   3 - `blocked` (hard gate reached; stop and escalate to the user)
   4 - `review_failed` (independent reviewer returned FAIL after auto-fix budget)
-  5 - `gate_failed` (mechanical safety gate violation: scope/deny/commit/audit-log/reviewer-edit)
+  5 - `gate_failed` (mechanical safety gate violation: scope/deny/commit/audit-log/non-git/reviewer-edit)
   6 - `verify_failed` (local `--enforce-verify` command failed after auto-fix budget; reviewer skipped)
 """
 
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .config import merge_cli_overrides, resolve_config
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
 from .runner import (
     accept_job,
@@ -26,6 +27,7 @@ from .runner import (
     list_jobs_summary,
     probe_backends,
     reply_job,
+    revert_job,
     review_job,
     run_cycle,
     show_status,
@@ -58,11 +60,13 @@ def _add_common_store_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--max-concurrent",
         type=int,
-        default=DEFAULT_MAX_CONCURRENT,
+        default=None,
         help=f"Maximum bounded parallel active delegated jobs (default: {DEFAULT_MAX_CONCURRENT})",
     )
+    p.add_argument("--config", type=Path, default=None, help="Explicit .relaypass.toml config file path")
+    p.add_argument("--profile", default=None, help="Named profile from .relaypass.toml or ~/.config/relaypass/config.toml")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output (default: compact indented JSON)")
-    p.add_argument("-q", "--quiet", action="store_true", help="Suppress stderr progress updates (stdout stays JSON)")
+    p.add_argument("-q", "--quiet", action="store_true", default=None, help="Suppress stderr progress updates")
 
 
 def _add_policy_args(p: argparse.ArgumentParser) -> None:
@@ -83,32 +87,41 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--allow-commit",
         action="store_true",
+        default=None,
         help="Allow git HEAD to advance during worker execution (default: forbidden)",
     )
     p.add_argument(
         "--allow-opaque",
         action="store_true",
+        default=None,
         help="Allow opaque/black-box model aliases such as Qoder Ultimate/Auto/Sonus",
     )
     p.add_argument(
         "--allow-non-git",
         action="store_true",
+        default=None,
         help="Opt out of fail-closed git requirement when running in a non-git directory",
+    )
+    p.add_argument(
+        "--worktree",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run worker + gates + reviewer inside an isolated git worktree and export changes.patch",
     )
     p.add_argument(
         "--timeout",
         type=int,
-        default=DEFAULT_TIMEOUT_SECONDS,
+        default=None,
         help=f"Per-round timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS})",
     )
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="agent-relay",
-        description="Vendor-neutral multi-agent CLI delegation and bidirectional review relay.",
+        prog="relaypass",
+        description="Cross-platform multi-agent CLI collaboration, handoff, and mechanical safety gate relay.",
     )
-    parser.add_argument("--version", action="version", version=f"agent-relay {__version__}")
+    parser.add_argument("--version", action="version", version=f"relaypass {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # probe
@@ -116,12 +129,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_probe.add_argument("--backend", action="append", default=[], help="Specific backend(s) to probe")
     p_probe.add_argument("--binary", default=None, help="Explicit binary path (valid with single --backend)")
 
+    # config
+    p_cfg = sub.add_parser("config", help="Inspect resolved .relaypass.toml and global config profiles")
+    cfg_sub = p_cfg.add_subparsers(dest="config_command", required=True)
+    p_cfg_show = cfg_sub.add_parser("show", help="Show loaded config files, available profiles, and merged values")
+    p_cfg_show.add_argument("--cwd", type=Path, default=None, help="Repository directory to check for .relaypass.toml")
+    p_cfg_show.add_argument("--config", type=Path, default=None, help="Explicit TOML config path")
+    p_cfg_show.add_argument("--profile", default=None, help="Profile name to resolve")
+
     # start
     p_start = sub.add_parser("start", help="Start a delegated worker or readonly job")
     _add_common_store_args(p_start)
     _add_policy_args(p_start)
     p_start.add_argument("--cwd", type=Path, required=True, help="Target workspace directory")
-    p_start.add_argument("--backend", default="qoder", help="Backend CLI (qoder|codex|claude|copilot|fake)")
+    p_start.add_argument("--backend", default=None, help="Backend CLI (qoder|codex|claude|copilot|fake)")
     p_start.add_argument("--role", choices=("worker", "readonly"), default="worker")
     p_start.add_argument("--model", default=None, help="Explicit model name")
     p_start.add_argument("--effort", default=None, help="Reasoning effort (e.g. high, xhigh)")
@@ -136,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_reply.add_argument("job_id", help="Job ID to continue")
     p_reply.add_argument("--message", default=None, help="Inline coordinator reply")
     p_reply.add_argument("--message-file", default=None, help="Path to UTF-8 reply message file")
-    p_reply.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
+    p_reply.add_argument("--timeout", type=int, default=None)
     p_reply.add_argument("--binary", default=None, help="Explicit backend executable path")
 
     # review
@@ -147,14 +168,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--model", default=None, help="Reviewer model (e.g. Kimi-K3.1-Pro)")
     p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
     p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
-    p_rev.add_argument("--allow-opaque", action="store_true")
-    p_rev.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
+    p_rev.add_argument("--allow-opaque", action="store_true", default=None)
+    p_rev.add_argument("--timeout", type=int, default=None)
     p_rev.add_argument("--binary", default=None, help="Explicit reviewer executable path")
 
     # cycle
     p_cyc = sub.add_parser(
         "cycle",
-        help="Run Worker -> Mechanical Gate -> Independent Reviewer -> Auto-Fix -> Final Review handoff",
+        help="Run Worker -> Mechanical Gate -> [Verify Gate] -> Independent Reviewer -> Auto-Fix loop",
     )
     _add_common_store_args(p_cyc)
     _add_policy_args(p_cyc)
@@ -164,7 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cyc.add_argument("--resume-job", default=None, help="Resume an existing NEED_INPUT job and continue cycle")
     p_cyc.add_argument("--message", default=None, help="Inline reply message when using --resume-job")
     p_cyc.add_argument("--message-file", default=None, help="Path to UTF-8 reply file when using --resume-job")
-    p_cyc.add_argument("--backend", default="qoder", help="Worker backend (default: qoder)")
+    p_cyc.add_argument("--backend", default=None, help="Worker backend (default: qoder)")
     p_cyc.add_argument("--model", default=None, help="Worker model (default for qoder: GLM-5.4)")
     p_cyc.add_argument("--effort", default=None, help="Worker reasoning effort")
     p_cyc.add_argument("--reviewer-backend", default=None, help="Reviewer backend (defaults to worker backend)")
@@ -173,10 +194,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cyc.add_argument("--job-id", default=None, help="Optional custom job ID")
     p_cyc.add_argument(
         "--enforce-verify",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Run --verify-cmd locally after worker finishes; auto-fix or exit 6 before invoking reviewer",
     )
-    p_cyc.add_argument("--max-fix-rounds", type=int, default=1, help="Auto-fix iterations on verify/review FAIL (default: 1)")
+    p_cyc.add_argument("--max-fix-rounds", type=int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
     p_cyc.add_argument("--worker-binary", default=None)
     p_cyc.add_argument("--reviewer-binary", default=None)
 
@@ -195,12 +217,23 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_store_args(p_acc)
     p_acc.add_argument("job_id")
     p_acc.add_argument("--note", default="")
+    p_acc.add_argument("--keep-worktree", action="store_true", help="Keep isolated worktree directory on accept")
 
     # cancel
     p_can = sub.add_parser("cancel", help="Cancel a job and release any active slot")
     _add_common_store_args(p_can)
     p_can.add_argument("job_id")
     p_can.add_argument("--reason", default="")
+    p_can.add_argument("--keep-worktree", action="store_true", help="Keep isolated worktree directory on cancel")
+
+    # revert
+    p_revert = sub.add_parser(
+        "revert",
+        help="Safely revert ONLY files touched by a job (or remove its worktree) without touching unrelated WIP",
+    )
+    _add_common_store_args(p_revert)
+    p_revert.add_argument("job_id")
+    p_revert.add_argument("--reason", default="")
 
     return parser
 
@@ -221,28 +254,65 @@ def main(argv: list[str] | None = None) -> int:
             _emit(out)
             return 0
 
-        store = JobStore(args.state_dir, max_concurrent=args.max_concurrent)
+        if args.command == "config":
+            if args.config_command == "show":
+                out = resolve_config(cwd=args.cwd, profile=args.profile, config_path=args.config)
+                _emit(out)
+                return 0
+            raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
+
+        # Resolve layered .relaypass.toml + global config when applicable
+        cfg_cwd = getattr(args, "cwd", None)
+        cfg_bundle = resolve_config(
+            cwd=cfg_cwd,
+            profile=getattr(args, "profile", None),
+            config_path=getattr(args, "config", None),
+        )
+        eff = cfg_bundle["resolved"]
+
+        state_dir = args.state_dir or (Path(eff["state_dir"]).expanduser() if eff.get("state_dir") else None)
+        max_concurrent = args.max_concurrent if args.max_concurrent is not None else int(eff["max_concurrent"])
+        store = JobStore(state_dir, max_concurrent=max_concurrent)
 
         if args.command == "start":
+            merged = merge_cli_overrides(
+                eff,
+                {
+                    "backend": args.backend,
+                    "model": args.model,
+                    "effort": args.effort,
+                    "allow": args.allow,
+                    "deny": args.deny,
+                    "audit_logs": args.audit_log_unchanged,
+                    "verify_cmds": args.verify_cmd,
+                    "forbid_commit": (not args.allow_commit) if args.allow_commit is not None else None,
+                    "allow_opaque": args.allow_opaque,
+                    "allow_non_git": args.allow_non_git,
+                    "worktree": args.worktree,
+                    "quiet": args.quiet,
+                    "timeout": args.timeout,
+                },
+            )
             brief = _read_text_arg(args.brief, args.brief_file, "brief") or ""
             out = start_job(
                 store,
                 cwd=args.cwd,
                 brief=brief,
-                backend=args.backend,
+                backend=str(merged["backend"]),
                 role=args.role,
-                model=args.model,
-                effort=args.effort,
+                model=merged["model"],
+                effort=merged["effort"],
                 job_id=args.job_id,
-                allow_globs=args.allow,
-                deny_globs=args.deny,
-                audit_logs=args.audit_log_unchanged,
-                verify_cmds=args.verify_cmd,
-                forbid_commit=not args.allow_commit,
-                allow_opaque=args.allow_opaque,
-                allow_non_git=args.allow_non_git,
-                quiet=args.quiet,
-                timeout=args.timeout,
+                allow_globs=merged["allow"],
+                deny_globs=merged["deny"],
+                audit_logs=merged["audit_logs"],
+                verify_cmds=merged["verify_cmds"],
+                forbid_commit=bool(merged["forbid_commit"]),
+                allow_opaque=bool(merged["allow_opaque"]),
+                allow_non_git=bool(merged["allow_non_git"]),
+                use_worktree=bool(merged["worktree"]),
+                quiet=bool(merged["quiet"]),
+                timeout=int(merged["timeout"]),
                 binary=args.binary,
             )
         elif args.command == "reply":
@@ -251,24 +321,47 @@ def main(argv: list[str] | None = None) -> int:
                 store,
                 job_id=args.job_id,
                 message=msg,
-                quiet=args.quiet,
-                timeout=args.timeout,
+                quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+                timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
                 binary=args.binary,
             )
         elif args.command == "review":
             out = review_job(
                 store,
                 job_id=args.job_id,
-                reviewer_backend=args.backend,
-                reviewer_model=args.model,
-                reviewer_effort=args.effort,
+                reviewer_backend=args.backend or eff["reviewer_backend"],
+                reviewer_model=args.model or eff["reviewer_model"],
+                reviewer_effort=args.effort or eff["reviewer_effort"],
                 verify_cmds=args.verify_cmd,
-                allow_opaque=args.allow_opaque,
-                quiet=args.quiet,
-                timeout=args.timeout,
+                allow_opaque=bool(args.allow_opaque if args.allow_opaque is not None else eff["allow_opaque"]),
+                quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+                timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
                 binary=args.binary,
             )
         elif args.command == "cycle":
+            merged = merge_cli_overrides(
+                eff,
+                {
+                    "backend": args.backend,
+                    "model": args.model,
+                    "effort": args.effort,
+                    "reviewer_backend": args.reviewer_backend,
+                    "reviewer_model": args.reviewer_model,
+                    "reviewer_effort": args.reviewer_effort,
+                    "allow": args.allow,
+                    "deny": args.deny,
+                    "audit_logs": args.audit_log_unchanged,
+                    "verify_cmds": args.verify_cmd,
+                    "forbid_commit": (not args.allow_commit) if args.allow_commit is not None else None,
+                    "allow_opaque": args.allow_opaque,
+                    "allow_non_git": args.allow_non_git,
+                    "enforce_verify": args.enforce_verify,
+                    "worktree": args.worktree,
+                    "quiet": args.quiet,
+                    "max_fix_rounds": args.max_fix_rounds,
+                    "timeout": args.timeout,
+                },
+            )
             brief = _read_text_arg(args.brief, args.brief_file, "brief")
             msg = _read_text_arg(args.message, args.message_file, "message")
             out = run_cycle(
@@ -277,24 +370,25 @@ def main(argv: list[str] | None = None) -> int:
                 brief=brief,
                 resume_job_id=args.resume_job,
                 reply_message=msg,
-                backend=args.backend,
-                model=args.model,
-                effort=args.effort,
-                reviewer_backend=args.reviewer_backend,
-                reviewer_model=args.reviewer_model,
-                reviewer_effort=args.reviewer_effort,
+                backend=str(merged["backend"]),
+                model=merged["model"],
+                effort=merged["effort"],
+                reviewer_backend=merged["reviewer_backend"],
+                reviewer_model=merged["reviewer_model"],
+                reviewer_effort=merged["reviewer_effort"],
                 job_id=args.job_id,
-                allow_globs=args.allow,
-                deny_globs=args.deny,
-                audit_logs=args.audit_log_unchanged,
-                verify_cmds=args.verify_cmd,
-                forbid_commit=not args.allow_commit,
-                allow_opaque=args.allow_opaque,
-                allow_non_git=args.allow_non_git,
-                enforce_verify=args.enforce_verify,
-                quiet=args.quiet,
-                max_fix_rounds=args.max_fix_rounds,
-                timeout=args.timeout,
+                allow_globs=merged["allow"],
+                deny_globs=merged["deny"],
+                audit_logs=merged["audit_logs"],
+                verify_cmds=merged["verify_cmds"],
+                forbid_commit=bool(merged["forbid_commit"]),
+                allow_opaque=bool(merged["allow_opaque"]),
+                allow_non_git=bool(merged["allow_non_git"]),
+                enforce_verify=bool(merged["enforce_verify"]),
+                use_worktree=bool(merged["worktree"]),
+                quiet=bool(merged["quiet"]),
+                max_fix_rounds=int(merged["max_fix_rounds"]),
+                timeout=int(merged["timeout"]),
                 worker_binary=args.worker_binary,
                 reviewer_binary=args.reviewer_binary,
             )
@@ -303,9 +397,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "jobs":
             out = list_jobs_summary(store, limit=args.limit)
         elif args.command == "accept":
-            out = accept_job(store, job_id=args.job_id, note=args.note)
+            out = accept_job(store, job_id=args.job_id, note=args.note, keep_worktree=args.keep_worktree)
         elif args.command == "cancel":
-            out = cancel_job(store, job_id=args.job_id, reason=args.reason)
+            out = cancel_job(store, job_id=args.job_id, reason=args.reason, keep_worktree=args.keep_worktree)
+        elif args.command == "revert":
+            out = revert_job(store, job_id=args.job_id, reason=args.reason)
         else:
             raise RelayError("unknown_command", f"Unsupported command: {args.command}")
 

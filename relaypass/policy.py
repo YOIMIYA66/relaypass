@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
+import os
+import shutil
+import stat
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .core import RelayError
 
 
 def _sha256_file(path: Path) -> str | None:
@@ -328,3 +334,142 @@ def format_verify_failure(vr: VerifyResult) -> str:
             lines.append("STDERR:\n" + item["stderr_tail"][-2000:])
         blocks.append("\n".join(lines))
     return "\n\n---\n\n".join(blocks)
+
+
+def _force_rm_readonly(func: Any, path: str, exc_info: Any) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
+def create_worktree(source_cwd: Path, worktree_path: Path) -> dict[str, str]:
+    """Create an isolated detached git worktree at HEAD for conflict-free parallel writes."""
+    src = source_cwd.resolve()
+    if not _is_git_repo(src):
+        raise RelayError("worktree_requires_git", f"--worktree requires a git repository: {src}")
+    head = _git_head(src)
+    if not head:
+        raise RelayError("worktree_requires_commit", f"--worktree requires at least one commit in {src}")
+    wt = worktree_path.resolve()
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    if wt.exists():
+        remove_worktree(src, wt)
+    r = _git(src, "worktree", "add", "--detach", str(wt), head)
+    if r.returncode != 0:
+        raise RelayError("worktree_create_failed", f"git worktree add failed: {(r.stderr or r.stdout)[:400]}")
+    return {"source_cwd": str(src), "worktree_path": str(wt), "base_head": head}
+
+
+def remove_worktree(source_cwd: Path, worktree_path: Path) -> bool:
+    """Cleanly remove an isolated git worktree and prune stale worktree metadata."""
+    src = source_cwd.resolve()
+    wt = worktree_path.resolve()
+    existed = wt.exists()
+    if _is_git_repo(src):
+        _git(src, "worktree", "remove", "--force", str(wt))
+        _git(src, "worktree", "prune")
+    if wt.exists():
+        shutil.rmtree(wt, onerror=_force_rm_readonly)
+        if _is_git_repo(src):
+            _git(src, "worktree", "prune")
+    return existed and not wt.exists()
+
+
+def export_worktree_patch(cwd: Path, touched_files: list[str], patch_path: Path) -> str | None:
+    """Write a complete unified patch covering tracked and new untracked touched files."""
+    if not touched_files or not _is_git_repo(cwd):
+        return None
+    patch_text = git_diff_excerpt(cwd, touched_files, max_chars=2_000_000)
+    if not patch_text.strip():
+        return None
+    patch_path.parent.mkdir(parents=True, exist_ok=True)
+    patch_path.write_text(patch_text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+    return str(patch_path)
+
+
+def backup_pre_dirty_files(cwd: Path, snapshot: WorkspaceSnapshot, backup_dir: Path, *, max_bytes: int = 2 * 1024 * 1024) -> dict[str, Any]:
+    """Snapshot exact pre-job bytes of already-dirty/untracked files so `revert` never clobbers unrelated WIP."""
+    manifest: dict[str, Any] = {}
+    if not snapshot.files:
+        return manifest
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    for idx, (rel, meta) in enumerate(sorted(snapshot.files.items())):
+        fp = cwd / rel
+        if not fp.is_file():
+            manifest[rel] = {"existed": False, "backup": None}
+            continue
+        size = fp.stat().st_size
+        if size > max_bytes:
+            manifest[rel] = {"existed": True, "backup": None, "too_large": True}
+            continue
+        bname = f"b{idx:04d}.bin"
+        shutil.copy2(fp, backup_dir / bname)
+        manifest[rel] = {"existed": True, "backup": bname}
+    (backup_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return manifest
+
+
+def revert_touched_files(
+    cwd: Path,
+    touched_files: list[str],
+    initial_snapshot: dict[str, Any],
+    backup_dir: Path | None = None,
+) -> dict[str, list[str]]:
+    """Safely undo ONLY files touched by a job without touching unrelated dirty/untracked files."""
+    restored: list[str] = []
+    deleted: list[str] = []
+    skipped: list[str] = []
+
+    if not touched_files:
+        return {"restored": restored, "deleted": deleted, "skipped": skipped}
+
+    is_git = _is_git_repo(cwd)
+    init_files = (initial_snapshot or {}).get("files") or {}
+    backup_manifest: dict[str, Any] = {}
+    if backup_dir and (backup_dir / "manifest.json").is_file():
+        try:
+            backup_manifest = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            backup_manifest = {}
+
+    for raw in touched_files:
+        rel = _norm_rel(raw)
+        target = cwd / rel
+        if rel in init_files:
+            # File was already dirty/untracked before this job started: restore from pre-job backup.
+            binfo = backup_manifest.get(rel)
+            if binfo and binfo.get("existed") is False:
+                if target.exists():
+                    target.unlink()
+                deleted.append(rel)
+            elif binfo and binfo.get("backup") and backup_dir and (backup_dir / binfo["backup"]).is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup_dir / binfo["backup"], target)
+                restored.append(rel)
+            else:
+                skipped.append(f"{rel} (pre-existing dirty file without backup)")
+            continue
+
+        if is_git:
+            # Check if file exists in HEAD
+            chk = _git(cwd, "cat-file", "-e", f"HEAD:{rel}")
+            if chk.returncode == 0:
+                _git(cwd, "reset", "HEAD", "--", rel)
+                r = _git(cwd, "checkout", "HEAD", "--", rel)
+                if r.returncode == 0:
+                    restored.append(rel)
+                else:
+                    skipped.append(f"{rel} (git checkout failed)")
+                continue
+        # Newly created untracked file
+        if target.is_file():
+            target.unlink()
+            deleted.append(rel)
+        elif not target.exists():
+            restored.append(rel)
+        else:
+            skipped.append(f"{rel} (not a regular file)")
+
+    return {"restored": restored, "deleted": deleted, "skipped": skipped}

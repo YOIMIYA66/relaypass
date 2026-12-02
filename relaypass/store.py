@@ -17,7 +17,7 @@ JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def default_state_dir() -> Path:
-    env = os.environ.get("AGENT_RELAY_STATE_DIR")
+    env = os.environ.get("RELAYPASS_STATE_DIR")
     if env:
         return Path(env).expanduser().resolve()
     return Path(__file__).resolve().parents[1] / "state"

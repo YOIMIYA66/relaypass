@@ -136,7 +136,7 @@ def build_worker_prompt(
     """Wrap a coordinator brief with clear safety boundaries and the bidirectional status contract."""
     if is_reply:
         return (
-            f"[agent-relay round {round_index} — coordinator reply]\n\n"
+            f"[relaypass round {round_index} — coordinator reply]\n\n"
             f"{brief.strip()}\n\n"
             "---\n"
             "Keep all previous file-scope and no-commit rules. End your response with:\n"
@@ -166,7 +166,7 @@ def build_worker_prompt(
     )
     rules_txt = "\n".join(rules)
     return (
-        f"[agent-relay round {round_index} — worker assignment]\n\n"
+        f"[relaypass round {round_index} — worker assignment]\n\n"
         f"{brief.strip()}\n\n"
         "---\n"
         "## Execution Rules (Enforced by Mechanical Gate)\n"
@@ -199,7 +199,7 @@ def build_reviewer_prompt(
     )
     deny_txt = f"\n- Strictly forbidden paths (do not read): {', '.join(deny_globs)}" if deny_globs else ""
     return (
-        f"[agent-relay review round {round_index} — independent read-only review]\n\n"
+        f"[relaypass review round {round_index} — independent read-only review]\n\n"
         "You are an independent reviewer starting with zero prior conversation context. "
         "Do NOT edit, create, or delete any files and do NOT run git commit/checkout/reset.\n"
         f"{deny_txt}\n\n"

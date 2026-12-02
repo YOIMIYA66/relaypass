@@ -1,0 +1,248 @@
+"""Tests for P2 features: .relaypass.toml profiles, --worktree isolation, and safe revert."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from relaypass.cli import main as cli_main
+from relaypass.config import merge_cli_overrides, resolve_config
+from relaypass.core import RelayError
+
+
+def _init_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test User"], check=True, capture_output=True)
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (repo / "src" / "dirty_before.py").write_text("v = 'clean-head'\n", encoding="utf-8")
+    (repo / "runs").mkdir(exist_ok=True)
+    (repo / "runs" / "test_access.log").write_text("sealed\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+
+def _run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, dict]:
+    rc = cli_main(argv)
+    out = capsys.readouterr().out
+    return rc, json.loads(out)
+
+
+def test_toml_config_layering_profiles_and_cli_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    global_cfg = tmp_path / "global.toml"
+    global_cfg.write_text(
+        '[defaults]\n'
+        'backend = "fake"\n'
+        'deny = ["secrets/**"]\n'
+        'max_concurrent = 3\n\n'
+        '[profiles.fast]\n'
+        'model = "global-fast"\n'
+        'enforce_verify = true\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(global_cfg))
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / ".relaypass.toml").write_text(
+        '[defaults]\n'
+        'deny = ["data/sealed/**"]\n'
+        'audit_logs = ["runs/test_access.log"]\n'
+        'allow = ["src/calc.py"]\n\n'
+        '[profiles.fast]\n'
+        'model = "repo-fast"\n'
+        'reviewer_model = "repo-rev"\n',
+        encoding="utf-8",
+    )
+
+    bundle = resolve_config(cwd=repo, profile="fast")
+    res = bundle["resolved"]
+    assert res["backend"] == "fake"
+    assert res["model"] == "repo-fast"
+    assert res["reviewer_model"] == "repo-rev"
+    assert res["enforce_verify"] is True
+    assert res["max_concurrent"] == 3
+    # Security-restrictive deny list unions global + repo without dropping protections!
+    assert res["deny"] == ["secrets/**", "data/sealed/**"]
+    assert res["audit_logs"] == ["runs/test_access.log"]
+
+    merged = merge_cli_overrides(res, {"deny": ["extra/**"], "enforce_verify": False, "model": None})
+    assert merged["deny"] == ["secrets/**", "data/sealed/**", "extra/**"]
+    assert merged["enforce_verify"] is False
+    assert merged["model"] == "repo-fast"
+
+    # Unknown profile fails closed
+    with pytest.raises(RelayError) as exc_p:
+        resolve_config(cwd=repo, profile="nonexistent")
+    assert exc_p.value.code == "profile_not_found"
+
+    # CLI `config show` returns structured profile info
+    rc, cfg_out = _run_cli(["config", "show", "--cwd", str(repo), "--profile", "fast"], capsys)
+    assert rc == 0
+    assert cfg_out["available_profiles"] == ["fast"]
+    assert cfg_out["resolved"]["model"] == "repo-fast"
+
+    # Full cycle picks up backend/allow/deny/audit_logs/model cleanly from .relaypass.toml
+    script = tmp_path / "profile_cycle.json"
+    script.write_text(
+        json.dumps([
+            {"writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "Done.\nRELAY_STATUS: DONE"},
+            {"response": "Clean.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: ok"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    rc2, cyc = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(tmp_path / "state"),
+            "--cwd",
+            str(repo),
+            "--profile",
+            "fast",
+            "--no-enforce-verify",
+            "--brief",
+            "Fix add()",
+        ],
+        capsys,
+    )
+    assert rc2 == 0
+    assert cyc["state"] == "ready_for_final_review"
+    assert cyc["model"] == "repo-fast"
+    assert cyc["last_review"]["model"] == "repo-rev"
+
+
+def test_worktree_mode_isolates_main_repo_exports_patch_and_cleans_on_accept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    # Unrelated dirty file in main repo must stay untouched!
+    (repo / "src" / "dirty_before.py").write_text("v = 'user-wip'\n", encoding="utf-8")
+
+    script = tmp_path / "wt.json"
+    script.write_text(
+        json.dumps([
+            {
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Fixed in worktree.\nRELAY_STATUS: DONE",
+                "credits": 0.2,
+            },
+            {
+                "response": "Verified.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: clean",
+                "credits": 0.1,
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    rc, res = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--cwd",
+            str(repo),
+            "--backend",
+            "fake",
+            "--worktree",
+            "--allow",
+            "src/calc.py",
+            "--brief",
+            "Fix add()",
+        ],
+        capsys,
+    )
+    assert rc == 0
+    assert res["state"] == "ready_for_final_review"
+    wt_path = Path(res["worktree_path"])
+    patch_path = Path(res["patch_path"])
+    assert wt_path.is_dir()
+    assert patch_path.is_file()
+    assert "+    return a + b" in patch_path.read_text(encoding="utf-8")
+    # Main repo still has original unmodified calc.py and preserved user WIP!
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+    assert (repo / "src" / "dirty_before.py").read_text(encoding="utf-8") == "v = 'user-wip'\n"
+
+    # Accept cleans up the isolated worktree automatically
+    rc_acc, acc = _run_cli(["accept", "--state-dir", str(state), res["job_id"], "--note", "merged"], capsys)
+    assert rc_acc == 0
+    assert acc["acceptance"]["worktree_removed"] is True
+    assert not wt_path.exists()
+
+
+def test_revert_undoes_only_job_touched_files_and_preserves_unrelated_wip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+
+    # Pre-existing unrelated untracked file AND pre-existing dirty tracked file
+    (repo / "unrelated_wip.txt").write_text("keep me safe\n", encoding="utf-8")
+    (repo / "src" / "dirty_before.py").write_text("v = 'pre-job-dirty'\n", encoding="utf-8")
+
+    # Rogue worker edits clean calc.py, mutates pre-existing dirty_before.py, and creates rogue.txt
+    script = tmp_path / "rogue.json"
+    script.write_text(
+        json.dumps([
+            {
+                "writes": {
+                    "src/calc.py": "def add(a, b):\n    return 999\n",
+                    "src/dirty_before.py": "v = 'corrupted-by-worker'\n",
+                    "rogue.txt": "uninvited\n",
+                },
+                "response": "Oops.\nRELAY_STATUS: DONE",
+            }
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    rc, res = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--cwd",
+            str(repo),
+            "--backend",
+            "fake",
+            "--allow",
+            "src/calc.py",
+            "--brief",
+            "Fix add()",
+        ],
+        capsys,
+    )
+    assert rc == 5
+    assert res["state"] == "gate_failed"
+    assert (repo / "rogue.txt").is_file()
+
+    # One-click revert restores calc.py to HEAD, restores dirty_before.py to pre-job dirty bytes, deletes rogue.txt, keeps unrelated_wip.txt!
+    rc_rev, rev = _run_cli(
+        ["revert", "--state-dir", str(state), res["job_id"], "--reason", "gate_failed cleanup"],
+        capsys,
+    )
+    assert rc_rev == 0
+    assert rev["state"] == "reverted"
+    assert "src/calc.py" in rev["revert"]["restored"]
+    assert "src/dirty_before.py" in rev["revert"]["restored"]
+    assert "rogue.txt" in rev["revert"]["deleted"]
+    assert not (repo / "rogue.txt").exists()
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+    assert (repo / "src" / "dirty_before.py").read_text(encoding="utf-8") == "v = 'pre-job-dirty'\n"
+    assert (repo / "unrelated_wip.txt").read_text(encoding="utf-8") == "keep me safe\n"

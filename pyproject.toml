@@ -3,19 +3,19 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-relay"
-version = "0.2.0"
-description = "Cross-platform multi-agent CLI delegation and bidirectional review relay (Qoder, Codex, Claude Code, Copilot CLI)."
+name = "relaypass"
+version = "0.3.0"
+description = "Cross-platform multi-agent CLI collaboration, bidirectional handoff, and mechanical safety gate relay (Qoder, Codex, Claude Code, Copilot CLI)."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-agent-relay = "agent_relay.cli:main"
+relaypass = "relaypass.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_relay*"]
+include = ["relaypass*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

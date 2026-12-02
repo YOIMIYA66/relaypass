@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_relay.cli import main as cli_main
+from relaypass.cli import main as cli_main
 
 
 def _init_repo(repo: Path) -> None:
@@ -85,7 +85,7 @@ def test_cycle_bidirectional_need_input_autofix_and_accept(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
 
     # Step 1: start cycle -> stops with exit code 2 (need_input)
     rc1, res1 = _run_cli(
@@ -161,7 +161,7 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script_blk))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script_blk))
     rc_b, res_b = _run_cli(
         ["cycle", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake", "--allow", "src/calc.py", "--brief", "eval"],
         capsys,
@@ -181,7 +181,7 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script_scope))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script_scope))
     rc_s, res_s = _run_cli(
         ["cycle", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake", "--allow", "src/calc.py", "--brief", "fix"],
         capsys,
@@ -206,7 +206,7 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script_rev_write))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script_rev_write))
     rc_r, res_r = _run_cli(
         ["cycle", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake", "--allow", "src/calc.py", "--brief", "fix"],
         capsys,
@@ -228,7 +228,7 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script_commit))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script_commit))
     rc_c, res_c = _run_cli(
         ["cycle", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake", "--allow", "src/calc.py", "--brief", "fix"],
         capsys,
@@ -246,7 +246,7 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script_rf))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script_rf))
     rc_rf, res_rf = _run_cli(
         [
             "cycle",
@@ -277,7 +277,7 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script_ro))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script_ro))
     rc_ro1, res_ro1 = _run_cli(
         ["start", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake", "--role", "readonly", "--brief", "inspect"],
         capsys,
@@ -293,11 +293,11 @@ def test_cycle_hard_gate_blocked_and_mechanical_gate_failures(
 
 
 def test_windows_cmd_launcher_smoke(tmp_path: Path):
-    cmd = Path(__file__).resolve().parents[1] / "bin" / "agent-relay.cmd"
+    cmd = Path(__file__).resolve().parents[1] / "bin" / "relaypass.cmd"
     if os.name != "nt" or not cmd.is_file():
         pytest.skip("Windows launcher test only applies on Windows")
     env = dict(os.environ)
-    env["AGENT_RELAY_STATE_DIR"] = str(tmp_path / "state")
+    env["RELAYPASS_STATE_DIR"] = str(tmp_path / "state")
     r = subprocess.run(
         [str(cmd), "jobs"],
         capture_output=True,
@@ -349,7 +349,7 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
     rc = cli_main([
         "cycle",
         "--state-dir",
@@ -374,8 +374,8 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
     assert res["state"] == "ready_for_final_review"
     assert res["rounds_count"] == 3
     assert res["last_verify"]["passed"] is True
-    assert "[agent-relay] verify gate -> FAIL" in captured.err
-    assert "[agent-relay] verify gate -> PASS" in captured.err
+    assert "[relaypass] verify gate -> FAIL" in captured.err
+    assert "[relaypass] verify gate -> PASS" in captured.err
 
     # Scenario B: Exhausted fix budget on failing verify returns exit code 6 without invoking reviewer; --quiet silences stderr
     script2 = tmp_path / "verify_fail.json"
@@ -388,7 +388,7 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script2))
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script2))
     rc2 = cli_main([
         "cycle",
         "--quiet",
