@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .core import DEFAULT_MAX_CONCURRENT, RelayError, utc_now
 from .policy import globs_may_overlap
 from .process import file_lock, pid_alive
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+ADMIN_ROLE = "admin"  # short-lived accept/cancel/revert claim; never counts toward max_concurrent
 
 
 def default_state_dir() -> Path:
@@ -128,10 +130,11 @@ class JobStore:
             active = self._read_active_unlocked()
             if job_id in active:
                 raise RelayError("job_already_running", f"Job {job_id!r} is already active (pid={active[job_id].get('pid')})")
-            if len(active) >= self.max_concurrent:
+            running = [s for s in active.values() if s.get("role") != ADMIN_ROLE]
+            if len(running) >= self.max_concurrent:
                 raise RelayError(
                     "concurrency_limit",
-                    f"Active delegated jobs ({len(active)}) reached max_concurrent={self.max_concurrent}; "
+                    f"Active delegated jobs ({len(running)}) reached max_concurrent={self.max_concurrent}; "
                     f"active={sorted(active)}",
                 )
             # Parallel read-only/review jobs are always safe; parallel write jobs on the same cwd
@@ -155,10 +158,41 @@ class JobStore:
             }
             _atomic_write_json(self.active_path, active)
 
-    def release_slot(self, job_id: str) -> None:
+    def get_active_slot(self, job_id: str) -> dict[str, Any] | None:
+        """Return the live (pid-alive) slot for a job, or None."""
+        with file_lock(self.lock_path):
+            return self._read_active_unlocked().get(job_id)
+
+    @contextlib.contextmanager
+    def hold_job(self, job_id: str, *, op: str) -> Iterator[None]:
+        """Atomically claim a job for accept/cancel/revert so no round can start or keep running mid-mutation."""
         with file_lock(self.lock_path):
             active = self._read_active_unlocked()
-            if job_id in active:
+            slot = active.get(job_id)
+            if slot is not None:
+                raise RelayError(
+                    "job_running",
+                    f"Job {job_id!r} is currently running (pid={slot.get('pid')}); wait for it to finish before {op}",
+                )
+            active[job_id] = {
+                "pid": os.getpid(),
+                "cwd": None,
+                "cwd_key": "",
+                "role": ADMIN_ROLE,
+                "allow_globs": [],
+                "started_at": utc_now(),
+            }
+            _atomic_write_json(self.active_path, active)
+        try:
+            yield
+        finally:
+            self.release_slot(job_id, pid=os.getpid())
+
+    def release_slot(self, job_id: str, *, pid: int | None = None) -> None:
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            slot = active.get(job_id)
+            if slot is not None and (pid is None or slot.get("pid") == pid):
                 del active[job_id]
                 _atomic_write_json(self.active_path, active)
 

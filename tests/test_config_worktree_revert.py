@@ -246,3 +246,55 @@ def test_revert_undoes_only_job_touched_files_and_preserves_unrelated_wip(
     assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
     assert (repo / "src" / "dirty_before.py").read_text(encoding="utf-8") == "v = 'pre-job-dirty'\n"
     assert (repo / "unrelated_wip.txt").read_text(encoding="utf-8") == "keep me safe\n"
+
+
+def test_duplicate_job_id_with_worktree_fails_and_preserves_existing_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    script = tmp_path / "dup.json"
+    script.write_text(
+        json.dumps([{"writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "Done.\nRELAY_STATUS: DONE"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    argv = [
+        "start",
+        "--quiet",
+        "--state-dir",
+        str(state),
+        "--cwd",
+        str(repo),
+        "--backend",
+        "fake",
+        "--worktree",
+        "--job-id",
+        "dup-1",
+        "--allow",
+        "src/calc.py",
+        "--brief",
+        "Fix add()",
+    ]
+
+    rc1, res1 = _run_cli(argv, capsys)
+    assert rc1 == 0 and res1["state"] == "awaiting_review"
+    wt_path = Path(res1["worktree_path"])
+    assert "return a + b" in (wt_path / "src" / "calc.py").read_text(encoding="utf-8")
+    (wt_path / "uncommitted_wip.txt").write_text("user scratch note\n", encoding="utf-8")
+
+    # Re-using the job id must fail BEFORE touching the live worktree or any slot.
+    rc2, res2 = _run_cli(argv, capsys)
+    assert rc2 == 1
+    assert res2["error"]["code"] == "job_exists"
+    assert wt_path.is_dir()
+    assert "return a + b" in (wt_path / "src" / "calc.py").read_text(encoding="utf-8")
+    assert (wt_path / "uncommitted_wip.txt").read_text(encoding="utf-8") == "user scratch note\n"
+    rc_jobs, jobs = _run_cli(["jobs", "--state-dir", str(state)], capsys)
+    assert rc_jobs == 0 and jobs["active_count"] == 0
+
+    # Explicit cancel (job is not running) is the only path that removes it.
+    rc3, res3 = _run_cli(["cancel", "--state-dir", str(state), "dup-1"], capsys)
+    assert rc3 == 0 and res3["cancellation"]["worktree_removed"] is True
+    assert not wt_path.exists()

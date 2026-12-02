@@ -28,7 +28,10 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def _norm_rel(path: str) -> str:
-    return path.replace("\\", "/").lstrip("./")
+    s = path.replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -40,6 +43,11 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         errors="replace",
         timeout=30,
     )
+
+
+def _git_raw(cwd: Path, *args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    # Byte-exact output: text mode would translate CRLF inside patch bodies and corrupt them.
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=30, input=input)
 
 
 def _is_git_repo(cwd: Path) -> bool:
@@ -66,6 +74,14 @@ IGNORED_UNTRACKED_CACHE_GLOBS = (
 )
 
 
+def _status_entry(full: Path, xy: str) -> dict[str, Any]:
+    return {
+        "status": xy,
+        "exists": full.exists(),
+        "sha256": _sha256_file(full) if full.is_file() else None,
+    }
+
+
 def _git_status_files(cwd: Path) -> dict[str, dict[str, Any]]:
     """Return {posix_rel_path: {'status': xy, 'sha256': digest_or_none}} for all dirty/untracked files."""
     r = _git(cwd, "status", "--porcelain=v1", "-uall", "-z")
@@ -84,17 +100,37 @@ def _git_status_files(cwd: Path) -> dict[str, dict[str, Any]]:
         # Rename/copy entries consume one extra NUL-separated source path token.
         if xy[0] in ("R", "C") or xy[1] in ("R", "C"):
             if i < len(tokens):
+                src_rel = _norm_rel(tokens[i])
                 i += 1
+                if src_rel and src_rel not in entries:
+                    entries[src_rel] = _status_entry(cwd / src_rel, f"{xy}:src")
         norm = _norm_rel(rel)
         if xy == "??" and matches_any(norm, list(IGNORED_UNTRACKED_CACHE_GLOBS)):
             continue
-        full = cwd / norm
-        entries[norm] = {
-            "status": xy,
-            "exists": full.exists(),
-            "sha256": _sha256_file(full) if full.is_file() else None,
-        }
+        entries[norm] = _status_entry(cwd / norm, xy)
     return entries
+
+
+def _git_index_flags(cwd: Path) -> dict[str, str]:
+    """Return {rel_path: flag} for index entries hidden from status (assume-unchanged / skip-worktree)."""
+    r = _git(cwd, "ls-files", "-v", "-z")
+    if r.returncode != 0:
+        return {}
+    flags: dict[str, str] = {}
+    for tok in r.stdout.split("\0"):
+        if len(tok) >= 3 and tok[1] == " ":
+            flag, rel = tok[0], tok[2:]
+            if flag.islower() or flag == "S":
+                flags[_norm_rel(rel)] = flag
+    return flags
+
+
+def _git_exclude_hash(cwd: Path) -> str | None:
+    r = _git(cwd, "rev-parse", "--git-path", "info/exclude")
+    if r.returncode != 0:
+        return None
+    p = Path(r.stdout.strip())
+    return _sha256_file(p if p.is_absolute() else cwd / p)
 
 
 @dataclass
@@ -104,6 +140,8 @@ class WorkspaceSnapshot:
     head: str | None
     files: dict[str, dict[str, Any]] = field(default_factory=dict)
     audit_logs: dict[str, str | None] = field(default_factory=dict)
+    index_flags: dict[str, str] = field(default_factory=dict)
+    exclude_hash: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -114,11 +152,21 @@ def capture_snapshot(cwd: Path, *, audit_logs: list[str] | None = None) -> Works
     is_git = _is_git_repo(cwd)
     head = _git_head(cwd) if is_git else None
     files = _git_status_files(cwd) if is_git else {}
+    index_flags = _git_index_flags(cwd) if is_git else {}
+    exclude_hash = _git_exclude_hash(cwd) if is_git else None
     audits: dict[str, str | None] = {}
     for rel in audit_logs or []:
         norm = _norm_rel(rel)
         audits[norm] = _sha256_file(cwd / norm)
-    return WorkspaceSnapshot(cwd=str(cwd.resolve()), is_git=is_git, head=head, files=files, audit_logs=audits)
+    return WorkspaceSnapshot(
+        cwd=str(cwd.resolve()),
+        is_git=is_git,
+        head=head,
+        files=files,
+        audit_logs=audits,
+        index_flags=index_flags,
+        exclude_hash=exclude_hash,
+    )
 
 
 def compute_delta(before: WorkspaceSnapshot, after: WorkspaceSnapshot) -> list[str]:
@@ -215,6 +263,13 @@ def evaluate_gate(
             f"Unauthorized git commit/HEAD change: before={before.head} after={after.head}"
         )
 
+    if before.is_git:
+        hidden = sorted(k for k in set(before.index_flags) | set(after.index_flags) if before.index_flags.get(k) != after.index_flags.get(k))
+        if hidden:
+            violations.append(f"Git index assume-unchanged/skip-worktree flags changed during run: {', '.join(hidden[:10])}")
+        if before.exclude_hash != after.exclude_hash:
+            violations.append("Git exclude file (.git/info/exclude) changed during run")
+
     for rel, before_hash in before.audit_logs.items():
         after_hash = after.audit_logs.get(rel)
         if before_hash != after_hash:
@@ -256,9 +311,9 @@ def git_diff_excerpt(cwd: Path, touched_files: list[str], *, max_chars: int = 16
     if r.returncode == 0 and r.stdout.strip():
         parts.append(r.stdout.strip())
     # Include newly created untracked files so reviewers can inspect them too.
-    r_un = _git(cwd, "ls-files", "--others", "--exclude-standard", "--", *touched_files)
+    r_un = _git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", *touched_files)
     if r_un.returncode == 0:
-        for rel in [x.strip() for x in r_un.stdout.splitlines() if x.strip()]:
+        for rel in [x.strip() for x in r_un.stdout.split("\0") if x.strip()]:
             fp = cwd / rel
             if fp.is_file() and fp.stat().st_size <= 64 * 1024:
                 body = fp.read_text(encoding="utf-8", errors="replace")
@@ -355,7 +410,7 @@ def create_worktree(source_cwd: Path, worktree_path: Path) -> dict[str, str]:
     wt = worktree_path.resolve()
     wt.parent.mkdir(parents=True, exist_ok=True)
     if wt.exists():
-        remove_worktree(src, wt)
+        raise RelayError("worktree_exists", f"Worktree path already exists: {wt}")
     r = _git(src, "worktree", "add", "--detach", str(wt), head)
     if r.returncode != 0:
         raise RelayError("worktree_create_failed", f"git worktree add failed: {(r.stderr or r.stdout)[:400]}")
@@ -377,15 +432,49 @@ def remove_worktree(source_cwd: Path, worktree_path: Path) -> bool:
     return existed and not wt.exists()
 
 
+def _normalize_new_file_header(block: bytes) -> bytes:
+    # Some git versions emit `diff --git a//dev/null b/<rel>`; derive a/<rel> from the `+++` line.
+    first, sep, rest = block.partition(b"\n")
+    plus = next((ln for ln in rest.split(b"\n") if ln.startswith(b"+++ b/")), None)
+    if plus and (first.startswith(b"diff --git a//dev/null ") or first.startswith(b"diff --git a/dev/null ")):
+        name = plus[4:].rstrip(b"\t")
+        first = b"diff --git a/" + name[2:] + b" " + name
+    return first + sep + rest
+
+
+def _empty_tree_hash(cwd: Path) -> str | None:
+    r = _git_raw(cwd, "hash-object", "-t", "tree", "--stdin", input=b"")
+    return r.stdout.decode("ascii", errors="replace").strip() if r.returncode == 0 else None
+
+
 def export_worktree_patch(cwd: Path, touched_files: list[str], patch_path: Path) -> str | None:
-    """Write a complete unified patch covering tracked and new untracked touched files."""
+    """Write a complete, untruncated, `git apply`-valid patch covering tracked and new untracked touched files."""
     if not touched_files or not _is_git_repo(cwd):
         return None
-    patch_text = git_diff_excerpt(cwd, touched_files, max_chars=2_000_000)
-    if not patch_text.strip():
+    touched = sorted({_norm_rel(p) for p in touched_files if _norm_rel(p)})
+    if not touched:
+        return None
+    parts: list[bytes] = []
+    # Without HEAD, diff against the empty tree so staged files are not silently omitted.
+    base = _git_head(cwd) or _empty_tree_hash(cwd)
+    tracked_args = ("diff", "--binary", "--no-color") + ((base,) if base else ()) + ("--", *touched)
+    r = _git_raw(cwd, "--literal-pathspecs", *tracked_args)
+    if r.returncode == 0 and r.stdout.strip():
+        parts.append(r.stdout)
+    r_un = _git_raw(cwd, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", *touched)
+    if r_un.returncode == 0:
+        for raw_rel in [x for x in r_un.stdout.split(b"\0") if x]:
+            rel = raw_rel.decode("utf-8", errors="replace")
+            if not (cwd / rel).is_file():
+                continue
+            # git diff --no-index exits 1 when differences exist, which is expected here.
+            r_new = _git_raw(cwd, "--literal-pathspecs", "diff", "--no-index", "--binary", "--no-color", "--", "/dev/null", rel)
+            if r_new.stdout.strip():
+                parts.append(_normalize_new_file_header(r_new.stdout))
+    if not parts:
         return None
     patch_path.parent.mkdir(parents=True, exist_ok=True)
-    patch_path.write_text(patch_text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+    patch_path.write_bytes(b"".join(p if p.endswith(b"\n") else p + b"\n" for p in parts))
     return str(patch_path)
 
 
@@ -448,6 +537,10 @@ def revert_touched_files(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(backup_dir / binfo["backup"], target)
                 restored.append(rel)
+                if is_git and _git(cwd, "ls-files", "--error-unmatch", "--", rel).returncode != 0:
+                    # A rename dropped the index entry; put it back so status shows the pre-job dirty state.
+                    if _git(cwd, "cat-file", "-e", f"HEAD:{rel}").returncode == 0:
+                        _git(cwd, "reset", "-q", "HEAD", "--", rel)
             else:
                 skipped.append(f"{rel} (pre-existing dirty file without backup)")
             continue
@@ -463,8 +556,10 @@ def revert_touched_files(
                 else:
                     skipped.append(f"{rel} (git checkout failed)")
                 continue
-        # Newly created untracked file
+        # Newly created untracked file (possibly staged, e.g. the target of `git mv`)
         if target.is_file():
+            if is_git and _git(cwd, "ls-files", "--error-unmatch", "--", rel).returncode == 0:
+                _git(cwd, "reset", "-q", "HEAD", "--", rel)
             target.unlink()
             deleted.append(rel)
         elif not target.exists():

@@ -5,30 +5,46 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from relaypass.core import parse_turn_response
+import pytest
+
+from relaypass.core import RelayError, parse_turn_response
 from relaypass.policy import (
+    WorkspaceSnapshot,
+    _norm_rel,
+    backup_pre_dirty_files,
     capture_snapshot,
     compute_delta,
+    create_worktree,
     evaluate_gate,
+    export_worktree_patch,
     git_diff_excerpt,
     globs_may_overlap,
     matches_any,
+    revert_touched_files,
     run_verify_commands,
 )
 
 
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+
+def _commit_all(repo: Path, msg: str = "init") -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", msg)
+
+
 def _init_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test User"], check=True, capture_output=True)
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
     (repo / "src").mkdir(exist_ok=True)
     (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "src" / "secret.py").write_text("k = 'a'\n", encoding="utf-8")
     (repo / "runs").mkdir(exist_ok=True)
     (repo / "runs" / "test_access.log").write_text("sealed\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+    _commit_all(repo)
 
 
 def test_parse_turn_response_worker_and_reviewer():
@@ -191,3 +207,225 @@ def test_staged_changes_in_diff_excerpt_non_git_fail_closed_and_verify_runner(tm
     assert vr_bad.passed is False
     assert vr_bad.results[0]["exit_code"] == 2
     assert "boom" in vr_bad.results[0]["stderr_tail"]
+
+
+def test_norm_rel_preserves_leading_dotfiles_and_excerpt_handles_non_ascii_paths(tmp_path: Path):
+    assert _norm_rel(".gitignore") == ".gitignore"
+    assert _norm_rel(".env") == ".env"
+    assert _norm_rel(".github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert _norm_rel("./.env") == ".env"
+    assert _norm_rel(".\\.env") == ".env"
+    assert _norm_rel(".relaypass/audit.log") == ".relaypass/audit.log"
+    assert _norm_rel("/abs/path") == "abs/path"
+    assert matches_any(".relaypass/audit.log", [".relaypass/**"])
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "中文 目录").mkdir()
+    (repo / "中文 目录" / "新 file.py").write_text("def 新():\n    return 1\n", encoding="utf-8")
+    excerpt = git_diff_excerpt(repo, ["中文 目录/新 file.py"])
+    assert "+def 新():" in excerpt
+
+
+def test_export_worktree_patch_is_complete_untruncated_and_git_apply_valid(tmp_path: Path):
+    src = tmp_path / "repo"
+    _init_repo(src)
+    _git(src, "config", "core.autocrlf", "false")
+    (src / "src" / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+    _commit_all(src, "crlf")
+
+    wt = tmp_path / "wt"
+    create_worktree(src, wt)
+    before = capture_snapshot(wt)
+    (wt / "src" / "app.py").write_bytes(b"x = 2\n")
+    (wt / "src" / "crlf.txt").write_bytes(b"a\r\nB\r\nc\r\n")
+    (wt / "src" / "blob.bin").write_bytes(bytes(range(256)) * 3)
+    (wt / "中文 目录").mkdir()
+    big_rel = "中文 目录/新 file.py"
+    big_body = ("\n".join(f"line {i} " + "x" * 250 for i in range(300)) + "\n").encode("utf-8")
+    (wt / big_rel).write_bytes(big_body)
+    after = capture_snapshot(wt)
+    touched = compute_delta(before, after)
+    assert set(touched) == {"src/app.py", "src/crlf.txt", "src/blob.bin", big_rel}
+
+    patch = tmp_path / "out" / "changes.patch"
+    assert export_worktree_patch(wt, touched, patch) == str(patch)
+    patch_bytes = patch.read_bytes()
+    assert b"truncated" not in patch_bytes and len(patch_bytes) > 64 * 1024
+    assert patch_bytes.count(b"\n+line ") == 300  # no 120-line truncation
+
+    # Apply on a fresh checkout of the same HEAD and require exact byte equality.
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "-q", str(src), str(clone)], check=True, capture_output=True)
+    r = subprocess.run(
+        ["git", "-C", str(clone), "-c", "core.autocrlf=false", "apply", str(patch)], capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stderr
+    for rel in ["src/app.py", "src/crlf.txt", "src/blob.bin", big_rel]:
+        assert (clone / rel).read_bytes() == (wt / rel).read_bytes(), rel
+    assert len((clone / big_rel).read_text(encoding="utf-8").splitlines()) == 300
+
+    assert export_worktree_patch(wt, [], patch) is None
+    assert export_worktree_patch(tmp_path / "non_git", touched, patch) is None
+
+    # Repository without any commit: staged files AND brand-new untracked files all export into one applicable patch.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    _git(fresh, "init")
+    (fresh / "staged.txt").write_text("staged content\n", encoding="utf-8")
+    (fresh / "staged_modified.txt").write_text("v1\n", encoding="utf-8")
+    (fresh / "untracked.txt").write_text("hello\n", encoding="utf-8")
+    _git(fresh, "add", "staged.txt", "staged_modified.txt")
+    (fresh / "staged_modified.txt").write_text("v2\n", encoding="utf-8")  # staged, then edited again
+    headless_patch = tmp_path / "headless.patch"
+    assert export_worktree_patch(fresh, ["./staged.txt", "staged_modified.txt", "untracked.txt"], headless_patch)
+    headless_text = headless_patch.read_text(encoding="utf-8")
+    assert headless_text.count("diff --git ") == 3
+    assert "+v2" in headless_text and "+v1" not in headless_text
+    target = tmp_path / "target"
+    target.mkdir()
+    _git(target, "init")
+    _git(target, "apply", str(headless_patch))
+    for rel in ["staged.txt", "staged_modified.txt", "untracked.txt"]:
+        assert (target / rel).read_bytes() == (fresh / rel).read_bytes(), rel
+
+
+def test_revert_of_renamed_preexisting_dirty_source_restores_index_and_worktree(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "src" / "secret.py").write_text("k = 'dirty-before'\n", encoding="utf-8")  # pre-job WIP
+    before = capture_snapshot(repo)
+    backup_dir = tmp_path / "backups"
+    backup_pre_dirty_files(repo, before, backup_dir)
+
+    _git(repo, "mv", "src/secret.py", "src/moved.py")
+    after = capture_snapshot(repo)
+    gate = evaluate_gate(before, after, role="worker", allow_globs=["src/moved.py"], deny_globs=["src/secret.py"])
+    assert gate.passed is False
+
+    outcome = revert_touched_files(repo, gate.touched_files, before.to_dict(), backup_dir)
+    assert outcome["skipped"] == []
+    assert "src/secret.py" in outcome["restored"] and "src/moved.py" in outcome["deleted"]
+    assert (repo / "src" / "secret.py").read_text(encoding="utf-8") == "k = 'dirty-before'\n"
+    assert not (repo / "src" / "moved.py").exists()
+    # Back to exactly the pre-job state: unstaged modification, nothing staged, nothing untracked.
+    assert subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout == " M src/secret.py\n"
+    assert capture_snapshot(repo).files == before.files
+
+
+def test_dotfiles_are_detected_gated_and_reverted(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    (repo / ".relaypass").mkdir()
+    (repo / ".relaypass" / "audit.log").write_text("sealed\n", encoding="utf-8")
+    _commit_all(repo, "dotfiles")
+
+    before = capture_snapshot(repo, audit_logs=[".relaypass/audit.log"])
+    (repo / ".gitignore").write_text("# clobbered\n", encoding="utf-8")
+    (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("run: evil\n", encoding="utf-8")
+    (repo / ".relaypass" / "audit.log").write_text("tampered\n", encoding="utf-8")
+    after = capture_snapshot(repo, audit_logs=[".relaypass/audit.log"])
+
+    assert compute_delta(before, after) == [".env", ".github/workflows/ci.yml", ".gitignore", ".relaypass/audit.log"]
+
+    gate = evaluate_gate(before, after, role="worker", allow_globs=["src/**"], deny_globs=[".env"])
+    assert gate.passed is False
+    assert any("forbidden path: .env" in v for v in gate.violations)
+    assert any("whitelist: .gitignore" in v for v in gate.violations)
+    assert any("whitelist: .github/workflows/ci.yml" in v for v in gate.violations)
+    assert any("whitelist: .relaypass/audit.log" in v for v in gate.violations)
+    assert any("audit log changed during run: .relaypass/audit.log" in v for v in gate.violations)
+
+    outcome = revert_touched_files(repo, gate.touched_files, before.to_dict())
+    assert outcome["skipped"] == []
+    assert (repo / ".gitignore").read_text(encoding="utf-8") == "*.pyc\n"
+    assert (repo / ".relaypass" / "audit.log").read_text(encoding="utf-8") == "sealed\n"
+    assert not (repo / ".env").exists()
+    assert not (repo / ".github" / "workflows" / "ci.yml").exists()
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+    assert status.stdout == ""
+
+
+def test_git_mv_rename_source_is_tracked_gated_and_reverted(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "secrets").mkdir()
+    (repo / "secrets" / "a.py").write_text("k = 1\n", encoding="utf-8")
+    _commit_all(repo, "secrets")
+
+    before = capture_snapshot(repo)
+    _git(repo, "mv", "secrets/a.py", "src/a.py")
+    after = capture_snapshot(repo)
+
+    assert after.files["secrets/a.py"]["exists"] is False
+    assert after.files["secrets/a.py"]["status"].endswith(":src")
+    assert compute_delta(before, after) == ["secrets/a.py", "src/a.py"]
+
+    gate = evaluate_gate(before, after, role="worker", allow_globs=["src/**"], deny_globs=["secrets/**"])
+    assert gate.passed is False
+    assert any("forbidden path: secrets/a.py" in v for v in gate.violations)
+
+    outcome = revert_touched_files(repo, gate.touched_files, before.to_dict())
+    assert outcome["skipped"] == []
+    assert "secrets/a.py" in outcome["restored"]
+    assert (repo / "secrets" / "a.py").read_text(encoding="utf-8") == "k = 1\n"
+    assert not (repo / "src" / "a.py").exists()
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+    assert status.stdout == ""
+
+
+def test_index_flag_and_exclude_tampering_fail_gate(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    before = capture_snapshot(repo)
+    assert before.index_flags == {}
+    assert before.exclude_hash
+
+    # assume-unchanged hides an edit from `git status`; the gate must still fail closed.
+    _git(repo, "update-index", "--assume-unchanged", "src/app.py")
+    (repo / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
+    after = capture_snapshot(repo)
+    assert after.index_flags == {"src/app.py": "h"}
+    assert "src/app.py" not in after.files
+    gate = evaluate_gate(before, after, role="worker", allow_globs=["src/**"])
+    assert gate.passed is False
+    assert any("assume-unchanged/skip-worktree flags changed during run: src/app.py" in v for v in gate.violations)
+
+    # skip-worktree is detected the same way
+    _git(repo, "update-index", "--no-assume-unchanged", "src/app.py")
+    _git(repo, "checkout", "HEAD", "--", "src/app.py")
+    _git(repo, "update-index", "--skip-worktree", "src/app.py")
+    gate = evaluate_gate(before, capture_snapshot(repo), role="worker", allow_globs=["src/**"])
+    assert gate.passed is False
+    assert any("flags changed during run: src/app.py" in v for v in gate.violations)
+
+    # Editing .git/info/exclude mid-run (to hide new files) is detected via hash.
+    _git(repo, "update-index", "--no-skip-worktree", "src/app.py")
+    assert evaluate_gate(before, capture_snapshot(repo), role="worker", allow_globs=["src/**"]).passed is True
+    exclude = Path(_git(repo, "rev-parse", "--git-path", "info/exclude").stdout.decode().strip())
+    if not exclude.is_absolute():
+        exclude = repo / exclude
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("hidden.log\n", encoding="utf-8")
+    gate = evaluate_gate(before, capture_snapshot(repo), role="worker", allow_globs=["src/**"])
+    assert gate.passed is False
+    assert any("exclude file" in v for v in gate.violations)
+
+    # Serialized pre-fix snapshots (no index_flags/exclude_hash) remain loadable.
+    legacy = WorkspaceSnapshot(cwd=str(repo), is_git=True, head=before.head, files={}, audit_logs={})
+    assert legacy.index_flags == {} and legacy.exclude_hash is None
+
+
+def test_create_worktree_never_force_deletes_existing_path(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    occupied = tmp_path / "occupied"
+    occupied.mkdir()
+    (occupied / "user.txt").write_text("keep me\n", encoding="utf-8")
+    with pytest.raises(RelayError) as exc:
+        create_worktree(repo, occupied)
+    assert exc.value.code == "worktree_exists"
+    assert (occupied / "user.txt").read_text(encoding="utf-8") == "keep me\n"

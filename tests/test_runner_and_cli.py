@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from relaypass.cli import main as cli_main
+from relaypass import runner as runner_mod
+from relaypass.cli import _emit, main as cli_main
+from relaypass.core import RelayError
+from relaypass.store import JobStore
 
 
 def _init_repo(repo: Path) -> None:
@@ -415,3 +420,142 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
     assert res2["rounds_count"] == 1
     assert res2["last_review"] is None
     assert cap2.err == ""
+
+
+def test_utf8_json_output_under_restricted_encoding_streams(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # _emit alone under a strict cp1252 stream (no main() reconfigure) falls back to UTF-8 bytes.
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    _emit({"msg": "中文摘要 😀"})
+    assert json.loads(raw.getvalue().decode("utf-8")) == {"msg": "中文摘要 😀"}
+
+    # main() under cp936-style piped streams (Windows without -X utf8) still emits valid UTF-8 JSON.
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+            "response": "完成 😀\nRELAY_STATUS: DONE\nRELAY_SUMMARY: 修好了 😀",
+        }),
+    )
+    out_raw, err_raw = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out_raw, encoding="cp936"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(err_raw, encoding="cp936"))
+    rc = cli_main([
+        "start",
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--cwd",
+        str(repo),
+        "--backend",
+        "fake",
+        "--allow",
+        "src/calc.py",
+        "--brief",
+        "修复 😀 add()",
+    ])
+    assert rc == 0
+    out = json.loads(out_raw.getvalue().decode("utf-8"))
+    assert out["state"] == "awaiting_review"
+    assert out["last_round"]["parsed"]["summary"] == "修好了 😀"
+    assert "[relaypass]" in err_raw.getvalue().decode("utf-8")
+
+
+def test_post_round_failures_mark_job_error_and_release_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "session_id": "sess-1",
+            "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+            "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: ok",
+        }),
+    )
+    real_capture = runner_mod.capture_snapshot
+
+    def run_flaky(label: str, call) -> None:
+        store = JobStore(tmp_path / f"state-{label}")
+        jid = f"job-{label}"
+        if label != "start":
+            monkeypatch.setattr(runner_mod, "capture_snapshot", real_capture)
+            runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id=jid, allow_globs=["src/calc.py"], quiet=True)
+        seen = {"n": 0}
+
+        def flaky_capture(cwd, **kwargs):
+            seen["n"] += 1
+            if seen["n"] >= 2:
+                raise RuntimeError("git status exploded")
+            return real_capture(cwd, **kwargs)
+
+        monkeypatch.setattr(runner_mod, "capture_snapshot", flaky_capture)
+        with pytest.raises(RuntimeError, match="git status exploded"):
+            call(store, jid)
+        job = store.load_job(jid)
+        assert job["state"] == "error"
+        assert job["last_error"] == {"code": "unexpected_error", "message": "git status exploded", "details": {}}
+        assert store.get_active_slot(jid) is None
+        assert not store.lock_path.exists()
+
+    run_flaky("start", lambda store, jid: runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id=jid, quiet=True))
+    run_flaky("reply", lambda store, jid: runner_mod.reply_job(store, job_id=jid, message="continue", quiet=True))
+    run_flaky("review", lambda store, jid: runner_mod.review_job(store, job_id=jid, quiet=True))
+
+
+def test_start_job_cleans_up_fresh_worktree_only_when_job_record_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", json.dumps({"response": "Done.\nRELAY_STATUS: DONE"}))
+
+    # create_job fails after the worktree was made: the orphaned worktree must be removed.
+    broken_store = JobStore(tmp_path / "state")
+    worktree_path = broken_store.root / "worktrees" / "wt-fail"
+
+    def broken_create(job_data):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(broken_store, "create_job", broken_create)
+    with pytest.raises(RuntimeError, match="disk full"):
+        runner_mod.start_job(broken_store, cwd=repo, brief="Fix", backend="fake", job_id="wt-fail", use_worktree=True, quiet=True)
+    assert not worktree_path.exists()
+    assert broken_store.get_active_slot("wt-fail") is None
+
+    # Adapter failure after the job record exists: keep the worktree so cancel/revert can clean it up.
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", json.dumps({"raise_error": ["adapter_crashed", "boom"]}))
+    with pytest.raises(RelayError) as exc:
+        runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="wt-crash", use_worktree=True, quiet=True)
+    assert exc.value.code == "adapter_crashed"
+    job = store.load_job("wt-crash")
+    assert job["state"] == "error" and job["last_error"]["code"] == "adapter_crashed"
+    assert Path(job["worktree_path"]).is_dir()
+    runner_mod.cancel_job(store, job_id="wt-crash", reason="cleanup")
+    assert not Path(job["worktree_path"]).exists()
+
+
+def test_reply_and_review_revalidate_job_state_under_their_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", json.dumps({"session_id": "sess-1", "response": "Done.\nRELAY_STATUS: DONE"}))
+    jid = runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-race", quiet=True)["job_id"]
+
+    real_acquire = store.acquire_slot
+
+    def acquire_after_concurrent_cancel(job_id, **kwargs):
+        # Interleaving: the round already loaded an 'awaiting_review' job, then a cancel finalizes it
+        # before the round takes its slot. The round must not run and later overwrite 'cancelled'.
+        runner_mod.cancel_job(store, job_id=jid, reason="user aborted")
+        return real_acquire(job_id, **kwargs)
+
+    for call in (
+        lambda: runner_mod.reply_job(store, job_id=jid, message="continue", quiet=True),
+        lambda: runner_mod.review_job(store, job_id=jid, quiet=True),
+    ):
+        monkeypatch.setattr(store, "acquire_slot", acquire_after_concurrent_cancel)
+        with pytest.raises(RelayError) as exc:
+            call()
+        assert exc.value.code == "job_terminal"
+        assert store.load_job(jid)["state"] == "cancelled"
+        assert store.get_active_slot(jid) is None

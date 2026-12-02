@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,25 @@ def _progress(quiet: bool, msg: str) -> None:
     if not quiet:
         sys.stderr.write(f"[relaypass] {msg}\n")
         sys.stderr.flush()
+
+
+def _mark_error(store: JobStore, job: dict[str, Any], exc: BaseException) -> None:
+    job["last_error"] = (
+        exc.to_dict()
+        if isinstance(exc, RelayError)
+        else {"code": "unexpected_error", "message": str(exc), "details": {}}
+    )
+    job["state"] = "error"
+    with contextlib.suppress(Exception):
+        store.save_job(job)
+
+
+def _reload_under_slot(store: JobStore, job_id: str) -> dict[str, Any]:
+    # Re-read once this process owns the slot: a concurrent cancel/revert may have finalized the job in between.
+    job = store.load_job(job_id)
+    if job["state"] in TERMINAL_STATES:
+        raise RelayError("job_terminal", f"Job {job_id!r} is already {job['state']!r}")
+    return job
 
 
 def probe_backends(names: list[str] | None = None, *, binaries: dict[str, str] | None = None) -> dict[str, Any]:
@@ -229,6 +250,8 @@ def start_job(
     verify_list = list(verify_cmds or [])
 
     jid = store.validate_job_id(job_id) if job_id else store.make_job_id(f"{backend}-{role}")
+    if store.job_file(jid).exists():
+        raise RelayError("job_exists", f"Job {jid!r} already exists in {store.jobs_dir}")
     worktree_info: dict[str, str] | None = None
     exec_cwd = source_cwd
     if use_worktree:
@@ -244,6 +267,7 @@ def start_job(
             remove_worktree(source_cwd, Path(worktree_info["worktree_path"]))
         raise
 
+    job_created = False
     try:
         before = capture_snapshot(exec_cwd, audit_logs=audit_list)
         backup_dir = store.job_dir(jid) / "pre_dirty_backups"
@@ -284,6 +308,7 @@ def start_job(
             "last_error": None,
         }
         store.create_job(job)
+        job_created = True
 
         round_index = 1
         rdir = store.round_dir(jid, round_index)
@@ -309,42 +334,41 @@ def start_job(
                 timeout=timeout,
                 binary=binary,
             )
-        except RelayError as exc:
-            job["state"] = "error"
-            job["last_error"] = exc.to_dict()
+
+            after = capture_snapshot(exec_cwd, audit_logs=audit_list)
+            gate = evaluate_gate(
+                before,
+                after,
+                role=role,
+                allow_globs=allow_list,
+                deny_globs=deny_list,
+                forbid_commit=forbid_commit,
+                allow_non_git=allow_non_git,
+            )
+            parsed = parse_turn_response(result.response_text, role=role)
+            rec = _save_round_artifacts(
+                rdir,
+                prompt=wrapped_prompt,
+                result=result,
+                parsed=parsed.to_dict(),
+                gate=gate.to_dict(),
+                kind=role,
+                round_index=round_index,
+            )
+
+            job["native_session_id"] = result.native_session_id
+            job["touched_files"] = list(gate.touched_files)
+            if worktree_info and gate.touched_files:
+                job["patch_path"] = export_worktree_patch(exec_cwd, gate.touched_files, store.job_dir(jid) / "changes.patch")
+            job["rounds"].append(rec)
+            job["credits_summary"] = _recompute_credits(job["rounds"])
+            job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
+            job["last_error"] = None
             store.save_job(job)
+        except Exception as exc:
+            _mark_error(store, job, exc)
             raise
 
-        after = capture_snapshot(exec_cwd, audit_logs=audit_list)
-        gate = evaluate_gate(
-            before,
-            after,
-            role=role,
-            allow_globs=allow_list,
-            deny_globs=deny_list,
-            forbid_commit=forbid_commit,
-            allow_non_git=allow_non_git,
-        )
-        parsed = parse_turn_response(result.response_text, role=role)
-        rec = _save_round_artifacts(
-            rdir,
-            prompt=wrapped_prompt,
-            result=result,
-            parsed=parsed.to_dict(),
-            gate=gate.to_dict(),
-            kind=role,
-            round_index=round_index,
-        )
-
-        job["native_session_id"] = result.native_session_id
-        job["touched_files"] = list(gate.touched_files)
-        if worktree_info and gate.touched_files:
-            job["patch_path"] = export_worktree_patch(exec_cwd, gate.touched_files, store.job_dir(jid) / "changes.patch")
-        job["rounds"].append(rec)
-        job["credits_summary"] = _recompute_credits(job["rounds"])
-        job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
-        job["last_error"] = None
-        store.save_job(job)
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
         _progress(
             quiet,
@@ -352,8 +376,14 @@ def start_job(
             f"status={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'} ({len(gate.touched_files)} files)",
         )
         return _compact_payload(job)
+    except BaseException:
+        # The worktree only belongs to the job once its record exists; never orphan a half-created one.
+        if worktree_info and not job_created:
+            with contextlib.suppress(Exception):
+                remove_worktree(source_cwd, Path(worktree_info["worktree_path"]))
+        raise
     finally:
-        store.release_slot(jid)
+        store.release_slot(jid, pid=os.getpid())
 
 
 def reply_job(
@@ -390,6 +420,7 @@ def reply_job(
 
     store.acquire_slot(job_id, cwd=resolved_cwd, role=role, allow_globs=allow_list)
     try:
+        job = _reload_under_slot(store, job_id)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
         job["state"] = "running"
         store.save_job(job)
@@ -418,47 +449,46 @@ def reply_job(
                 timeout=timeout,
                 binary=use_binary,
             )
-        except RelayError as exc:
-            job["state"] = "error"
-            job["last_error"] = exc.to_dict()
+
+            after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+            gate = evaluate_gate(
+                before,
+                after,
+                role=role,
+                allow_globs=allow_list,
+                deny_globs=deny_list,
+                forbid_commit=forbid_commit,
+                allow_non_git=allow_non_git,
+            )
+            parsed = parse_turn_response(result.response_text, role=role)
+            rec = _save_round_artifacts(
+                rdir,
+                prompt=wrapped_prompt,
+                result=result,
+                parsed=parsed.to_dict(),
+                gate=gate.to_dict(),
+                kind=role,
+                round_index=round_index,
+            )
+
+            # Update cumulative worker-touched files (excluding unrelated external edits).
+            init_files = (job.get("initial_snapshot") or {}).get("files") or {}
+            candidates = set(job.get("touched_files") or []) | set(gate.touched_files)
+            cumulative = sorted(f for f in candidates if init_files.get(f) != after.files.get(f))
+
+            job["native_session_id"] = result.native_session_id or sid
+            job["touched_files"] = cumulative
+            if job.get("use_worktree") and cumulative:
+                job["patch_path"] = export_worktree_patch(resolved_cwd, cumulative, store.job_dir(job_id) / "changes.patch")
+            job["rounds"].append(rec)
+            job["credits_summary"] = _recompute_credits(job["rounds"])
+            job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
+            job["last_error"] = None
             store.save_job(job)
+        except Exception as exc:
+            _mark_error(store, job, exc)
             raise
 
-        after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
-        gate = evaluate_gate(
-            before,
-            after,
-            role=role,
-            allow_globs=allow_list,
-            deny_globs=deny_list,
-            forbid_commit=forbid_commit,
-            allow_non_git=allow_non_git,
-        )
-        parsed = parse_turn_response(result.response_text, role=role)
-        rec = _save_round_artifacts(
-            rdir,
-            prompt=wrapped_prompt,
-            result=result,
-            parsed=parsed.to_dict(),
-            gate=gate.to_dict(),
-            kind=role,
-            round_index=round_index,
-        )
-
-        # Update cumulative worker-touched files (excluding unrelated external edits).
-        init_files = (job.get("initial_snapshot") or {}).get("files") or {}
-        candidates = set(job.get("touched_files") or []) | set(gate.touched_files)
-        cumulative = sorted(f for f in candidates if init_files.get(f) != after.files.get(f))
-
-        job["native_session_id"] = result.native_session_id or sid
-        job["touched_files"] = cumulative
-        if job.get("use_worktree") and cumulative:
-            job["patch_path"] = export_worktree_patch(resolved_cwd, cumulative, store.job_dir(job_id) / "changes.patch")
-        job["rounds"].append(rec)
-        job["credits_summary"] = _recompute_credits(job["rounds"])
-        job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
-        job["last_error"] = None
-        store.save_job(job)
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
         _progress(
             quiet,
@@ -467,7 +497,7 @@ def reply_job(
         )
         return _compact_payload(job)
     finally:
-        store.release_slot(job_id)
+        store.release_slot(job_id, pid=os.getpid())
 
 
 def _latest_worker_response(job: dict[str, Any]) -> str:
@@ -515,6 +545,7 @@ def review_job(
 
     store.acquire_slot(job_id, cwd=resolved_cwd, role="reviewer", allow_globs=[])
     try:
+        job = _reload_under_slot(store, job_id)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
         touched = list(job.get("touched_files") or [])
         diff_excerpt = git_diff_excerpt(resolved_cwd, touched)
@@ -545,62 +576,61 @@ def review_job(
                 timeout=timeout,
                 binary=binary,
             )
-        except RelayError as exc:
-            job["state"] = "error"
-            job["last_error"] = exc.to_dict()
+
+            after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+            gate = evaluate_gate(
+                before,
+                after,
+                role="reviewer",
+                forbid_commit=True,
+                allow_non_git=allow_non_git,
+            )
+            parsed = parse_turn_response(result.response_text, role="reviewer")
+            rec = _save_round_artifacts(
+                rdir,
+                prompt=review_prompt,
+                result=result,
+                parsed=parsed.to_dict(),
+                gate=gate.to_dict(),
+                kind="review",
+                round_index=round_index,
+            )
+
+            if not gate.passed:
+                new_state = "gate_failed"
+            elif parsed.status == "PASS":
+                new_state = "ready_for_final_review"
+            elif parsed.status == "NEED_INPUT":
+                new_state = "need_input"
+            elif parsed.status == "BLOCKED":
+                new_state = "blocked"
+            else:
+                new_state = "review_failed"
+
+            job["rounds"].append(rec)
+            job["credits_summary"] = _recompute_credits(job["rounds"])
+            job["last_review"] = {
+                "round_index": round_index,
+                "backend": result.backend,
+                "model": result.model,
+                "effort": result.effort,
+                "verdict": parsed.status,
+                "inferred": parsed.inferred,
+                "summary": parsed.summary,
+                "question": parsed.question,
+                "reason": parsed.reason,
+                "gate_passed": gate.passed,
+                "gate_violations": gate.violations,
+                "report_path": rec["response_path"],
+                "credits": result.credits,
+            }
+            job["state"] = new_state
+            job["last_error"] = None
             store.save_job(job)
+        except Exception as exc:
+            _mark_error(store, job, exc)
             raise
 
-        after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
-        gate = evaluate_gate(
-            before,
-            after,
-            role="reviewer",
-            forbid_commit=True,
-            allow_non_git=allow_non_git,
-        )
-        parsed = parse_turn_response(result.response_text, role="reviewer")
-        rec = _save_round_artifacts(
-            rdir,
-            prompt=review_prompt,
-            result=result,
-            parsed=parsed.to_dict(),
-            gate=gate.to_dict(),
-            kind="review",
-            round_index=round_index,
-        )
-
-        if not gate.passed:
-            new_state = "gate_failed"
-        elif parsed.status == "PASS":
-            new_state = "ready_for_final_review"
-        elif parsed.status == "NEED_INPUT":
-            new_state = "need_input"
-        elif parsed.status == "BLOCKED":
-            new_state = "blocked"
-        else:
-            new_state = "review_failed"
-
-        job["rounds"].append(rec)
-        job["credits_summary"] = _recompute_credits(job["rounds"])
-        job["last_review"] = {
-            "round_index": round_index,
-            "backend": result.backend,
-            "model": result.model,
-            "effort": result.effort,
-            "verdict": parsed.status,
-            "inferred": parsed.inferred,
-            "summary": parsed.summary,
-            "question": parsed.question,
-            "reason": parsed.reason,
-            "gate_passed": gate.passed,
-            "gate_violations": gate.violations,
-            "report_path": rec["response_path"],
-            "credits": result.credits,
-        }
-        job["state"] = new_state
-        job["last_error"] = None
-        store.save_job(job)
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
         _progress(
             quiet,
@@ -609,7 +639,7 @@ def review_job(
         )
         return _compact_payload(job)
     finally:
-        store.release_slot(job_id)
+        store.release_slot(job_id, pid=os.getpid())
 
 
 def run_cycle(
@@ -789,61 +819,62 @@ def run_cycle(
 
 
 def accept_job(store: JobStore, *, job_id: str, note: str = "", keep_worktree: bool = False) -> dict[str, Any]:
-    job = store.load_job(job_id)
-    wt_removed = False
-    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
-        wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
-    job["state"] = "accepted"
-    job["acceptance"] = {"accepted_at": utc_now(), "note": note.strip(), "worktree_removed": wt_removed}
-    store.save_job(job)
+    with store.hold_job(job_id, op="accept"):
+        job = store.load_job(job_id)
+        wt_removed = False
+        if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
+            wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
+        job["state"] = "accepted"
+        job["acceptance"] = {"accepted_at": utc_now(), "note": note.strip(), "worktree_removed": wt_removed}
+        store.save_job(job)
     return _compact_payload(job, extra={"acceptance": job["acceptance"]})
 
 
 def cancel_job(store: JobStore, *, job_id: str, reason: str = "", keep_worktree: bool = False) -> dict[str, Any]:
-    job = store.load_job(job_id)
-    store.release_slot(job_id)
-    wt_removed = False
-    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
-        wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
-    job["state"] = "cancelled"
-    job["cancellation"] = {"cancelled_at": utc_now(), "reason": reason.strip(), "worktree_removed": wt_removed}
-    store.save_job(job)
+    with store.hold_job(job_id, op="cancel"):
+        job = store.load_job(job_id)
+        wt_removed = False
+        if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
+            wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
+        job["state"] = "cancelled"
+        job["cancellation"] = {"cancelled_at": utc_now(), "reason": reason.strip(), "worktree_removed": wt_removed}
+        store.save_job(job)
     return _compact_payload(job, extra={"cancellation": job["cancellation"]})
 
 
 def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, Any]:
     """Safely revert ONLY files touched by this job (or remove its isolated worktree) without harming unrelated WIP."""
-    job = store.load_job(job_id)
-    store.release_slot(job_id)
+    with store.hold_job(job_id, op="revert"):
+        job = store.load_job(job_id)
 
-    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path"):
-        wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
-        revert_info: dict[str, Any] = {
-            "reverted_at": utc_now(),
-            "reason": reason.strip(),
-            "worktree_removed": wt_removed,
-            "restored": [],
-            "deleted": [],
-            "skipped": [],
-        }
-    else:
-        backup_dir = Path(job["backup_dir"]) if job.get("backup_dir") else None
-        outcome = revert_touched_files(
-            Path(job["cwd"]),
-            list(job.get("touched_files") or []),
-            job.get("initial_snapshot") or {},
-            backup_dir,
-        )
-        revert_info = {
-            "reverted_at": utc_now(),
-            "reason": reason.strip(),
-            "worktree_removed": False,
-            **outcome,
-        }
+        if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path"):
+            wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
+            revert_info: dict[str, Any] = {
+                "reverted_at": utc_now(),
+                "reason": reason.strip(),
+                "worktree_removed": wt_removed,
+                "restored": [],
+                "deleted": [],
+                "skipped": [],
+            }
+        else:
+            backup_dir = Path(job["backup_dir"]) if job.get("backup_dir") else None
+            outcome = revert_touched_files(
+                Path(job["cwd"]),
+                list(job.get("touched_files") or []),
+                job.get("initial_snapshot") or {},
+                backup_dir,
+            )
+            revert_info = {
+                "reverted_at": utc_now(),
+                "reason": reason.strip(),
+                "worktree_removed": False,
+                **outcome,
+            }
 
-    job["state"] = "reverted"
-    job["revert"] = revert_info
-    store.save_job(job)
+        job["state"] = "reverted"
+        job["revert"] = revert_info
+        store.save_job(job)
     return _compact_payload(job, extra={"revert": revert_info})
 
 
