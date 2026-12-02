@@ -18,7 +18,7 @@
   </a>
 </p>
 
-[English](README.md) · **简体中文** · [实测验收报告](ACCEPTANCE.md) · [Agent Skill](skills/agent-relay/SKILL.md) · [卸载回滚](ROLLBACK.md)
+[English](README.md) · **简体中文** · [更新日志](CHANGELOG.md) · [实测验收报告](ACCEPTANCE.md) · [Agent Skill](skills/agent-relay/SKILL.md) · [卸载回滚](ROLLBACK.md)
 
 </div>
 
@@ -39,20 +39,17 @@
 
 ## 工作流一览
 
-```mermaid
-flowchart LR
-    C["协调者 Coordinator (规划范围、唯一 commit 权)"] -->|"agent-relay cycle"| W["执行代理 Worker (仅改白名单、禁提交)"]
-    W -->|"NEED_INPUT (退出码 2)"| C
-    C -->|"cycle --resume-job (续接同一会话)"| W
-    W -->|"BLOCKED (退出码 3)"| H["立即停下并交由人类拍板"]
-    W -->|"DONE"| G{"外部机械门禁 (--allow / --deny / HEAD / 审计日志)"}
-    G -->|"越界违规 (退出码 5)"| C
-    G -->|"通过"| R["独立复核代理 Reviewer (零上下文、强制只读)"]
-    R -->|"零改动校验 + FAIL"| F{"仍有自动复修轮次?"}
-    F -->|"有：续接同一 Worker 会话"| W
-    F -->|"耗尽 (退出码 4)"| C
-    R -->|"零改动校验 + PASS (退出码 0)"| C2["协调者二度复核 (查 diff、复跑关键验证、提交并 accept)"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-zh-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-zh-light.svg">
+    <img alt="agent-relay 双复核委派闭环架构" src="docs/assets/workflow-zh-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <sub>由 <a href="https://github.com/tt-a1i/archify">Archify</a> 基于源码实证生成并校验 · <a href="docs/assets/workflow-zh.html">独立交互式 HTML 图表</a></sub>
+</p>
 
 ---
 
@@ -83,9 +80,12 @@ agent-relay cycle `
   --deny "data/sealed/**" `
   --audit-log-unchanged "runs/test_access.log" `
   --verify-cmd "python -m pytest -q tests/test_module.py" `
+  --enforce-verify `
   --max-fix-rounds 1 `
   --brief "修复 src/module.py 的边界问题并补充回归测试。"
 ```
+
+> **提示**：开启 `--enforce-verify` 后，`agent-relay` 会在 Worker 完成后先在本地自动执行 `--verify-cmd`，失败则直接把报错喂回同一 Worker 会话修复（或退出码 `6`），**避免在未过单测的代码上浪费 Reviewer 积分**；实时阶段进度会输出至 `stderr`，同时 `stdout` 保持严格纯 JSON（加 `-q` / `--quiet` 可关闭进度输出）。
 
 当代理暂停提问（退出码 `2`）时，续接同一原生会话并自动进入独立复核：
 
@@ -115,7 +115,8 @@ agent-relay cycle --resume-job <job_id> --message "采用方案 B，保持公开
 | `2` | `need_input` | 代理发问，调用 `cycle --resume-job <id> --message "..."` 回复 |
 | `3` | `blocked` | 命中硬关卡，立即停止并向用户汇报 |
 | `4` | `review_failed` | 自动复修预算用尽后 Reviewer 仍判 `FAIL` |
-| `5` | `gate_failed` | 触发机械安全门禁（越界改文件、非法提交、篡改审计日志或 Reviewer 改了工作区） |
+| `5` | `gate_failed` | 触发机械安全门禁（越界改文件、非法提交、篡改审计日志、非 Git 目录或 Reviewer 改了工作区） |
+| `6` | `verify_failed` | 本地 `--enforce-verify` 验证命令在复修预算用尽后仍失败（已跳过 Reviewer 以省积分） |
 
 ---
 

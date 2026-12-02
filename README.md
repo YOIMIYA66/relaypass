@@ -18,7 +18,7 @@ Orchestrate your local official coding CLIs (`qodercli`, `codex`, `claude`, `cop
   </a>
 </p>
 
-**English** · [简体中文](README.zh-CN.md) · [Acceptance Benchmarks](ACCEPTANCE.md) · [Agent Skill](skills/agent-relay/SKILL.md) · [Rollback](ROLLBACK.md)
+**English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Acceptance Benchmarks](ACCEPTANCE.md) · [Agent Skill](skills/agent-relay/SKILL.md) · [Rollback](ROLLBACK.md)
 
 </div>
 
@@ -39,20 +39,17 @@ When using multiple coding agents (e.g. Antigravity Gemini as Coordinator, Qoder
 
 ## How It Works
 
-```mermaid
-flowchart LR
-    C["Coordinator (plans, scopes, commits)"] -->|"agent-relay cycle"| W["Worker CLI (allowlisted edits, no commit)"]
-    W -->|"NEED_INPUT (exit 2)"| C
-    C -->|"cycle --resume-job (same session)"| W
-    W -->|"BLOCKED (exit 3)"| H["Stop & Escalate to Human"]
-    W -->|"DONE"| G{"Mechanical Gate (--allow / --deny / HEAD / audit)"}
-    G -->|"Violation (exit 5)"| C
-    G -->|"PASS"| R["Independent Reviewer (fresh zero-context, read-only)"]
-    R -->|"Zero-diff gate + FAIL"| F{"Auto-fix budget left?"}
-    F -->|"Yes: resume Worker session"| W
-    F -->|"No (exit 4)"| C
-    R -->|"Zero-diff gate + PASS (exit 0)"| C2["Coordinator 2nd Review (diff, verify, commit & accept)"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-light.svg">
+    <img alt="agent-relay Dual-Review Delegation Workflow" src="docs/assets/workflow-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <sub>Source-backed workflow diagram generated & validated with <a href="https://github.com/tt-a1i/archify">Archify</a> · <a href="docs/assets/workflow.html">Standalone interactive HTML</a></sub>
+</p>
 
 ---
 
@@ -104,10 +101,13 @@ agent-relay cycle `
   --deny "data/sealed/**" `
   --audit-log-unchanged "runs/test_access.log" `
   --verify-cmd "python -m pytest -q tests/test_module.py" `
+  --enforce-verify `
   --max-fix-rounds 1 `
   --brief "Fix edge case X in src/module.py and add a regression test."
 ```
 
+> **Tip**: `--enforce-verify` runs `--verify-cmd` locally right after the Worker finishes—if tests fail, the exact error output is fed straight back into the same Worker session (or exits `6`) **before** spending Independent Reviewer credits. Live phase milestones stream to `stderr` while `stdout` stays strict JSON (pass `-q` / `--quiet` to silence `stderr`).
+>
 > **Cross-provider pairing** works out of the box—for example `--backend qoder --model DeepSeek-Flash --reviewer-backend codex` or `--backend codex --reviewer-backend claude`.
 
 ### 3. Bidirectional Follow-Up (`NEED_INPUT`)
@@ -169,6 +169,8 @@ Every round captures a pre/post workspace snapshot (per-file SHA-256 of pre-exis
 | **Scope allowlist** (`--allow`) | Rejects edits outside allowed globs (works even when the repo already has unrelated dirty files) |
 | **Forbidden paths** (`--deny`) | Always wins over `--allow` (e.g., protect sealed test splits or secrets) |
 | **No unauthorized commits** | Verifies `git HEAD` is unchanged unless `--allow-commit` is passed |
+| **Non-git fail-closed** | Refuses silent no-op gating in non-git folders when `--allow`/`--deny`/read-only is used (`--allow-non-git` to opt out) |
+| **Pre-review verify gate** (`--enforce-verify`) | Runs `--verify-cmd` locally before invoking Reviewer; auto-fixes in the same Worker session or exits `6` |
 | **Audit-log integrity** (`--audit-log-unchanged`) | Verifies exact SHA-256 invariance of protected log files |
 | **Fail-closed reviewer** | Fails if a read-only reviewer modifies any file **or** omits an explicit `REVIEW_VERDICT` trailer |
 | **Bounded parallelism** (`--max-concurrent 4`) | Allows concurrent read-only/review jobs and disjoint-allowlist (or worktree) write jobs; blocks overlapping writes (`write_overlap`) and auto-evicts dead PIDs |
@@ -181,6 +183,7 @@ Every round captures a pre/post workspace snapshot (per-file SHA-256 of pre-exis
 | `3` | `blocked` | Hard gate encountered — **stop and escalate to the human user** |
 | `4` | `review_failed` | Independent reviewer returned `FAIL` after auto-fix budget exhausted |
 | `5` | `gate_failed` | Mechanical safety gate violated — inspect `git status`/`git diff` and revert unauthorized changes |
+| `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; reviewer skipped to save credits |
 
 ---
 
@@ -211,11 +214,9 @@ Runtime job logs and round artifacts live outside target repositories under `sta
 
 ## Roadmap
 
-Planned improvements based on production dogfooding:
-
-- [ ] **Mechanical pre-review verification gate** (`--enforce-verify`): run `--verify-cmd` locally before spending Reviewer credits
-- [ ] **Staged + non-git gate hardening**: use `git diff HEAD` for review excerpts and fail closed when `--allow` is used in non-git directories
-- [ ] **Live stderr progress heartbeats**: stream phase transitions (`worker → gate → reviewer`) on `stderr` while keeping `stdout` strict JSON
+- [x] **Mechanical pre-review verification gate** (`--enforce-verify`, exit `6` on `verify_failed`) — shipped in `v0.2.0`
+- [x] **Staged diff (`git diff HEAD`) + non-git fail-closed gate hardening** — shipped in `v0.2.0`
+- [x] **Live `stderr` phase progress** (`--quiet` to suppress, `stdout` stays strict JSON) — shipped in `v0.2.0`
 - [ ] **Project profiles (`.agent-relay.toml`)**: save per-repo defaults (`backend`, `model`, `deny`, `audit_logs`) to replace long CLI invocations
 - [ ] **Live end-to-end verification** for `codex`, `claude`, and `copilot` adapters + optional `--worktree` and `revert` commands
 
