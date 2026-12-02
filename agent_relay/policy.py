@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import subprocess
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -191,10 +192,17 @@ def evaluate_gate(
     allow_globs: list[str] | None = None,
     deny_globs: list[str] | None = None,
     forbid_commit: bool = True,
+    allow_non_git: bool = False,
 ) -> GateResult:
     """Enforce mechanical post-round invariants."""
     violations: list[str] = []
     touched = compute_delta(before, after)
+
+    if not before.is_git and not allow_non_git and (allow_globs or deny_globs or role in ("reviewer", "readonly")):
+        violations.append(
+            "Workspace is not a git repository; cannot mechanically enforce file-scope/read-only gates "
+            "(initialize git or pass --allow-non-git to opt out)"
+        )
 
     if before.is_git and forbid_commit and before.head != after.head:
         violations.append(
@@ -232,11 +240,13 @@ def evaluate_gate(
 
 
 def git_diff_excerpt(cwd: Path, touched_files: list[str], *, max_chars: int = 16000) -> str:
-    """Build a compact diff covering tracked changes plus previews of newly created untracked files."""
+    """Build a compact diff covering both staged and unstaged tracked changes plus new untracked files."""
     if not _is_git_repo(cwd) or not touched_files:
         return ""
     parts: list[str] = []
-    r = _git(cwd, "diff", "--", *touched_files)
+    has_head = _git_head(cwd) is not None
+    diff_args = ("diff", "HEAD", "--", *touched_files) if has_head else ("diff", "--", *touched_files)
+    r = _git(cwd, *diff_args)
     if r.returncode == 0 and r.stdout.strip():
         parts.append(r.stdout.strip())
     # Include newly created untracked files so reviewers can inspect them too.
@@ -252,3 +262,69 @@ def git_diff_excerpt(cwd: Path, touched_files: list[str], *, max_chars: int = 16
     if len(combined) > max_chars:
         return combined[:max_chars] + "\n... [diff truncated; inspect files directly] ..."
     return combined
+
+
+@dataclass
+class VerifyResult:
+    passed: bool
+    results: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def run_verify_commands(cwd: Path, cmds: list[str], *, timeout: int = 300) -> VerifyResult:
+    """Execute verification commands locally before spending independent reviewer credits."""
+    results: list[dict[str, Any]] = []
+    all_passed = True
+    for cmd in cmds:
+        t0 = time.perf_counter()
+        timed_out = False
+        try:
+            r = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+            exit_code = r.returncode
+            out_tail = (r.stdout or "")[-4000:]
+            err_tail = (r.stderr or "")[-4000:]
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            exit_code = -1
+            out_tail = (exc.stdout or "")[-4000:] if isinstance(exc.stdout, str) else ""
+            err_tail = f"Timed out after {timeout}s"
+        duration_ms = int(round((time.perf_counter() - t0) * 1000))
+        ok = (exit_code == 0) and not timed_out
+        if not ok:
+            all_passed = False
+        results.append({
+            "command": cmd,
+            "passed": ok,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "duration_ms": duration_ms,
+            "stdout_tail": out_tail.strip(),
+            "stderr_tail": err_tail.strip(),
+        })
+    return VerifyResult(passed=all_passed, results=results)
+
+
+def format_verify_failure(vr: VerifyResult) -> str:
+    """Render concise failing verification command outputs for worker auto-fix feedback."""
+    blocks: list[str] = []
+    for item in vr.results:
+        if item.get("passed"):
+            continue
+        lines = [f"Command: `{item['command']}` (exit_code={item['exit_code']}, timed_out={item['timed_out']})"]
+        if item.get("stdout_tail"):
+            lines.append("STDOUT:\n" + item["stdout_tail"][-2000:])
+        if item.get("stderr_tail"):
+            lines.append("STDERR:\n" + item["stderr_tail"][-2000:])
+        blocks.append("\n".join(lines))
+    return "\n\n---\n\n".join(blocks)

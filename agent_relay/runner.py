@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,22 @@ from .core import (
     parse_turn_response,
     utc_now,
 )
-from .policy import WorkspaceSnapshot, capture_snapshot, evaluate_gate, git_diff_excerpt
+from .policy import (
+    capture_snapshot,
+    evaluate_gate,
+    format_verify_failure,
+    git_diff_excerpt,
+    run_verify_commands,
+)
 from .store import JobStore
 
 TERMINAL_STATES = frozenset({"accepted", "cancelled"})
+
+
+def _progress(quiet: bool, msg: str) -> None:
+    if not quiet:
+        sys.stderr.write(f"[agent-relay] {msg}\n")
+        sys.stderr.flush()
 
 
 def probe_backends(names: list[str] | None = None, *, binaries: dict[str, str] | None = None) -> dict[str, Any]:
@@ -142,6 +155,7 @@ def _compact_payload(job: dict[str, Any], *, extra: dict[str, Any] | None = None
             if last
             else None
         ),
+        "last_verify": job.get("last_verify"),
         "last_review": job.get("last_review"),
         "last_error": job.get("last_error"),
     }
@@ -176,6 +190,9 @@ def start_job(
     verify_cmds: list[str] | None = None,
     forbid_commit: bool = True,
     allow_opaque: bool = False,
+    allow_non_git: bool = False,
+    enforce_verify: bool = False,
+    quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
 ) -> dict[str, Any]:
@@ -223,12 +240,15 @@ def start_job(
             "verify_cmds": verify_list,
             "forbid_commit": bool(forbid_commit),
             "allow_opaque": bool(allow_opaque),
+            "allow_non_git": bool(allow_non_git),
+            "enforce_verify": bool(enforce_verify),
             "brief": brief.strip(),
             "native_session_id": None,
             "initial_snapshot": before.to_dict(),
             "touched_files": [],
             "rounds": [],
             "credits_summary": {},
+            "last_verify": None,
             "last_review": None,
             "last_error": None,
         }
@@ -245,6 +265,7 @@ def start_job(
             round_index=round_index,
             is_reply=False,
         )
+        _progress(quiet, f"{role} round {round_index} ({adapter.name}/{resolved_model}) starting job={jid}...")
         try:
             result = adapter.run_round(
                 prompt=wrapped_prompt,
@@ -271,6 +292,7 @@ def start_job(
             allow_globs=allow_list,
             deny_globs=deny_list,
             forbid_commit=forbid_commit,
+            allow_non_git=allow_non_git,
         )
         parsed = parse_turn_response(result.response_text, role=role)
         rec = _save_round_artifacts(
@@ -290,6 +312,12 @@ def start_job(
         job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
         job["last_error"] = None
         store.save_job(job)
+        cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
+        _progress(
+            quiet,
+            f"{role} round {round_index} done ({result.duration_ms / 1000:.1f}s{cred_s}) -> "
+            f"status={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'} ({len(gate.touched_files)} files)",
+        )
         return _compact_payload(job)
     finally:
         store.release_slot(jid)
@@ -300,6 +328,7 @@ def reply_job(
     *,
     job_id: str,
     message: str,
+    quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
 ) -> dict[str, Any]:
@@ -323,6 +352,7 @@ def reply_job(
     deny_list = list(job.get("deny_globs") or [])
     audit_list = list(job.get("audit_logs") or [])
     forbid_commit = bool(job.get("forbid_commit", True))
+    allow_non_git = bool(job.get("allow_non_git", False))
     use_binary = binary or job.get("binary")
 
     store.acquire_slot(job_id, cwd=resolved_cwd, role=role, allow_globs=allow_list)
@@ -342,6 +372,7 @@ def reply_job(
             round_index=round_index,
             is_reply=True,
         )
+        _progress(quiet, f"{role} round {round_index} ({adapter.name}/{job['model']}) resuming session={sid[:8]}...")
         try:
             result = adapter.run_round(
                 prompt=wrapped_prompt,
@@ -368,6 +399,7 @@ def reply_job(
             allow_globs=allow_list,
             deny_globs=deny_list,
             forbid_commit=forbid_commit,
+            allow_non_git=allow_non_git,
         )
         parsed = parse_turn_response(result.response_text, role=role)
         rec = _save_round_artifacts(
@@ -392,6 +424,12 @@ def reply_job(
         job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
         job["last_error"] = None
         store.save_job(job)
+        cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
+        _progress(
+            quiet,
+            f"{role} round {round_index} done ({result.duration_ms / 1000:.1f}s{cred_s}) -> "
+            f"status={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'} ({len(gate.touched_files)} files)",
+        )
         return _compact_payload(job)
     finally:
         store.release_slot(job_id)
@@ -416,6 +454,7 @@ def review_job(
     reviewer_effort: str | None = None,
     verify_cmds: list[str] | None = None,
     allow_opaque: bool = False,
+    quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
 ) -> dict[str, Any]:
@@ -436,6 +475,7 @@ def review_job(
     )
     audit_list = list(job.get("audit_logs") or [])
     deny_list = list(job.get("deny_globs") or [])
+    allow_non_git = bool(job.get("allow_non_git", False))
     effective_verify = list(verify_cmds) if verify_cmds is not None else list(job.get("verify_cmds") or [])
 
     store.acquire_slot(job_id, cwd=resolved_cwd, role="reviewer", allow_globs=[])
@@ -457,6 +497,7 @@ def review_job(
             round_index=round_index,
         )
 
+        _progress(quiet, f"reviewer round {round_index} ({adapter.name}/{resolved_model}) starting zero-context review...")
         try:
             result = adapter.run_round(
                 prompt=review_prompt,
@@ -481,6 +522,7 @@ def review_job(
             after,
             role="reviewer",
             forbid_commit=True,
+            allow_non_git=allow_non_git,
         )
         parsed = parse_turn_response(result.response_text, role="reviewer")
         rec = _save_round_artifacts(
@@ -524,6 +566,12 @@ def review_job(
         job["state"] = new_state
         job["last_error"] = None
         store.save_job(job)
+        cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
+        _progress(
+            quiet,
+            f"reviewer round {round_index} done ({result.duration_ms / 1000:.1f}s{cred_s}) -> "
+            f"verdict={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'}",
+        )
         return _compact_payload(job)
     finally:
         store.release_slot(job_id)
@@ -549,12 +597,15 @@ def run_cycle(
     verify_cmds: list[str] | None = None,
     forbid_commit: bool = True,
     allow_opaque: bool = False,
+    allow_non_git: bool = False,
+    enforce_verify: bool = False,
+    quiet: bool = False,
     max_fix_rounds: int = 1,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     worker_binary: str | None = None,
     reviewer_binary: str | None = None,
 ) -> dict[str, Any]:
-    """Automated Worker -> Mechanical Gate -> Independent Reviewer -> Auto-Fix -> Final Handoff loop.
+    """Automated Worker -> Mechanical Gate -> [Verify Gate] -> Independent Reviewer -> Auto-Fix loop.
 
     Can start a fresh job (`cwd` + `brief`) OR resume a paused job (`resume_job_id` + `reply_message`)
     after the coordinator answered a `NEED_INPUT` question, then proceed into independent review.
@@ -566,6 +617,7 @@ def run_cycle(
             store,
             job_id=resume_job_id,
             message=reply_message,
+            quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
         )
@@ -588,6 +640,9 @@ def run_cycle(
             verify_cmds=verify_cmds,
             forbid_commit=forbid_commit,
             allow_opaque=allow_opaque,
+            allow_non_git=allow_non_git,
+            enforce_verify=enforce_verify,
+            quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
         )
@@ -599,14 +654,64 @@ def run_cycle(
     fix_attempts = 0
     max_fixes = max(0, int(max_fix_rounds))
     while True:
+        job = store.load_job(active_job_id)
+        eff_verify_cmds = list(verify_cmds) if verify_cmds else list(job.get("verify_cmds") or [])
+        eff_enforce = bool(enforce_verify or job.get("enforce_verify"))
+
+        # Optional mechanical pre-review verification gate: fail fast before spending reviewer credits.
+        if eff_enforce and eff_verify_cmds:
+            _progress(quiet, f"verify gate running {len(eff_verify_cmds)} command(s)...")
+            vr = run_verify_commands(Path(job["cwd"]), eff_verify_cmds, timeout=min(timeout, 300))
+            last_round = (job.get("rounds") or [])[-1] if job.get("rounds") else None
+            verify_path: str | None = None
+            if last_round and last_round.get("artifacts_dir"):
+                vp = Path(last_round["artifacts_dir"]) / "verify.json"
+                vp.write_text(json.dumps(vr.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+                verify_path = str(vp)
+            job["last_verify"] = {
+                "passed": vr.passed,
+                "commands_count": len(vr.results),
+                "failed_commands": [r["command"] for r in vr.results if not r["passed"]],
+                "report_path": verify_path,
+                "results": vr.results,
+            }
+            store.save_job(job)
+            _progress(quiet, f"verify gate -> {'PASS' if vr.passed else 'FAIL'}")
+
+            if not vr.passed:
+                if fix_attempts >= max_fixes or not job.get("native_session_id"):
+                    job["state"] = "verify_failed"
+                    store.save_job(job)
+                    return _compact_payload(job)
+                fix_attempts += 1
+                fix_prompt = (
+                    f"Mechanical pre-review verification FAILED (auto-fix attempt {fix_attempts}/{max_fixes}).\n"
+                    "Fix the root cause of the failing verification command(s) below within your allowed files, "
+                    "re-verify locally, and report concise evidence. If you hit ambiguity, stop with "
+                    "RELAY_STATUS: NEED_INPUT.\n\n"
+                    f"## Failing Verification Output\n{format_verify_failure(vr)}"
+                )
+                step = reply_job(
+                    store,
+                    job_id=active_job_id,
+                    message=fix_prompt,
+                    quiet=quiet,
+                    timeout=timeout,
+                    binary=worker_binary,
+                )
+                if step["state"] != "awaiting_review":
+                    return step
+                continue
+
         rev = review_job(
             store,
             job_id=active_job_id,
             reviewer_backend=reviewer_backend,
             reviewer_model=reviewer_model,
             reviewer_effort=reviewer_effort,
-            verify_cmds=verify_cmds,
+            verify_cmds=eff_verify_cmds or None,
             allow_opaque=allow_opaque,
+            quiet=quiet,
             timeout=timeout,
             binary=reviewer_binary,
         )
@@ -638,6 +743,7 @@ def run_cycle(
             store,
             job_id=active_job_id,
             message=fix_prompt,
+            quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
         )

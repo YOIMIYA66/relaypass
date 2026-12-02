@@ -7,6 +7,7 @@ Exit codes:
   3 - `blocked` (hard gate reached; stop and escalate to the user)
   4 - `review_failed` (independent reviewer returned FAIL after auto-fix budget)
   5 - `gate_failed` (mechanical safety gate violation: scope/deny/commit/audit-log/reviewer-edit)
+  6 - `verify_failed` (local `--enforce-verify` command failed after auto-fix budget; reviewer skipped)
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ STATE_EXIT_CODES: dict[str, int] = {
     "blocked": 3,
     "review_failed": 4,
     "gate_failed": 5,
+    "verify_failed": 6,
 }
 
 
@@ -60,6 +62,7 @@ def _add_common_store_args(p: argparse.ArgumentParser) -> None:
         help=f"Maximum bounded parallel active delegated jobs (default: {DEFAULT_MAX_CONCURRENT})",
     )
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output (default: compact indented JSON)")
+    p.add_argument("-q", "--quiet", action="store_true", help="Suppress stderr progress updates (stdout stays JSON)")
 
 
 def _add_policy_args(p: argparse.ArgumentParser) -> None:
@@ -75,7 +78,7 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         "--verify-cmd",
         action="append",
         default=[],
-        help="Verification command suggested to the independent reviewer (repeatable)",
+        help="Verification command suggested to the reviewer (and run locally when --enforce-verify is set)",
     )
     p.add_argument(
         "--allow-commit",
@@ -86,6 +89,11 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         "--allow-opaque",
         action="store_true",
         help="Allow opaque/black-box model aliases such as Qoder Ultimate/Auto/Sonus",
+    )
+    p.add_argument(
+        "--allow-non-git",
+        action="store_true",
+        help="Opt out of fail-closed git requirement when running in a non-git directory",
     )
     p.add_argument(
         "--timeout",
@@ -163,7 +171,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_cyc.add_argument("--reviewer-model", default=None, help="Reviewer model (default for qoder: Kimi-K3.1-Pro)")
     p_cyc.add_argument("--reviewer-effort", default=None, help="Reviewer reasoning effort")
     p_cyc.add_argument("--job-id", default=None, help="Optional custom job ID")
-    p_cyc.add_argument("--max-fix-rounds", type=int, default=1, help="Auto-fix iterations on reviewer FAIL (default: 1)")
+    p_cyc.add_argument(
+        "--enforce-verify",
+        action="store_true",
+        help="Run --verify-cmd locally after worker finishes; auto-fix or exit 6 before invoking reviewer",
+    )
+    p_cyc.add_argument("--max-fix-rounds", type=int, default=1, help="Auto-fix iterations on verify/review FAIL (default: 1)")
     p_cyc.add_argument("--worker-binary", default=None)
     p_cyc.add_argument("--reviewer-binary", default=None)
 
@@ -227,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
                 verify_cmds=args.verify_cmd,
                 forbid_commit=not args.allow_commit,
                 allow_opaque=args.allow_opaque,
+                allow_non_git=args.allow_non_git,
+                quiet=args.quiet,
                 timeout=args.timeout,
                 binary=args.binary,
             )
@@ -236,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                 store,
                 job_id=args.job_id,
                 message=msg,
+                quiet=args.quiet,
                 timeout=args.timeout,
                 binary=args.binary,
             )
@@ -248,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
                 reviewer_effort=args.effort,
                 verify_cmds=args.verify_cmd,
                 allow_opaque=args.allow_opaque,
+                quiet=args.quiet,
                 timeout=args.timeout,
                 binary=args.binary,
             )
@@ -273,6 +290,9 @@ def main(argv: list[str] | None = None) -> int:
                 verify_cmds=args.verify_cmd,
                 forbid_commit=not args.allow_commit,
                 allow_opaque=args.allow_opaque,
+                allow_non_git=args.allow_non_git,
+                enforce_verify=args.enforce_verify,
+                quiet=args.quiet,
                 max_fix_rounds=args.max_fix_rounds,
                 timeout=args.timeout,
                 worker_binary=args.worker_binary,

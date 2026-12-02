@@ -13,6 +13,7 @@ from agent_relay.policy import (
     git_diff_excerpt,
     globs_may_overlap,
     matches_any,
+    run_verify_commands,
 )
 
 
@@ -162,3 +163,31 @@ def test_untracked_python_caches_do_not_fail_reviewer_or_worker_gates(tmp_path: 
     gate_rev = evaluate_gate(before, after, role="reviewer", forbid_commit=True)
     assert gate_rev.passed is True
     assert gate_rev.touched_files == []
+
+
+def test_staged_changes_in_diff_excerpt_non_git_fail_closed_and_verify_runner(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "src" / "app.py").write_text("x = 42\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "src/app.py"], check=True, capture_output=True)
+    excerpt = git_diff_excerpt(repo, ["src/app.py"])
+    assert "+x = 42" in excerpt
+
+    # Non-git directory fails closed when scope/read-only gate is expected
+    non_git = tmp_path / "plain_dir"
+    non_git.mkdir()
+    b = capture_snapshot(non_git)
+    a = capture_snapshot(non_git)
+    g_fail = evaluate_gate(b, a, role="worker", allow_globs=["a.py"])
+    assert g_fail.passed is False
+    assert any("not a git repository" in v for v in g_fail.violations)
+    g_opt = evaluate_gate(b, a, role="worker", allow_globs=["a.py"], allow_non_git=True)
+    assert g_opt.passed is True
+
+    # Local verification runner captures pass and fail cleanly
+    vr_ok = run_verify_commands(repo, ['python -c "assert 1 + 1 == 2"'])
+    assert vr_ok.passed is True
+    vr_bad = run_verify_commands(repo, ['python -c "import sys; sys.stderr.write(\'boom\\n\'); sys.exit(2)"'])
+    assert vr_bad.passed is False
+    assert vr_bad.results[0]["exit_code"] == 2
+    assert "boom" in vr_bad.results[0]["stderr_tail"]

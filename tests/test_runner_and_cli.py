@@ -310,3 +310,108 @@ def test_windows_cmd_launcher_smoke(tmp_path: Path):
     data = json.loads(r.stdout)
     assert data["active_count"] == 0
     assert data["jobs"] == []
+
+
+def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    verify_cmd = 'python -c "import sys; sys.path.insert(0, \'src\'); import calc; assert calc.add(2, 3) == 5"'
+
+    # Scenario A: Worker writes buggy code -> enforce-verify catches it -> resumes SAME worker -> fixes -> Reviewer runs once & PASS!
+    script = tmp_path / "verify_fix.json"
+    script.write_text(
+        json.dumps([
+            {
+                "expect_role": "worker",
+                "expect_resume": False,
+                "session_id": "sess-v-001",
+                "writes": {"src/calc.py": "def add(a, b):\n    return a * b\n"},
+                "response": "Attempt 1.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: wrote add",
+                "credits": 0.2,
+            },
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "expect_prompt_contains": ["Mechanical pre-review verification FAILED", "AssertionError"],
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Fixed.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: fixed add to a + b",
+                "credits": 0.15,
+            },
+            {
+                "expect_role": "reviewer",
+                "expect_resume": False,
+                "response": "Looks clean.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: ok",
+                "credits": 0.25,
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script))
+    rc = cli_main([
+        "cycle",
+        "--state-dir",
+        str(state),
+        "--cwd",
+        str(repo),
+        "--backend",
+        "fake",
+        "--allow",
+        "src/calc.py",
+        "--verify-cmd",
+        verify_cmd,
+        "--enforce-verify",
+        "--max-fix-rounds",
+        "1",
+        "--brief",
+        "Fix add()",
+    ])
+    captured = capsys.readouterr()
+    res = json.loads(captured.out)
+    assert rc == 0
+    assert res["state"] == "ready_for_final_review"
+    assert res["rounds_count"] == 3
+    assert res["last_verify"]["passed"] is True
+    assert "[agent-relay] verify gate -> FAIL" in captured.err
+    assert "[agent-relay] verify gate -> PASS" in captured.err
+
+    # Scenario B: Exhausted fix budget on failing verify returns exit code 6 without invoking reviewer; --quiet silences stderr
+    script2 = tmp_path / "verify_fail.json"
+    script2.write_text(
+        json.dumps([
+            {
+                "writes": {"src/calc.py": "def add(a, b):\n    return 0\n"},
+                "response": "Broken.\nRELAY_STATUS: DONE",
+            }
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENT_RELAY_FAKE_SCRIPT", str(script2))
+    rc2 = cli_main([
+        "cycle",
+        "--quiet",
+        "--state-dir",
+        str(state),
+        "--cwd",
+        str(repo),
+        "--backend",
+        "fake",
+        "--allow",
+        "src/calc.py",
+        "--verify-cmd",
+        verify_cmd,
+        "--enforce-verify",
+        "--max-fix-rounds",
+        "0",
+        "--brief",
+        "Fix add()",
+    ])
+    cap2 = capsys.readouterr()
+    res2 = json.loads(cap2.out)
+    assert rc2 == 6
+    assert res2["state"] == "verify_failed"
+    assert res2["rounds_count"] == 1
+    assert res2["last_review"] is None
+    assert cap2.err == ""

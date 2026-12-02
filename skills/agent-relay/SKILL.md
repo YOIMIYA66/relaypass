@@ -56,6 +56,7 @@ agent-relay cycle \
   --deny "data/test/**" \
   --audit-log-unchanged "runs/test_access.log" \
   --verify-cmd "pytest -q --tb=line tests/test_foo.py" \
+  --enforce-verify \
   --max-fix-rounds 1 \
   --brief-file "<path-to-brief.md>"
 ```
@@ -109,7 +110,8 @@ agent-relay reply <job_id> --message "Clarification: ..."
 | `2` | `need_input` | Answer question via `cycle --resume-job <id> --message ...` (or ask user if major decision). |
 | `3` | `blocked` | **Hard gate reached.** Stop immediately, report `last_round.parsed.reason` to the user, and wait for human sign-off. |
 | `4` | `review_failed` | Auto-fix budget exhausted; read `last_review.report_path`, diagnose root cause, and decide whether to guide Worker (`cycle --resume-job`) or fix directly. |
-| `5` | `gate_failed` | Mechanical violation (`last_round.gate.violations`: out-of-scope edit, forbidden path, unauthorized commit, audit-log tamper, or reviewer edit). Inspect `git status`/`git diff` immediately and revert unauthorized changes before continuing. |
+| `5` | `gate_failed` | Mechanical violation (`last_round.gate.violations`: out-of-scope edit, forbidden path, unauthorized commit, audit-log tamper, non-git dir, or reviewer edit). Inspect `git status`/`git diff` immediately and revert unauthorized changes before continuing. |
+| `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; independent reviewer was skipped to save credits. Inspect `last_verify` and decide whether to guide Worker (`cycle --resume-job`) or fix directly. |
 | `1` | `error` | Runtime/CLI/concurrency error; read `error.code` and `error.message`. |
 
 ## Concurrency Rules (Bounded Parallelism)
