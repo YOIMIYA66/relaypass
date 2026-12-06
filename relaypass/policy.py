@@ -21,6 +21,9 @@ from .process import _WinJobObject, terminate_tree
 
 
 def _sha256_file(path: Path) -> str | None:
+    if path.is_symlink():
+        target = f"symlink:{os.readlink(path)}".encode("utf-8", errors="surrogateescape")
+        return hashlib.sha256(target).hexdigest()
     if not path.is_file():
         return None
     h = hashlib.sha256()
@@ -81,7 +84,7 @@ def _status_entry(full: Path, xy: str) -> dict[str, Any]:
     return {
         "status": xy,
         "exists": full.exists(),
-        "sha256": _sha256_file(full) if full.is_file() else None,
+        "sha256": _sha256_file(full) if full.is_symlink() or full.is_file() else None,
     }
 
 
@@ -504,8 +507,12 @@ def run_verify_commands(cwd: Path, cmds: list[str], *, timeout: int = 300) -> Ve
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             kwargs["start_new_session"] = True
-        proc = subprocess.Popen(cmd, shell=True, **kwargs)
         job = _WinJobObject()
+        try:
+            proc = subprocess.Popen(cmd, shell=True, **kwargs)
+        except BaseException:
+            job.close()
+            raise
         if not job.assign(proc.pid):
             job.close()
             job = None  # fall back to taskkill/killpg tree cleanup
@@ -530,6 +537,12 @@ def run_verify_commands(cwd: Path, cmds: list[str], *, timeout: int = 300) -> Ve
                     out_b, err_b = b"", b""
                 out_tail = (out_b or b"").decode("utf-8", errors="replace")[-4000:]
                 err_tail = f"Timed out after {timeout}s"
+            except BaseException:
+                if job is not None:
+                    job.terminate()
+                else:
+                    terminate_tree(proc)
+                raise
         finally:
             if job is not None:
                 job.close()
@@ -734,23 +747,34 @@ def revert_touched_files(
             binfo = backup_manifest.get(rel)
             if binfo and binfo.get("existed") is False:
                 if target.is_symlink() or target.is_file():
-                    target.unlink()
+                    try:
+                        target.unlink()
+                    except OSError as exc:
+                        skipped.append(f"{rel} ({exc})")
+                        continue
                     deleted.append(rel)
                 elif not target.exists():
                     deleted.append(rel)
                 else:
                     skipped.append(f"{rel} (replaced by non-file)")
             elif binfo and binfo.get("backup") and backup_dir and (backup_dir / binfo["backup"]).is_file():
-                if target.is_symlink():
-                    # Unlink worker-planted symlink first so copy2 never writes outside the repo.
-                    target.unlink()
-                elif target.is_dir():
-                    skipped.append(f"{rel} (replaced by directory)")
+                try:
+                    if target.is_symlink():
+                        # Unlink worker-planted symlink first so copy2 never writes outside the repo.
+                        target.unlink()
+                    elif target.is_dir():
+                        skipped.append(f"{rel} (replaced by directory)")
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(backup_dir / binfo["backup"], target)
+                except OSError as exc:
+                    skipped.append(f"{rel} ({exc})")
                     continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(backup_dir / binfo["backup"], target)
                 restored.append(rel)
-                if is_git and _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode != 0:
+                initially_unstaged = str((init_files[rel] or {}).get("status") or "  ")[:1] in (" ", "?")
+                if is_git and initially_unstaged:
+                    _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
+                elif is_git and _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode != 0:
                     # A rename dropped the index entry; put it back so status shows the pre-job dirty state.
                     if _in_git_head(cwd, rel):
                         _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
@@ -770,7 +794,11 @@ def revert_touched_files(
         if target.is_file() or target.is_symlink():
             if is_git and _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode == 0:
                 _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
-            target.unlink()
+            try:
+                target.unlink()
+            except OSError as exc:
+                skipped.append(f"{rel} ({exc})")
+                continue
             deleted.append(rel)
         elif not target.exists():
             restored.append(rel)

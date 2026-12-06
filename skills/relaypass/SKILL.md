@@ -100,7 +100,7 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
 | `2` | `need_input` | Answer question via `cycle --resume-job <id> --message ...` (or ask user if major decision). |
 | `3` | `blocked` | **Hard gate reached.** Stop immediately, report `last_round.parsed.reason` to the user, and wait for human sign-off. |
 | `4` | `review_failed` | Auto-fix budget exhausted; inspect `last_review.report_path` and guide Worker or fix directly. |
-| `5` | `gate_failed` | Mechanical violation (`last_round.gate.violations`: out-of-scope edit, forbidden path, unauthorized commit, audit-log tamper, non-git dir, or reviewer edit). Run `relaypass revert <job_id>` to cleanly undo worker changes before retrying. |
+| `5` | `gate_failed` / `revert_incomplete` | Mechanical violation (`last_round.gate.violations`: out-of-scope edit, forbidden path, unauthorized commit, audit-log tamper, non-git dir, or reviewer edit) — run `relaypass revert <job_id>`; or incomplete `revert` (`revert.skipped` lists items requiring manual cleanup). |
 | `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; independent reviewer skipped to save credits. Inspect `last_verify`. |
 | `1` | `error` | Runtime/CLI/config/concurrency error; read `error.code` and `error.message`. Invalid CLI arguments also exit `1` with JSON `error.code == "invalid_args"` (never collides with exit code `2` `need_input`). |
 

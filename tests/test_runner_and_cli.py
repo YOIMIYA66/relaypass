@@ -1832,8 +1832,244 @@ def test_start_persists_profile_review_false_for_cycle_resume(
     assert review_calls == []
 
 
+def test_reviewer_gate_failure_records_edits_for_reply_and_revert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "reviewer_edit.json"
+    script.write_text(
+        json.dumps([
+            {
+                "session_id": "sess-reviewer-edit",
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Done.\nRELAY_STATUS: DONE",
+            },
+            {
+                "expect_role": "reviewer",
+                "writes": {"rogue.txt": "reviewer wrote this\n"},
+                "response": "Looks good.\nREVIEW_VERDICT: PASS",
+            },
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "response": "No further edits.\nRELAY_STATUS: DONE",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    started = runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix",
+        backend="fake",
+        job_id="j-review-edit",
+        allow_globs=["src/**"],
+        quiet=True,
+    )
+    assert started["state"] == "awaiting_review"
+    reviewed = runner_mod.review_job(store, job_id="j-review-edit", quiet=True)
+    assert reviewed["state"] == "gate_failed"
+    assert reviewed["touched_files"] == ["rogue.txt", "src/calc.py"]
+
+    replied = runner_mod.reply_job(store, job_id="j-review-edit", message="continue", quiet=True)
+    assert replied["state"] == "gate_failed"
+    assert "rogue.txt" in replied["touched_files"]
+    assert any("rogue.txt" in violation for violation in replied["last_round"]["gate"]["violations"])
+
+    reverted = runner_mod.revert_job(store, job_id="j-review-edit", reason="cleanup")
+    assert reverted["state"] == "reverted"
+    assert not (repo / "rogue.txt").exists()
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == "def add(a, b):\n    return a - b\n"
+
+
+def test_review_inherits_stored_reviewer_settings_and_same_backend_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from relaypass.adapters.fake import FakeAdapter
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "stored_review.json"
+    script.write_text(
+        json.dumps([
+            {"response": "Done.\nRELAY_STATUS: DONE"},
+            {"expect_role": "reviewer", "response": "Clean.\nREVIEW_VERDICT: PASS"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    calls: list[dict] = []
+    original_run_round = FakeAdapter.run_round
+
+    def spy_run_round(self, **kwargs):
+        calls.append(kwargs)
+        return original_run_round(self, **kwargs)
+
+    monkeypatch.setattr(FakeAdapter, "run_round", spy_run_round)
+    runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix",
+        backend="fake",
+        job_id="j-stored-review",
+        binary="stored-fake-binary",
+        reviewer_backend="fake",
+        reviewer_model="stored-model",
+        reviewer_effort="low",
+        quiet=True,
+    )
+    result = runner_mod.review_job(store, job_id="j-stored-review", quiet=True)
+
+    assert result["last_review"]["backend"] == "fake"
+    assert result["last_review"]["model"] == "stored-model"
+    assert result["last_review"]["effort"] == "low"
+    assert calls[-1]["binary"] == "stored-fake-binary"
+
+
+@pytest.mark.parametrize("explicit_model", [None, "cli-override"])
+def test_cli_cycle_resume_preserves_stored_reviewer_config_unless_overridden(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    explicit_model: str | None,
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    state = tmp_path / "state"
+    store = JobStore(state)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[defaults]\n'
+        'backend = "fake"\n'
+        'reviewer_backend = "fake"\n'
+        'reviewer_model = "global-model"\n'
+        'reviewer_effort = "high"\n',
+        encoding="utf-8",
+    )
+    job_id = "j-cli-stored" if explicit_model is None else "j-cli-override"
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "session_id": f"sess-{job_id}",
+            "response": "Proceed?\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: proceed?",
+        }),
+    )
+    paused = runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix",
+        backend="fake",
+        job_id=job_id,
+        reviewer_backend="fake",
+        reviewer_model="stored-model",
+        reviewer_effort="low",
+        quiet=True,
+    )
+    assert paused["state"] == "need_input"
+
+    resume_script = tmp_path / f"{job_id}.json"
+    resume_script.write_text(
+        json.dumps([
+            {"expect_role": "worker", "expect_resume": True, "response": "Done.\nRELAY_STATUS: DONE"},
+            {"expect_role": "reviewer", "response": "Clean.\nREVIEW_VERDICT: PASS"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(resume_script))
+    argv = [
+        "cycle", "--state-dir", str(state), "--config", str(cfg), "-q",
+        "--resume-job", job_id, "--message", "Proceed",
+    ]
+    if explicit_model is not None:
+        argv += ["--reviewer-model", explicit_model]
+    rc, result = _run_cli(argv, capsys)
+
+    assert rc == 0
+    assert result["state"] == "ready_for_final_review"
+    assert result["last_review"]["model"] == (explicit_model or "stored-model")
+    assert result["last_review"]["effort"] == "low"
+    stored = store.load_job(job_id)
+    assert stored["reviewer_backend"] == "fake"
+    assert stored["reviewer_model"] == (explicit_model or "stored-model")
+    assert stored["reviewer_effort"] == "low"
+
+
+def test_resume_cycle_metadata_save_reloads_concurrent_terminal_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "sess-cycle-race", "response": "Done.\nRELAY_STATUS: DONE"}),
+    )
+    runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-cycle-race", quiet=True)
+
+    def reply_then_cancel(*args, **kwargs):
+        runner_mod.cancel_job(store, job_id="j-cycle-race", reason="concurrent cancel")
+        return {"job_id": "j-cycle-race", "state": "awaiting_review"}
+
+    monkeypatch.setattr(runner_mod, "reply_job", reply_then_cancel)
+    with pytest.raises(RelayError) as exc:
+        runner_mod.run_cycle(store, resume_job_id="j-cycle-race", reply_message="continue", quiet=True)
+
+    assert exc.value.code == "job_terminal"
+    assert store.load_job("j-cycle-race")["state"] == "cancelled"
+    assert store.get_active_slot("j-cycle-race") is None
+
+
+def test_recompute_credits_excludes_boolean_values():
+    summary = runner_mod._recompute_credits([
+        {"backend": "fake", "model": "m", "credits": True, "cost_usd": False},
+        {"backend": "fake", "model": "m", "credits": 1.5, "cost_usd": 0.25},
+    ])
+
+    assert summary["total_credits"] == 1.5
+    assert summary["total_cost_usd"] == 0.25
+    assert summary["by_model"]["fake/m"]["credits"] == 1.5
+
+
+def test_review_job_does_not_inherit_model_across_explicit_backend_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "sess-x", "response": "Done.\nRELAY_STATUS: DONE"}),
+    )
+    runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix",
+        backend="fake",
+        job_id="j-switch",
+        reviewer_backend="codex",
+        reviewer_model="codex-only-model",
+        reviewer_effort="xhigh",
+        quiet=True,
+    )
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"expect_role": "reviewer", "response": "OK.\nREVIEW_VERDICT: PASS"}),
+    )
+    out = runner_mod.review_job(store, job_id="j-switch", reviewer_backend="fake", quiet=True)
+    assert out["last_review"]["backend"] == "fake"
+    assert out["last_review"]["model"] == "fake-reviewer"
+    assert out["last_review"]["effort"] == "high"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows .cmd launcher test")
 def test_windows_cmd_launcher_ignores_cwd_stdlib_shadow(tmp_path: Path):
+    from relaypass import __version__
+
     (tmp_path / "secrets.py").write_text('raise RuntimeError("shadowed stdlib secrets")\n', encoding="utf-8")
     (tmp_path / "json.py").write_text('raise RuntimeError("shadowed stdlib json")\n', encoding="utf-8")
     launcher = Path(__file__).resolve().parents[1] / "bin" / "relaypass.cmd"
@@ -1848,4 +2084,4 @@ def test_windows_cmd_launcher_ignores_cwd_stdlib_shadow(tmp_path: Path):
         timeout=30,
     )
     assert r.returncode == 0, r.stderr
-    assert "0.4.0" in r.stdout
+    assert __version__ in r.stdout

@@ -195,9 +195,15 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
     text = res.get("result") if isinstance(res.get("result"), str) else "\n".join(assistant_chunks).strip()
     model_usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
     credits_val = res.get("total_credits")
-    if credits_val is None and isinstance(res.get("credits"), (int, float)):
-        credits_val = res.get("credits")
+    fallback_credits = res.get("credits")
+    if (
+        credits_val is None
+        and isinstance(fallback_credits, (int, float))
+        and not isinstance(fallback_credits, bool)
+    ):
+        credits_val = fallback_credits
     cost_usd = res.get("total_cost_usd")
+    errors = [str(x) for x in res["errors"]] if isinstance(res.get("errors"), list) else []
     return {
         "init_count": len(init_events),
         "result_count": len(result_events),
@@ -210,11 +216,21 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
         "is_error": res.get("is_error"),
         "response_text": text or "",
         "model_usage_keys": sorted(model_usage.keys()),
-        "credits": float(credits_val) if isinstance(credits_val, (int, float)) else None,
-        "cost_usd": float(cost_usd) if isinstance(cost_usd, (int, float)) else None,
+        "credits": (
+            float(credits_val)
+            if isinstance(credits_val, (int, float)) and not isinstance(credits_val, bool)
+            else None
+        ),
+        "cost_usd": (
+            float(cost_usd)
+            if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool)
+            else None
+        ),
         "num_turns": res.get("num_turns"),
         "duration_api_ms": res.get("duration_api_ms"),
         "permission_denials": res.get("permission_denials") or [],
+        "errors": errors,
+        "error_code": res.get("error_code"),
     }
 
 
@@ -379,14 +395,23 @@ class QoderAdapter(BackendAdapter):
 
         if out.exit_code != 0 or parsed["result_count"] == 0 or parsed["is_error"] is not False or parsed["subtype"] != "success":
             raw_sid = parsed.get("session_id")
-            sid_ok = raw_sid if isinstance(raw_sid, str) and UUID_RE.fullmatch(raw_sid) else None
+            initialized = parsed["init_count"] > 0 or bool(parsed.get("num_turns"))
+            sid_ok = (
+                raw_sid
+                if initialized and isinstance(raw_sid, str) and UUID_RE.fullmatch(raw_sid)
+                else None
+            )
             details = {
                 "exit_code": out.exit_code,
                 "parsed": parsed,
                 "native_session_id": sid_ok,
                 "resumable": bool(sid_ok),
             }
-            err_text = f"{out.stderr or ''}\n{parsed['response_text']}".lower()
+            upstream_errors = "; ".join(parsed["errors"][:3])
+            error_detail = out.stderr or parsed["response_text"]
+            if not out.stderr and upstream_errors:
+                error_detail = "\n".join(x for x in (upstream_errors, error_detail) if x)
+            err_text = f"{out.stderr or ''}\n{upstream_errors}\n{parsed['response_text']}".lower()
             if "max_tokens" in err_text and ("conflicting finish_reason" in err_text or "tool_use" in err_text):
                 raise RelayError(
                     "qoder_output_truncated",
@@ -398,12 +423,13 @@ class QoderAdapter(BackendAdapter):
             if out.exit_code != 0:
                 raise RelayError(
                     "qoder_nonzero_exit",
-                    f"qodercli exited {out.exit_code}: {(out.stderr or parsed['response_text'])[:400]}",
+                    f"qodercli exited {out.exit_code}: {error_detail[:400]}",
                     details=details,
                 )
+            invalid_detail = f": {error_detail[:400]}" if not out.stderr and upstream_errors else ""
             raise RelayError(
                 "qoder_result_invalid",
-                f"qodercli did not emit a clean success result (subtype={parsed['subtype']!r}, is_error={parsed['is_error']!r})",
+                f"qodercli did not emit a clean success result (subtype={parsed['subtype']!r}, is_error={parsed['is_error']!r}){invalid_detail}",
                 details=details,
             )
 

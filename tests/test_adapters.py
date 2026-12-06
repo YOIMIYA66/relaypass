@@ -701,6 +701,69 @@ def test_qoder_timeout_rejects_malformed_native_session_id(tmp_path: Path, monke
     assert exc.value.details == {"native_session_id": None, "resumable": False}
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_qoder_surfaces_result_errors_without_uninitialized_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+    stdout = json.dumps({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "session_id": sid,
+        "result": "",
+        "errors": ["HTTP 502", "models.list failed"],
+        "error_code": "UPSTREAM_HTTP_502",
+        "num_turns": 0,
+        "total_credits": True,
+        "total_cost_usd": False,
+    })
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(
+        qoder_mod,
+        "run_cli",
+        lambda *a, **kw: RunOutput(exit_code=exit_code, stdout=stdout, stderr="", duration_ms=5),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=1,
+        )
+
+    expected_code = "qoder_nonzero_exit" if exit_code else "qoder_result_invalid"
+    assert exc.value.code == expected_code
+    assert "HTTP 502; models.list failed" in exc.value.message
+    assert exc.value.details["parsed"]["errors"] == ["HTTP 502", "models.list failed"]
+    assert exc.value.details["parsed"]["error_code"] == "UPSTREAM_HTTP_502"
+    assert exc.value.details["parsed"]["credits"] is None
+    assert exc.value.details["parsed"]["cost_usd"] is None
+    assert exc.value.details["native_session_id"] is None
+    assert exc.value.details["resumable"] is False
+
+
+@pytest.mark.parametrize("resume_session_id", [None, "thread-123"])
+def test_codex_effort_is_escaped_as_toml_string(tmp_path: Path, resume_session_id: str | None):
+    effort = 'high"\\custom'
+    argv = CodexAdapter().build_argv(
+        binary="codex",
+        cwd=tmp_path,
+        role="worker",
+        model="default",
+        effort=effort,
+        resume_session_id=resume_session_id,
+    )
+
+    assert f"model_reasoning_effort={json.dumps(effort)}" in argv
+
+
 def test_copilot_environment_strips_inherited_session(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("COPILOT_SESSION_ID", "inherited-session")
     monkeypatch.setenv("RELAYPASS_TEST_ENV", "preserved")

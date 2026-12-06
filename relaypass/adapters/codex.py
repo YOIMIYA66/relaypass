@@ -157,7 +157,7 @@ class CodexAdapter(BackendAdapter):
             if model and model != "default":
                 argv += ["-m", model]
             if effort:
-                argv += ["-c", f'model_reasoning_effort="{effort}"']
+                argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
             argv += [resume_session_id, "-"]
             return argv
 
@@ -176,7 +176,7 @@ class CodexAdapter(BackendAdapter):
         if model and model != "default":
             argv += ["-m", model]
         if effort:
-            argv += ["-c", f'model_reasoning_effort="{effort}"']
+            argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
         argv.append("-")
         return argv
 

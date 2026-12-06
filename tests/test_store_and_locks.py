@@ -327,3 +327,22 @@ def test_hold_job_claims_atomically_and_blocks_rounds_without_counting_toward_li
     cancel_job(store, job_id="j1")
     assert seen["slot"] is not None and seen["slot"]["role"] == "admin"
     assert store.get_active_slot("j1") is None
+
+
+def test_corrupt_active_json_and_failed_atomic_write_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from relaypass import store as store_mod
+
+    store = JobStore(tmp_path / "state")
+    store.active_path.write_text('["not-a-dict"]\n', encoding="utf-8")
+    assert store.active_slots() == {}
+
+    store.active_path.write_text('{"bad": "entry"}\n', encoding="utf-8")
+    assert store.active_slots() == {}
+
+    target = tmp_path / "state" / "fail.json"
+    monkeypatch.setattr(store_mod.os, "replace", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        store_mod._atomic_write_json(target, {"ok": True})
+    assert not list(target.parent.glob("fail.json.*.tmp"))

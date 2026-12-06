@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import relaypass.policy as policy_mod
+import relaypass.process as process_mod
 from relaypass.core import RelayError, build_reviewer_prompt, build_worker_prompt, parse_turn_response
 from relaypass.policy import (
     WorkspaceSnapshot,
@@ -849,3 +851,176 @@ def test_revert_skips_parent_directory_symlink_escaping_workspace(tmp_path: Path
 
     assert outcome["skipped"] == ["src/app.py (parent path escapes workspace via symlink)"]
     assert external_target.read_text(encoding="utf-8") == "external-keep\n"
+
+
+def test_sha256_file_hashes_symlink_target_without_reading_target_bytes(tmp_path: Path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("original external bytes\n", encoding="utf-8")
+    link = tmp_path / "link.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable without elevated privileges")
+
+    expected = hashlib.sha256(
+        f"symlink:{os.readlink(link)}".encode("utf-8", errors="surrogateescape")
+    ).hexdigest()
+    assert policy_mod._sha256_file(link) == expected
+    assert policy_mod._status_entry(link, "??")["sha256"] == expected
+    outside.write_text("changed external bytes\n", encoding="utf-8")
+    assert policy_mod._sha256_file(link) == expected
+    assert policy_mod._sha256_file(tmp_path) is None
+
+
+def test_revert_continues_after_oserror_on_one_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    before = capture_snapshot(repo)
+    locked = repo / "locked.txt"
+    removed = repo / "removed.txt"
+    locked.write_text("locked\n", encoding="utf-8")
+    removed.write_text("remove me\n", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self, *args, **kwargs):
+        if self == locked:
+            raise OSError("file is locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    outcome = revert_touched_files(repo, ["locked.txt", "removed.txt"], before.to_dict())
+
+    assert outcome["deleted"] == ["removed.txt"]
+    assert len(outcome["skipped"]) == 1
+    assert outcome["skipped"][0].startswith("locked.txt (")
+    assert "file is locked" in outcome["skipped"][0]
+    assert locked.exists()
+    assert not removed.exists()
+
+
+def test_revert_unstages_worker_add_and_restores_preexisting_dirty_bytes(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    target = repo / "src" / "app.py"
+    target.write_text("pre-job dirty\n", encoding="utf-8")
+    before = capture_snapshot(repo)
+    backup_dir = tmp_path / "backups"
+    backup_pre_dirty_files(repo, before, backup_dir)
+
+    target.write_text("worker edit\n", encoding="utf-8")
+    _git(repo, "add", "src/app.py")
+    outcome = revert_touched_files(repo, ["src/app.py"], before.to_dict(), backup_dir)
+
+    assert outcome["skipped"] == []
+    assert target.read_text(encoding="utf-8") == "pre-job dirty\n"
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True, check=True
+    ).stdout
+    assert status == " M src/app.py\n"
+
+
+def test_run_cli_terminates_fallback_tree_on_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class FakeJob:
+        closed = False
+
+        def assign(self, pid):
+            return False
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 1234
+        returncode = None
+
+        def communicate(self, **kwargs):
+            raise KeyboardInterrupt
+
+    proc = FakeProcess()
+    job = FakeJob()
+    terminated = []
+    monkeypatch.setattr(process_mod.subprocess, "Popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(process_mod, "_WinJobObject", lambda: job)
+    monkeypatch.setattr(process_mod, "terminate_tree", lambda child: terminated.append(child))
+
+    with pytest.raises(KeyboardInterrupt):
+        process_mod.run_cli(["child"], cwd=tmp_path)
+
+    assert terminated == [proc]
+    assert job.closed is True
+
+
+def test_run_cli_preserves_partial_output_after_secondary_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class FakeJob:
+        terminated = False
+
+        def assign(self, pid):
+            return True
+
+        def terminate(self):
+            self.terminated = True
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        pid = 1234
+        returncode = -1
+
+        def __init__(self):
+            self.calls = 0
+
+        def communicate(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired("child", 1)
+            raise subprocess.TimeoutExpired("child", 10, output=b"partial out", stderr=b"partial err")
+
+    proc = FakeProcess()
+    job = FakeJob()
+    monkeypatch.setattr(process_mod.subprocess, "Popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(process_mod, "_WinJobObject", lambda: job)
+
+    result = process_mod.run_cli(["child"], cwd=tmp_path, timeout=1)
+
+    assert result.timed_out is True
+    assert result.stdout == "partial out"
+    assert result.stderr == "partial err"
+    assert job.terminated is True
+
+
+def test_run_verify_commands_terminates_job_on_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class FakeJob:
+        terminated = False
+        closed = False
+
+        def assign(self, pid):
+            return True
+
+        def terminate(self):
+            self.terminated = True
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 1234
+
+        def communicate(self, **kwargs):
+            raise KeyboardInterrupt
+
+    job = FakeJob()
+    monkeypatch.setattr(policy_mod.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    monkeypatch.setattr(policy_mod, "_WinJobObject", lambda: job)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_verify_commands(tmp_path, ["child"])
+
+    assert job.terminated is True
+    assert job.closed is True

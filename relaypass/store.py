@@ -51,8 +51,13 @@ def _retry_sharing_violation(fn: Callable[[], _T], *, attempts: int = 5, delay: 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    _retry_sharing_violation(lambda: os.replace(tmp, path))
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        _retry_sharing_violation(lambda: os.replace(tmp, path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 class JobStore:
@@ -131,9 +136,13 @@ class JobStore:
             raw = json.loads(self.active_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+        if not isinstance(raw, dict):
+            return {}
         # Evict dead PIDs automatically so crashes never permanently wedge slots.
         alive: dict[str, dict[str, Any]] = {}
         for jid, slot in raw.items():
+            if not isinstance(slot, dict):
+                continue
             pid = slot.get("pid")
             if isinstance(pid, int) and pid_alive(pid):
                 alive[jid] = slot

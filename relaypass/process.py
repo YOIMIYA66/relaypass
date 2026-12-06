@@ -8,7 +8,6 @@ import os
 import secrets
 import signal
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -227,8 +226,15 @@ def run_cli(
                 terminate_tree(proc)
             try:
                 out_b, err_b = proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                out_b, err_b = b"", b""
+            except subprocess.TimeoutExpired as exc2:
+                out_b = exc2.stdout or b""
+                err_b = exc2.stderr or b""
+        except BaseException:
+            if job is not None:
+                job.terminate()
+            else:
+                terminate_tree(proc)
+            raise
     finally:
         if job is not None:
             job.close()
