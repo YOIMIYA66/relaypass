@@ -9,15 +9,11 @@
 把你本机已登录的官方编程 CLI（`qodercli`、`codex`、`claude`、`copilot`）组织成一个有纪律的多 Agent 协作小队——**零反代、零抓 Token**，原生支持**多轮会话续接**、**`.relaypass.toml` 档位配置**、**`--worktree` 隔离写**、**一键安全 `revert`**，以及 **`Worker → 文件门禁 → 本地验证门禁 → 独立只读 Reviewer → 协调者二度复核`** 自动闭环。
 
 <p>
-  <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml">
-    <img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI">
-  </a>
+  <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/dependencies-zero%20(stdlib)-2ea44f" alt="Zero Dependencies">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4" alt="Platforms">
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License">
-  </a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
 </p>
 
 [English](README.md) · **简体中文** · [更新日志](CHANGELOG.md) · [实测验收报告](ACCEPTANCE.md) · [Agent Skill](skills/relaypass/SKILL.md) · [卸载回滚](ROLLBACK.md)
