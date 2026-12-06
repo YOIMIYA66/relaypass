@@ -196,8 +196,8 @@ Opaque black-box tiers (`Auto`, `Ultimate`, `Fast`, `Efficient`, `Sonus`, `Cantu
 
 | Exit Code | State | Meaning & Coordinator Action |
 | :---: | :--- | :--- |
-| `0` | `ready_for_final_review` / `completed` / `awaiting_review` / `accepted` / `reverted` | Ready for next phase or Coordinator 2nd review & commit |
-| `1` | `error` | Runtime, validation, config, adapter, or concurrency error (`RelayError`) |
+| `0` | `ready_for_final_review` / `completed` / `awaiting_review` / `accepted` / `cancelled` / `reverted` | Ready for next phase or Coordinator 2nd review & commit |
+| `1` | `error` | Runtime, validation, config, adapter, or concurrency error (`RelayError`); invalid CLI arguments also exit `1` with JSON `error.code == "invalid_args"` |
 | `2` | `need_input` | Agent asked a question — call `cycle --resume-job <id> --message "..."` |
 | `3` | `blocked` | Hard gate encountered — **stop and escalate to the human user** |
 | `4` | `review_failed` | Independent reviewer returned `FAIL` after auto-fix budget exhausted |
@@ -213,7 +213,7 @@ relaypass/
 ├── relaypass/
 │   ├── config.py        # Layered .relaypass.toml & global profile loader (stdlib tomllib)
 │   ├── core.py          # Data models, prompt wrappers, fail-closed trailer parser
-│   ├── process.py       # Cross-platform subprocess runner, PID liveness, atomic lockfile (zero fcntl)
+│   ├── process.py       # Cross-platform subprocess runner, PID liveness, atomic lockfile (cross-platform Win32 Job Object + kernel-guarded lockfile)
 │   ├── policy.py        # Git SHA-256 snapshot/delta, mechanical gates, verify runner, worktree & safe revert
 │   ├── store.py         # Atomic job JSON store + bounded multi-open active slot registry
 │   ├── runner.py        # start / reply / review / cycle / accept / cancel / revert orchestration
@@ -230,7 +230,7 @@ relaypass/
 └── ROLLBACK.md
 ```
 
-Runtime job logs, worktrees, and round artifacts live outside target repositories under `state/` (gitignored) or `$RELAYPASS_STATE_DIR` / `--state-dir`.
+Runtime job logs, worktrees, and round artifacts live outside target repositories: `<repo>/state/` (gitignored) when run from a source checkout, `~/.config/relaypass/state` when installed as a non-editable wheel, or `$RELAYPASS_STATE_DIR` / `--state-dir` when explicitly overridden.
 
 ---
 

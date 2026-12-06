@@ -2,6 +2,8 @@
 
 `relaypass` is self-contained inside its installation directory and does **not** modify system proxies, CLI authentication credentials, or target repository git configs.
 
+Runtime state (jobs, round logs, lockfiles) defaults to `<repo>/state` when run from a source checkout or editable install (`pip install -e .`), and to `~/.config/relaypass/state` for a non-editable `pip install` install — unless `$RELAYPASS_STATE_DIR` or `--state-dir` overrides it.
+
 ## 1. Remove Runtime State Only
 
 To clear recorded jobs, round logs, and lockfiles while keeping the CLI installed:
@@ -9,10 +11,13 @@ To clear recorded jobs, round logs, and lockfiles while keeping the CLI installe
 ```powershell
 # Ensure no jobs are currently active first
 .\bin\relaypass.cmd jobs
+# Source/editable checkout:
 Remove-Item -Recurse -Force .\state
+# Non-editable pip install (default state location):
+Remove-Item -Recurse -Force "$HOME\.config\relaypass\state"
 ```
 
-If you used a custom `RELAYPASS_STATE_DIR`, remove that directory instead.
+If you used a custom `RELAYPASS_STATE_DIR` or `--state-dir`, remove that directory instead.
 
 ## 2. Unregister Optional Skill / PATH Integration
 

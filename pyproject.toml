@@ -1,18 +1,21 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "relaypass"
-version = "0.3.0"
+dynamic = ["version"]
 description = "Cross-platform multi-agent CLI collaboration, bidirectional handoff, and mechanical safety gate relay (Qoder, Codex, Claude Code, Copilot CLI)."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
 relaypass = "relaypass.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "relaypass.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["relaypass*"]

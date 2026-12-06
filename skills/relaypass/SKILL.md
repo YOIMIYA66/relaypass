@@ -49,7 +49,7 @@ Opaque tiers (`Auto`, `Ultimate`, `Fast`, `Efficient`, `Sonus`, `Cantus`) are re
 Save recurring repo defaults and named profiles in `<repo>/.relaypass.toml` (or `~/.config/relaypass/config.toml`), and inspect merged settings with:
 
 ```bash
-relaypass config show --cwd "<repo-path>" --profile default
+relaypass config show --cwd "<repo-path>"
 ```
 
 Security-restrictive lists (`deny`, `audit_logs`) union across global, repo, and CLI layers so narrow profiles never silently drop protections.
@@ -109,13 +109,13 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
 | Exit | State | Coordinator Action |
 | :--- | :--- | :--- |
 | `0` | `ready_for_final_review` | Read `last_review.report_path`, inspect real `git diff` (or `patch_path`), verify key checks, commit, then run `accept`. |
-| `0` | `completed` / `awaiting_review` / `reverted` | Read `last_round.response_path` and proceed. |
+| `0` | `completed` / `awaiting_review` / `accepted` / `cancelled` / `reverted` | Read `last_round.response_path` and proceed. |
 | `2` | `need_input` | Answer question via `cycle --resume-job <id> --message ...` (or ask user if major decision). |
 | `3` | `blocked` | **Hard gate reached.** Stop immediately, report `last_round.parsed.reason` to the user, and wait for human sign-off. |
 | `4` | `review_failed` | Auto-fix budget exhausted; inspect `last_review.report_path` and guide Worker or fix directly. |
 | `5` | `gate_failed` | Mechanical violation (`last_round.gate.violations`: out-of-scope edit, forbidden path, unauthorized commit, audit-log tamper, non-git dir, or reviewer edit). Run `relaypass revert <job_id>` to cleanly undo worker changes before retrying. |
 | `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; independent reviewer skipped to save credits. Inspect `last_verify`. |
-| `1` | `error` | Runtime/CLI/config/concurrency error; read `error.code` and `error.message`. |
+| `1` | `error` | Runtime/CLI/config/concurrency error; read `error.code` and `error.message`. Invalid CLI arguments also exit `1` with JSON `error.code == "invalid_args"` (never collides with exit code `2` `need_input`). |
 
 ## Concurrency Rules (Bounded Parallelism)
 
