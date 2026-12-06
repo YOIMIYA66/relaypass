@@ -1548,3 +1548,183 @@ def test_review_round_receives_stored_token_and_retry_limits(tmp_path: Path, mon
     for kwargs in captured:
         assert kwargs["max_output_tokens"] == 4096
         assert kwargs["max_model_request_retries"] == 2
+
+
+def test_reply_and_review_cannot_launder_prior_violations_and_allow_clean_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Case A: forbidden edit persists across reply -> STILL gate_failed; review_job refuses gate_failed;
+    # unrelated human edit between rounds does NOT trigger false positives; exact byte restore PASSES!
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    subprocess.run(["git", "-C", str(repo), "config", "core.autocrlf", "false"], check=True, capture_output=True)
+    (repo / "secret.txt").write_bytes(b"orig\n")
+    (repo / "notes.md").write_bytes(b"v1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "add files"], check=True, capture_output=True)
+
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "launder.json"
+    script.write_text(
+        json.dumps([
+            {"session_id": "s-l1", "writes": {"secret.txt": "PWNED\n"}, "response": "r1\nRELAY_STATUS: DONE"},
+            {"expect_resume": True, "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "r2\nRELAY_STATUS: DONE"},
+            {"expect_resume": True, "writes": {"secret.txt": "orig\n"}, "response": "r3\nRELAY_STATUS: DONE"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    r1 = runner_mod.start_job(
+        store, cwd=repo, brief="Fix", backend="fake", job_id="j-l1",
+        allow_globs=["src/**"], deny_globs=["secret.txt"], quiet=True,
+    )
+    assert r1["state"] == "gate_failed"
+
+    with pytest.raises(RelayError) as exc_rev:
+        runner_mod.review_job(store, job_id="j-l1", quiet=True)
+    assert exc_rev.value.code == "job_gate_failed"
+
+    # Unrelated human edit between rounds must not be attributed to the worker.
+    (repo / "notes.md").write_bytes(b"human edit\n")
+
+    # Round 2 touches only allowed src/calc.py while secret.txt remains PWNED -> still gate_failed!
+    r2 = runner_mod.reply_job(store, job_id="j-l1", message="continue", quiet=True)
+    assert r2["state"] == "gate_failed"
+    assert any("secret.txt" in v for v in r2["last_round"]["gate"]["violations"])
+    assert "notes.md" not in r2["touched_files"]
+
+    # Round 3 restores secret.txt to exact initial bytes -> passes cleanly!
+    r3 = runner_mod.reply_job(store, job_id="j-l1", message="restore secret.txt", quiet=True)
+    assert r3["state"] == "awaiting_review"
+    assert r3["last_round"]["gate"]["violations"] == []
+    assert r3["touched_files"] == ["src/calc.py"]
+
+    # Case B: unauthorized git commit in round 1 cannot be laundered by round 2 reply,
+    # and revert reports revert_incomplete instead of silently claiming reverted.
+    repo2 = tmp_path / "repo2"
+    _init_repo(repo2)
+    script2 = tmp_path / "commit_launder.json"
+    script2.write_text(
+        json.dumps([
+            {"session_id": "s-c1", "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "git_commit": "sneaky", "response": "r1\nRELAY_STATUS: DONE"},
+            {"expect_resume": True, "response": "r2\nRELAY_STATUS: DONE"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script2))
+    c1 = runner_mod.start_job(store, cwd=repo2, brief="Fix", backend="fake", job_id="j-c1", allow_globs=["src/**"], quiet=True)
+    assert c1["state"] == "gate_failed"
+    c2 = runner_mod.reply_job(store, job_id="j-c1", message="noop", quiet=True)
+    assert c2["state"] == "gate_failed"
+    assert any("HEAD" in v for v in c2["last_round"]["gate"]["violations"])
+
+    rev = runner_mod.revert_job(store, job_id="j-c1", reason="cleanup")
+    assert rev["state"] == "revert_incomplete"
+    assert any("HEAD changed since job start" in s for s in rev["revert"]["skipped"])
+
+
+def test_revert_refuses_terminal_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "term.json"
+    script.write_text(
+        json.dumps([{"writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "ok\nRELAY_STATUS: DONE"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    jid = runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", allow_globs=["src/**"], quiet=True)["job_id"]
+    runner_mod.accept_job(store, job_id=jid, note="accepted")
+    (repo / "src" / "calc.py").write_text("# user post-accept edit\n", encoding="utf-8")
+
+    with pytest.raises(RelayError) as exc:
+        runner_mod.revert_job(store, job_id=jid, reason="stale revert")
+    assert exc.value.code == "job_terminal"
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == "# user post-accept edit\n"
+
+
+def test_worktree_patch_cleared_when_reply_undoes_all_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    subprocess.run(["git", "-C", str(repo), "config", "core.autocrlf", "false"], check=True, capture_output=True)
+    orig = "def add(a, b):\n    return a - b\n"
+    (repo / "src" / "calc.py").write_bytes(orig.encode("utf-8"))
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "normalize lf"], check=True, capture_output=True)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "wt_undo.json"
+    script.write_text(
+        json.dumps([
+            {"session_id": "s-wt", "writes": {"src/calc.py": "STALE = True\n"}, "response": "r1\nRELAY_STATUS: DONE"},
+            {"expect_resume": True, "writes": {"src/calc.py": orig}, "response": "r2\nRELAY_STATUS: DONE"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    r1 = runner_mod.start_job(
+        store, cwd=repo, brief="Edit", backend="fake", job_id="j-wt-undo",
+        allow_globs=["src/**"], use_worktree=True, quiet=True,
+    )
+    p1 = Path(r1["patch_path"])
+    assert p1.is_file() and "STALE" in p1.read_text(encoding="utf-8")
+
+    r2 = runner_mod.reply_job(store, job_id="j-wt-undo", message="undo all", quiet=True)
+    assert r2["touched_files"] == []
+    assert r2["patch_path"] is None
+    assert not p1.exists()
+    runner_mod.cancel_job(store, job_id="j-wt-undo")
+
+
+def test_start_persists_profile_review_false_for_cycle_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text('[defaults]\nbackend = "fake"\nreview = false\nmax_fix_rounds = 0\n', encoding="utf-8")
+    script = tmp_path / "s_cfg.json"
+    script.write_text(
+        json.dumps([
+            {"session_id": "s-cfg", "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "q\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: ok?"},
+            {"expect_role": "worker", "expect_resume": True, "response": "done\nRELAY_STATUS: DONE"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    review_calls: list[dict] = []
+    monkeypatch.setattr(runner_mod, "review_job", lambda *a, **kw: review_calls.append(kw))
+
+    rc1, o1 = _run_cli(
+        ["start", "--state-dir", str(state), "--config", str(cfg), "-q", "--cwd", str(repo),
+         "--allow", "src/**", "--brief", "Fix", "--job-id", "j-cfg"],
+        capsys,
+    )
+    assert rc1 == 2 and o1["state"] == "need_input"
+
+    rc2, o2 = _run_cli(
+        ["cycle", "--state-dir", str(state), "--config", str(cfg), "-q", "--resume-job", "j-cfg", "--message", "yes"],
+        capsys,
+    )
+    assert rc2 == 0
+    assert o2["state"] == "completed"
+    assert review_calls == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows .cmd launcher test")
+def test_windows_cmd_launcher_ignores_cwd_stdlib_shadow(tmp_path: Path):
+    (tmp_path / "secrets.py").write_text('raise RuntimeError("shadowed stdlib secrets")\n', encoding="utf-8")
+    launcher = Path(__file__).resolve().parents[1] / "bin" / "relaypass.cmd"
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    r = subprocess.run(
+        ["cmd.exe", "/c", str(launcher), "--version"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "relaypass" in r.stdout

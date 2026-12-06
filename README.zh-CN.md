@@ -30,7 +30,7 @@
 - **真正的双向多轮交棒**：Agent 遇到歧义可用 `NEED_INPUT` 暂停发问，用 `reply` 或 `cycle --resume-job` 续接**同一原生会话 ID**，上下文零丢失。
 - **可组合自动循环（`cycle`）**：按需组合 `Worker 执行 → 机械门禁 → 可选本地验证门禁 → 可选独立 Reviewer → 自动复修`。使用 `--no-review` 可仅运行执行与验证，也可用独立 `review` 命令显式复核。
 - **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
-- **有界多开并发 + `--worktree` 隔离写**：默认支持 4 并发（纯标准库无 `fcntl`）；只读/复核自由并行，写任务既支持 `--allow` 不相交并行，也支持 `--worktree` 自动创建独立隔离 worktree 并导出 `changes.patch`。
+- **有界多开并发 + `--worktree` 隔离写**：默认支持 4 并发（纯 Python 标准库锁：Windows 使用 `msvcrt`，POSIX 使用 `fcntl`）；只读/复核自由并行，写任务既支持 `--allow` 不相交并行，也支持 `--worktree` 自动创建独立隔离 worktree 并导出 `changes.patch`。
 - **零第三方依赖 + `.relaypass.toml` 档位配置**：纯 Python 3.11+ 标准库（`tomllib`），附带 Windows 免装 `.cmd` 启动器与通用 `SKILL.md`。
 
 ---
@@ -85,7 +85,7 @@ pip install -e .        # 或在 Windows 上直接把 <目录>\bin 加入用户 
 relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
 ```
 
-注册通用 Agent Skill（支持 Antigravity、Claude Code、Codex、Copilot、Qoder、Magpie 等）：
+注册通用 Agent Skill（支持 Antigravity、Claude Code、Codex、Copilot、Qoder 及各类通用 Skill 管理工具）：
 
 ```bash
 mkdir -p ~/.agents/skills/relaypass

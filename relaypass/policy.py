@@ -128,12 +128,20 @@ def _git_index_flags(cwd: Path) -> dict[str, str]:
     return flags
 
 
-def _git_exclude_hash(cwd: Path) -> str | None:
-    r = _git(cwd, "rev-parse", "--git-path", "info/exclude")
+def _git_path_hash(cwd: Path, git_rel: str) -> str | None:
+    r = _git(cwd, "rev-parse", "--git-path", git_rel)
     if r.returncode != 0:
         return None
     p = Path(r.stdout.strip())
     return _sha256_file(p if p.is_absolute() else cwd / p)
+
+
+def _git_config_hash(cwd: Path) -> str | None:
+    cfg = _git_path_hash(cwd, "config")
+    wt_cfg = _git_path_hash(cwd, "config.worktree")
+    if cfg is None and wt_cfg is None:
+        return None
+    return f"{cfg or ''}:{wt_cfg or ''}"
 
 
 @dataclass
@@ -145,9 +153,23 @@ class WorkspaceSnapshot:
     audit_logs: dict[str, str | None] = field(default_factory=dict)
     index_flags: dict[str, str] = field(default_factory=dict)
     exclude_hash: str | None = None
+    config_hash: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WorkspaceSnapshot:
+        return cls(
+            cwd=str(data.get("cwd") or ""),
+            is_git=bool(data.get("is_git", False)),
+            head=data.get("head"),
+            files=dict(data.get("files") or {}),
+            audit_logs=dict(data.get("audit_logs") or {}),
+            index_flags=dict(data.get("index_flags") or {}),
+            exclude_hash=data.get("exclude_hash"),
+            config_hash=data.get("config_hash"),
+        )
 
 
 def capture_snapshot(
@@ -172,7 +194,8 @@ def capture_snapshot(
                 norm = _norm_rel(rel)
                 if matches_any(norm, deny_globs):
                     files[norm] = _status_entry(cwd / norm, "!!")
-    exclude_hash = _git_exclude_hash(cwd) if is_git else None
+    exclude_hash = _git_path_hash(cwd, "info/exclude") if is_git else None
+    config_hash = _git_config_hash(cwd) if is_git else None
     audits: dict[str, str | None] = {}
     for rel in audit_logs or []:
         norm = _norm_rel(rel)
@@ -185,7 +208,30 @@ def capture_snapshot(
         audit_logs=audits,
         index_flags=index_flags,
         exclude_hash=exclude_hash,
+        config_hash=config_hash,
     )
+
+
+def filter_peer_delta(
+    touched: list[str],
+    *,
+    role: str,
+    allow_globs: list[str] | None = None,
+    deny_globs: list[str] | None = None,
+    ignore_peer_globs: list[str] | None = None,
+) -> list[str]:
+    """Exclude edits inside active parallel peers' disjoint allow scopes without hiding own-allow or denied files."""
+    if not ignore_peer_globs:
+        return list(touched)
+    allow = allow_globs or []
+    deny = deny_globs or []
+    if role in ("reviewer", "readonly"):
+        return [p for p in touched if not matches_any(p, ignore_peer_globs)]
+    return [
+        p
+        for p in touched
+        if not (matches_any(p, ignore_peer_globs) and not matches_any(p, allow) and not matches_any(p, deny))
+    ]
 
 
 def compute_delta(before: WorkspaceSnapshot, after: WorkspaceSnapshot) -> list[str]:
@@ -320,24 +366,20 @@ def evaluate_gate(
     forbid_commit: bool = True,
     allow_non_git: bool = False,
     ignore_peer_globs: list[str] | None = None,
+    touched_override: list[str] | None = None,
 ) -> GateResult:
     """Enforce mechanical post-round invariants."""
     violations: list[str] = []
-    touched = compute_delta(before, after)
-
-    if ignore_peer_globs:
-        allow = allow_globs or []
-        deny = deny_globs or []
-        if role in ("reviewer", "readonly"):
-            touched = [p for p in touched if not matches_any(p, ignore_peer_globs)]
-        else:
-            # Parallel disjoint-allow workers share a cwd: a peer's legitimate edits are
-            # not this job's delta, but own-allow or denied paths always stay attributable.
-            touched = [
-                p
-                for p in touched
-                if not (matches_any(p, ignore_peer_globs) and not matches_any(p, allow) and not matches_any(p, deny))
-            ]
+    if touched_override is not None:
+        touched = sorted(set(touched_override))
+    else:
+        touched = filter_peer_delta(
+            compute_delta(before, after),
+            role=role,
+            allow_globs=allow_globs,
+            deny_globs=deny_globs,
+            ignore_peer_globs=ignore_peer_globs,
+        )
 
     if not before.is_git and not allow_non_git and (allow_globs or deny_globs or role in ("reviewer", "readonly")):
         violations.append(
@@ -356,6 +398,8 @@ def evaluate_gate(
             violations.append(f"Git index assume-unchanged/skip-worktree flags changed during run: {', '.join(hidden[:10])}")
         if before.exclude_hash != after.exclude_hash:
             violations.append("Git exclude file (.git/info/exclude) changed during run")
+        if before.config_hash is not None and before.config_hash != after.config_hash:
+            violations.append("Git config file (.git/config) changed during run")
 
     for rel, before_hash in before.audit_logs.items():
         after_hash = after.audit_logs.get(rel)
@@ -595,6 +639,9 @@ def backup_pre_dirty_files(cwd: Path, snapshot: WorkspaceSnapshot, backup_dir: P
     backup_dir.mkdir(parents=True, exist_ok=True)
     for idx, (rel, meta) in enumerate(sorted(snapshot.files.items())):
         fp = cwd / rel
+        if fp.is_symlink():
+            manifest[rel] = {"existed": True, "backup": None, "symlink": True}
+            continue
         if not fp.is_file():
             manifest[rel] = {"existed": False, "backup": None}
             continue
@@ -625,10 +672,19 @@ def revert_touched_files(
     deleted: list[str] = []
     skipped: list[str] = []
 
+    is_git = _is_git_repo(cwd)
+    init_head = (initial_snapshot or {}).get("head")
+    if is_git and init_head:
+        cur_head = _git_head(cwd)
+        if cur_head and cur_head != init_head:
+            skipped.append(
+                f"HEAD changed since job start ({init_head[:12]} -> {cur_head[:12]}); "
+                "refusing automatic git reset — inspect git log and reset manually"
+            )
+
     if not touched_files:
         return {"restored": restored, "deleted": deleted, "skipped": skipped}
 
-    is_git = _is_git_repo(cwd)
     init_files = (initial_snapshot or {}).get("files") or {}
     backup_manifest: dict[str, Any] = {}
     if backup_dir and (backup_dir / "manifest.json").is_file():
@@ -644,10 +700,20 @@ def revert_touched_files(
             # File was already dirty/untracked before this job started: restore from pre-job backup.
             binfo = backup_manifest.get(rel)
             if binfo and binfo.get("existed") is False:
-                if target.exists():
+                if target.is_symlink() or target.is_file():
                     target.unlink()
-                deleted.append(rel)
+                    deleted.append(rel)
+                elif not target.exists():
+                    deleted.append(rel)
+                else:
+                    skipped.append(f"{rel} (replaced by non-file)")
             elif binfo and binfo.get("backup") and backup_dir and (backup_dir / binfo["backup"]).is_file():
+                if target.is_symlink():
+                    # Unlink worker-planted symlink first so copy2 never writes outside the repo.
+                    target.unlink()
+                elif target.is_dir():
+                    skipped.append(f"{rel} (replaced by directory)")
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(backup_dir / binfo["backup"], target)
                 restored.append(rel)

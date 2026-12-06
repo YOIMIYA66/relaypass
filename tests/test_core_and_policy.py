@@ -774,3 +774,57 @@ def test_run_verify_commands_timeout_kills_grandchild_even_after_shell_exits(tmp
     # Wait past the grandchild's natural lifetime: it must have been killed, not survived.
     time.sleep(2.5)
     assert not marker.exists()
+
+
+def test_git_config_excludesfile_tampering_fails_gate(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    before = capture_snapshot(repo)
+
+    hide = tmp_path / "custom_ignore"
+    hide.write_text("hidden_secret.txt\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "config", "core.excludesFile", str(hide)], check=True, capture_output=True)
+    (repo / "hidden_secret.txt").write_text("exfil\n", encoding="utf-8")
+
+    after = capture_snapshot(repo)
+    gate = evaluate_gate(before, after, role="worker", allow_globs=["src/**"])
+    assert gate.passed is False
+    assert any(".git/config" in v for v in gate.violations)
+
+
+def test_revert_reports_head_change_even_when_touched_empty(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    before = capture_snapshot(repo)
+    (repo / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
+    _commit_all(repo, "sneaky")
+
+    outcome = revert_touched_files(repo, [], before.to_dict())
+    assert outcome["restored"] == []
+    assert outcome["deleted"] == []
+    assert any("HEAD changed since job start" in s for s in outcome["skipped"])
+
+
+def test_revert_unlinks_worker_symlink_instead_of_writing_outside_repo(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep-me\n", encoding="utf-8")
+    dirty = repo / "src" / "app.py"
+    dirty.write_text("pre-job dirty\n", encoding="utf-8")
+
+    before = capture_snapshot(repo)
+    bdir = tmp_path / "backups"
+    backup_pre_dirty_files(repo, before, bdir)
+
+    dirty.unlink()
+    try:
+        dirty.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable without elevated privileges")
+
+    outcome = revert_touched_files(repo, ["src/app.py"], before.to_dict(), bdir)
+    assert outcome["skipped"] == []
+    assert outside.read_text(encoding="utf-8") == "keep-me\n"
+    assert not dirty.is_symlink()
+    assert dirty.read_text(encoding="utf-8") == "pre-job dirty\n"

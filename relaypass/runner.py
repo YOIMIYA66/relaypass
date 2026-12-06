@@ -27,9 +27,9 @@ from .policy import (
     create_worktree,
     evaluate_gate,
     export_worktree_patch,
+    filter_peer_delta,
     format_verify_failure,
     git_diff_excerpt,
-    matches_any,
     remove_worktree,
     revert_touched_files,
     run_verify_commands,
@@ -68,6 +68,18 @@ def _mark_error(
         store.save_job(job)
 
 
+def _sync_worktree_patch(store: JobStore, job: dict[str, Any], exec_cwd: Path) -> None:
+    """Refresh changes.patch for worktree jobs, removing stale patches when cumulative diff is empty."""
+    if not job.get("use_worktree"):
+        return
+    patch_file = store.job_dir(job["job_id"]) / "changes.patch"
+    touched = list(job.get("touched_files") or [])
+    exported = export_worktree_patch(exec_cwd, touched, patch_file) if touched else None
+    if exported is None:
+        patch_file.unlink(missing_ok=True)
+    job["patch_path"] = exported
+
+
 def _record_partial_edits(
     store: JobStore,
     job: dict[str, Any],
@@ -81,23 +93,26 @@ def _record_partial_edits(
     with contextlib.suppress(Exception):
         after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
         peer_globs = store.peer_worker_allow_globs(job["job_id"], cwd=exec_cwd)
-        delta = compute_delta(before, after)
-        if peer_globs:
-            allow = list(job.get("allow_globs") or [])
-            deny = list(job.get("deny_globs") or [])
-            if job.get("role") in ("reviewer", "readonly"):
-                delta = [p for p in delta if not matches_any(p, peer_globs)]
-            else:
-                delta = [
-                    p
-                    for p in delta
-                    if not (matches_any(p, peer_globs) and not matches_any(p, allow) and not matches_any(p, deny))
-                ]
+        delta = filter_peer_delta(
+            compute_delta(before, after),
+            role=str(job.get("role") or "worker"),
+            allow_globs=list(job.get("allow_globs") or []),
+            deny_globs=deny_list,
+            ignore_peer_globs=peer_globs,
+        )
         init_files = (job.get("initial_snapshot") or {}).get("files") or {}
         candidates = set(job.get("touched_files") or []) | set(delta)
         job["touched_files"] = sorted(f for f in candidates if init_files.get(f) != after.files.get(f))
-        if job.get("use_worktree") and job["touched_files"]:
-            job["patch_path"] = export_worktree_patch(exec_cwd, job["touched_files"], store.job_dir(job["job_id"]) / "changes.patch")
+        _sync_worktree_patch(store, job, exec_cwd)
+
+
+def _set_cycle_state(store: JobStore, job_id: str, new_state: str) -> dict[str, Any]:
+    """Transition job state under the per-job slot lock without overwriting a concurrent terminal state."""
+    with store.hold_job(job_id, op=new_state):
+        job = _reload_under_slot(store, job_id)
+        job["state"] = new_state
+        store.save_job(job)
+    return _compact_payload(job)
 
 
 def _reload_under_slot(store: JobStore, job_id: str) -> dict[str, Any]:
@@ -528,15 +543,29 @@ def reply_job(
 
             after = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
             peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
+            round_delta = filter_peer_delta(
+                compute_delta(before, after),
+                role=role,
+                allow_globs=allow_list,
+                deny_globs=deny_list,
+                ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
+            )
+            raw_init = job.get("initial_snapshot")
+            init_snap = WorkspaceSnapshot.from_dict(raw_init) if isinstance(raw_init, dict) and raw_init else before
+            candidates = set(job.get("touched_files") or []) | set(round_delta)
+            cumulative = sorted(f for f in candidates if init_snap.files.get(f) != after.files.get(f))
+            # Gate cumulative job-attributable state against initial_snapshot so earlier
+            # gate violations (forbidden edits, commits, git config/exclude/index/audit edits)
+            # cannot be laundered by a follow-up reply, while genuine cleanups pass cleanly.
             gate = evaluate_gate(
-                before,
+                init_snap,
                 after,
                 role=role,
                 allow_globs=allow_list,
                 deny_globs=deny_list,
                 forbid_commit=forbid_commit,
                 allow_non_git=allow_non_git,
-                ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
+                touched_override=cumulative,
             )
             parsed = parse_turn_response(result.response_text, role=role)
             rec = _save_round_artifacts(
@@ -549,15 +578,9 @@ def reply_job(
                 round_index=round_index,
             )
 
-            # Update cumulative worker-touched files (excluding unrelated external edits).
-            init_files = (job.get("initial_snapshot") or {}).get("files") or {}
-            candidates = set(job.get("touched_files") or []) | set(gate.touched_files)
-            cumulative = sorted(f for f in candidates if init_files.get(f) != after.files.get(f))
-
             job["native_session_id"] = result.native_session_id or sid
             job["touched_files"] = cumulative
-            if job.get("use_worktree") and cumulative:
-                job["patch_path"] = export_worktree_patch(resolved_cwd, cumulative, store.job_dir(job_id) / "changes.patch")
+            _sync_worktree_patch(store, job, resolved_cwd)
             job["rounds"].append(rec)
             job["credits_summary"] = _recompute_credits(job["rounds"])
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
@@ -606,6 +629,11 @@ def review_job(
     job = store.load_job(job_id)
     if job["state"] in TERMINAL_STATES:
         raise RelayError("job_terminal", f"Job {job_id!r} is already {job['state']!r}")
+    if job["state"] == "gate_failed":
+        raise RelayError(
+            "job_gate_failed",
+            f"Job {job_id!r} failed mechanical safety gates; fix via `reply` or clean up with `revert` before reviewing",
+        )
 
     resolved_cwd = Path(job["cwd"]).resolve()
     rev_backend_name = reviewer_backend or job["backend"]
@@ -625,6 +653,11 @@ def review_job(
     store.acquire_slot(job_id, cwd=resolved_cwd, role="reviewer", allow_globs=[])
     try:
         job = _reload_under_slot(store, job_id)
+        if job["state"] == "gate_failed":
+            raise RelayError(
+                "job_gate_failed",
+                f"Job {job_id!r} failed mechanical safety gates; fix via `reply` or clean up with `revert` before reviewing",
+            )
         peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
         touched = list(job.get("touched_files") or [])
@@ -865,9 +898,7 @@ def run_cycle(
 
             if not vr.passed:
                 if fix_attempts >= max_fixes or not job.get("native_session_id"):
-                    job["state"] = "verify_failed"
-                    store.save_job(job)
-                    return _compact_payload(job)
+                    return _set_cycle_state(store, active_job_id, "verify_failed")
                 fix_attempts += 1
                 fix_prompt = (
                     f"Mechanical pre-review verification FAILED (auto-fix attempt {fix_attempts}/{max_fixes}).\n"
@@ -889,9 +920,7 @@ def run_cycle(
                 continue
 
         if not eff_review:
-            job["state"] = "completed"
-            store.save_job(job)
-            return _compact_payload(job)
+            return _set_cycle_state(store, active_job_id, "completed")
 
         rev = review_job(
             store,
@@ -968,7 +997,7 @@ def cancel_job(store: JobStore, *, job_id: str, reason: str = "", keep_worktree:
 def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, Any]:
     """Safely revert ONLY files touched by this job (or remove its isolated worktree) without harming unrelated WIP."""
     with store.hold_job(job_id, op="revert"):
-        job = store.load_job(job_id)
+        job = _reload_under_slot(store, job_id)
 
         if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path"):
             wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))

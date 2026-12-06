@@ -30,7 +30,7 @@ Use your local official coding agents (`claude`, `codex`, `copilot`, `qoder`) th
 - **True Bidirectional Multi-Turn Handoff** — Agents can pause with `NEED_INPUT`; `reply` or `cycle --resume-job` resumes the **exact native backend session** without losing context.
 - **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
-- **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX (zero `fcntl`): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
+- **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX using pure Python stdlib locking (`msvcrt` on Windows, `fcntl` on POSIX): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
 - **Zero Dependencies + `.relaypass.toml` Profiles** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, and a vendor-neutral `SKILL.md`.
 
 ---
@@ -91,7 +91,7 @@ Add `<clone-dir>\bin` to your User `PATH` and call `relaypass` directly (powered
 
 ### Register the Agent Skill
 
-`skills/relaypass/SKILL.md` is vendor-neutral and works across Antigravity, Claude Code, Codex CLI, Copilot CLI, Qoder CLI, and skill managers such as Magpie:
+`skills/relaypass/SKILL.md` is vendor-neutral and works across Antigravity, Claude Code, Codex CLI, Copilot CLI, Qoder CLI, and standard skill managers:
 
 ```bash
 mkdir -p ~/.agents/skills/relaypass

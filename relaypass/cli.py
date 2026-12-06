@@ -381,12 +381,18 @@ def main(argv: list[str] | None = None) -> int:
                 forbid_commit=bool(merged["forbid_commit"]),
                 allow_opaque=bool(merged["allow_opaque"]),
                 allow_non_git=bool(merged["allow_non_git"]),
+                enforce_verify=bool(merged["enforce_verify"]),
+                review=bool(merged["review"]),
                 use_worktree=bool(merged["worktree"]),
                 quiet=bool(merged["quiet"]),
                 timeout=int(merged["timeout"]),
                 binary=args.binary,
                 max_output_tokens=merged["max_output_tokens"],
                 max_model_request_retries=merged["max_model_request_retries"],
+                reviewer_backend=merged["reviewer_backend"],
+                reviewer_model=merged["reviewer_model"],
+                reviewer_effort=merged["reviewer_effort"],
+                max_fix_rounds=int(merged["max_fix_rounds"]),
             )
         elif args.command == "reply":
             msg = _read_text_arg(args.message, args.message_file, "message") or ""
