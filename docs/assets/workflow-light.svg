@@ -435,14 +435,14 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="fine" x="350" y="147.9" class="t-frontend" font-size="7" text-anchor="middle">--resume</text>
         </g>
 
-        <g id="node-accept" data-node-id="accept" data-node-label="2nd Review &amp; Commit" tabindex="0" role="button" aria-label="Focus 2nd Review &amp; Commit, diff / patch + accept, Coordinator &amp; Human › 3. Verify, Review &amp; Commit" aria-pressed="false" data-node-kind="backend" data-node-sublabel="diff / patch + accept" data-node-tag="exit 0 / revert" data-node-context="Coordinator &amp; Human › 3. Verify, Review &amp; Commit">
-          <title>2nd Review &amp; Commit · diff / patch + accept · Coordinator &amp; Human › 3. Verify, Review &amp; Commit · exit 0 / revert</title>
+        <g id="node-accept" data-node-id="accept" data-node-label="Inspect &amp; Finalize" tabindex="0" role="button" aria-label="Focus Inspect &amp; Finalize, diff / patch + accept, Coordinator &amp; Human › 3. Verify, Review &amp; Commit" aria-pressed="false" data-node-kind="backend" data-node-sublabel="diff / patch + accept" data-node-tag="exit 0 / revert" data-node-context="Coordinator &amp; Human › 3. Verify, Review &amp; Commit">
+          <title>Inspect &amp; Finalize · diff / patch + accept · Coordinator &amp; Human › 3. Verify, Review &amp; Commit · exit 0 / revert</title>
           <rect x="699.2" y="86" width="124" height="68" rx="8" class="c-mask"/>
           <rect x="699.2" y="86" width="124" height="68" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(705.2 92) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="761.2" y="119.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">2nd Review &amp; Commit</text>
+          <text data-node-label="" data-detail-anchor="" x="761.2" y="119.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Inspect &amp; Finalize</text>
           <text data-detail="context" x="761.2" y="133.9" class="t-muted" font-size="8" text-anchor="middle">diff / patch + accept</text>
         <text data-detail="fine" x="761.2" y="146.7" class="t-backend" font-size="7" text-anchor="middle">exit 0 / revert</text>
         </g>

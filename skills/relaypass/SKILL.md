@@ -1,24 +1,22 @@
 ---
 name: relaypass
-description: Multi-agent CLI collaboration, bidirectional handoff, and mechanical safety gate relay for official local CLI agents (Qoder CLI, Codex CLI, Claude Code, GitHub Copilot CLI). Supports native multi-turn session resume, .relaypass.toml profiles, isolated --worktree execution, one-click safe revert, and automated Worker -> Mechanical Gate -> Verify Gate -> Independent Reviewer -> Coordinator 2nd Review cycles. Use when orchestrating multi-agent coding, parallel read-only audits, or cross-model review loops.
+description: Vendor-neutral multi-CLI delegation, bidirectional session handoff, and mechanical safety gates for official local CLI agents (Claude Code, Codex CLI, GitHub Copilot CLI, Qoder CLI). Supports composable start/reply delegation, read-only exploration, optional independent review, cycle or cycle --no-review automation, native session resume, profiles, worktrees, and safe revert. Use for single-agent coding, parallel read-only audits, verify-only loops, or optional same-/cross-backend review.
 ---
 
-# relaypass — Multi-Agent CLI Collaboration & Gate Relay
+# relaypass — Vendor-Neutral CLI Delegation & Mechanical Gates
 
-Use `relaypass` to coordinate **multi-agent collaboration** across official local coding CLIs (`qoder`, `codex`, `claude`, `copilot`) from any host Coordinator (Antigravity, Claude Code, Codex, Copilot) with zero reverse proxies, strict mechanical safety gates, and true bidirectional multi-turn session resume.
+Use `relaypass` with official local coding CLIs (`claude`, `codex`, `copilot`, `qoder`) from any host tool. It is standalone and workflow-agnostic: no vendor, model, effort tier, or review topology is preferred or required.
 
-## Multi-Agent Operating Model
+## Composable Operating Model
 
-```
-Coordinator (plans, scopes, holds sole git commit authority)
-  -> relaypass cycle [--profile <name>] [--worktree] [--enforce-verify]
-       1. Worker CLI (official login, allowlisted paths, no git commit)
-       2. Mechanical File/Git Gate (--allow, --deny, HEAD unchanged, audit logs unchanged)
-       3. Local Verify Gate (optional --enforce-verify before spending reviewer credits)
-       4. Independent Reviewer (fresh zero-context read-only session, zero-diff gate)
-       5. Auto-fix loop (on verify/review FAIL, resumes Worker's exact native session)
-  -> Coordinator 2nd Review (inspect real diff/patch + key checks + commit & accept, or revert)
-```
+Choose only the primitives needed for the task:
+
+1. **Direct delegation:** `start` / `reply` with mechanical allow, deny, audit-log, and git gates.
+2. **Read-only exploration:** `start --role readonly` with edits forbidden mechanically.
+3. **Verify-only automation:** `cycle --no-review --enforce-verify` runs worker, gates, local verification, and auto-fix without a reviewer.
+4. **Optional independent review:** run `review` after `start`, or use `cycle` with any same- or cross-backend reviewer.
+
+Every path preserves native session handoff where supported. Inspect the resulting diff/patch and desired checks, then `accept`, `revert`, or `cancel` as appropriate.
 
 ## Locating the CLI
 
@@ -29,18 +27,6 @@ Before first use in a session, probe installed official CLIs:
 ```bash
 relaypass probe
 ```
-
-## Recommended Credit-Balanced Pairings (Qoder Backend)
-
-When using `--backend qoder`, prefer explicit, community-vetted concrete models and cross-family pairing between Worker and Independent Reviewer:
-
-| Role | Default Model | Effort | Why |
-| :--- | :--- | :--- | :--- |
-| Worker (code edits + tests) | `GLM-5.4` or `DeepSeek-Flash` | `high` | Strong multi-turn coding with lower per-turn credit burn |
-| Independent Reviewer (read-only) | `Kimi-K3.1-Pro` | `high` | High-intelligence audit on shorter review turns; different model family from Worker |
-| Fallback | `Qwen4-Max` | `xhigh` | Alternate concrete model if primary hits limits |
-
-Opaque tiers (`Auto`, `Ultimate`, `Fast`, `Efficient`, `Sonus`, `Cantus`) are refused by default unless `--allow-opaque` is explicitly requested by the user.
 
 ## Core Commands
 
@@ -54,15 +40,15 @@ relaypass config show --cwd "<repo-path>"
 
 Security-restrictive lists (`deny`, `audit_logs`) union across global, repo, and CLI layers so narrow profiles never silently drop protections.
 
-### 2. Automated Multi-Agent Cycle (Default)
+### 2. Optional Automated Cycle
 
-Prefer `cycle` so Worker -> Mechanical Gate -> Verify Gate -> Independent Reviewer -> Auto-Fix runs without manual copy-paste:
+Use `cycle` to compose Worker -> Mechanical Gate -> optional Verify Gate -> optional Independent Reviewer -> Auto-Fix without manual copy-paste:
 
 ```bash
 relaypass cycle \
   --cwd "<repo-path>" \
-  --backend qoder --model GLM-5.4 --effort high \
-  --reviewer-backend qoder --reviewer-model Kimi-K3.1-Pro --reviewer-effort high \
+  --backend claude --model "<model>" \
+  --reviewer-backend codex --reviewer-model "<model>" \
   --allow "scripts/foo.py" --allow "tests/test_foo.py" \
   --deny "data/test/**" \
   --audit-log-unchanged "runs/test_access.log" \
@@ -72,8 +58,9 @@ relaypass cycle \
   --brief-file "<path-to-brief.md>"
 ```
 
-- Pass `--worktree` to run the entire cycle inside an isolated detached git worktree (leaving the main repo working tree untouched, exporting `changes.patch`, and allowing concurrent overlapping write jobs on the same repository).
-- Cross-backend pairing works identically (e.g. `--backend qoder --model DeepSeek-Flash --reviewer-backend codex`).
+- Add `--no-review`, or set `review = false` in the selected profile, for worker/verify-only cycles that finish in `completed` without invoking a reviewer.
+- Pass `--worktree` to run the selected cycle inside an isolated detached git worktree, leaving the main repo untouched and exporting `changes.patch`.
+- Any same- or cross-backend pairing is supported; for example, `--backend copilot --model "<model>" --reviewer-backend qoder --reviewer-model "<model>"`.
 
 ### 3. Bidirectional Follow-Up (`NEED_INPUT`)
 
@@ -81,7 +68,7 @@ If `cycle` or `start` returns exit code `2` (`state: "need_input"`):
 
 1. Read `last_round.parsed.question` (and `last_round.response_path` if needed).
 2. Answer routine technical clarifications directly; escalate hard gates or user preferences to the user first.
-3. Resume the **exact same native session** and automatically continue into verification & independent review:
+3. Resume the **exact same native session** and continue the configured verification and optional review stages:
 
 ```bash
 relaypass cycle --resume-job <job_id> --message "Use option B because ..."
@@ -93,23 +80,23 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
 
 - Read-only parallel analysis (zero edits enforced mechanically):
   ```bash
-  relaypass start --cwd "<repo-path>" --backend qoder --role readonly --model DeepSeek-Flash --brief "..."
+  relaypass start --cwd "<repo-path>" --backend codex --role readonly --model "<model>" --brief "..."
   ```
 - One-click safe rollback of ONLY files touched by a job (restores pre-existing dirty WIP from pre-job backups, removes worktree if `--worktree` was used, never touches unrelated files):
   ```bash
   relaypass revert <job_id> --reason "gate_failed cleanup"
   ```
-- Mark job accepted after Coordinator 2nd review & local commit (auto-cleans isolated worktree unless `--keep-worktree`):
+- Inspect the actual diff/patch and desired verification results, then mark the job accepted (auto-cleans isolated worktree unless `--keep-worktree`):
   ```bash
-  relaypass accept <job_id> --note "2nd review PASS; committed as <sha>"
+  relaypass accept <job_id> --note "Inspected and accepted"
   ```
 
-## Exit Codes & Coordinator Actions
+## Exit Codes & Next Actions
 
-| Exit | State | Coordinator Action |
+| Exit | State | Next Action |
 | :--- | :--- | :--- |
-| `0` | `ready_for_final_review` | Read `last_review.report_path`, inspect real `git diff` (or `patch_path`), verify key checks, commit, then run `accept`. |
-| `0` | `completed` / `awaiting_review` / `accepted` / `cancelled` / `reverted` | Read `last_round.response_path` and proceed. |
+| `0` | `ready_for_final_review` | Read `last_review.report_path`, inspect real `git diff` (or `patch_path`) and key checks, then run `accept` or continue as needed. |
+| `0` | `completed` / `awaiting_review` / `accepted` / `cancelled` / `reverted` | Read `last_round.response_path`; optionally run `review`, inspect, or accept. |
 | `2` | `need_input` | Answer question via `cycle --resume-job <id> --message ...` (or ask user if major decision). |
 | `3` | `blocked` | **Hard gate reached.** Stop immediately, report `last_round.parsed.reason` to the user, and wait for human sign-off. |
 | `4` | `review_failed` | Auto-fix budget exhausted; inspect `last_review.report_path` and guide Worker or fix directly. |
@@ -126,7 +113,7 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
 ## Non-Negotiable Safety Invariants
 
 1. **Official CLIs only**: Never bypass auth, extract tokens, or route through reverse proxies.
-2. **Never delegate `git commit` or `git push`**: Keep default `forbid_commit=True`; only the Coordinator commits after 2nd review.
+2. **Commit safety is configurable:** `forbid_commit=True` is the safe default; opt in with `--allow-commit` only when the selected workflow permits worker commits.
 3. **Never weaken mechanical gates**: Always pass `--allow` globs for write jobs, `--deny` for protected paths, and `--audit-log-unchanged` for access logs (or configure them in `.relaypass.toml`).
 4. **Never bypass hard gates**: On `BLOCKED` or any project hard gate, stop and escalate to the user.
-5. **Independent 2nd review**: Never rubber-stamp `ready_for_final_review` without inspecting the actual diff/patch and verification outputs yourself.
+5. **Inspect before acceptance:** Review the actual diff/patch and relevant verification outputs before `accept`; independent model review remains optional.

@@ -27,6 +27,7 @@ SCALAR_KEYS = frozenset({
     "allow_opaque",
     "allow_non_git",
     "enforce_verify",
+    "review",
     "worktree",
     "quiet",
     "max_fix_rounds",
@@ -39,7 +40,7 @@ SCALAR_KEYS = frozenset({
 
 LIST_KEYS = frozenset({"allow", "deny", "audit_logs", "verify_cmds"})
 
-BOOL_KEYS = frozenset({"forbid_commit", "allow_opaque", "allow_non_git", "enforce_verify", "worktree", "quiet"})
+BOOL_KEYS = frozenset({"forbid_commit", "allow_opaque", "allow_non_git", "enforce_verify", "review", "worktree", "quiet"})
 INT_KEYS = frozenset({"max_fix_rounds", "max_concurrent", "timeout", "max_output_tokens", "max_model_request_retries"})
 STR_KEYS = frozenset({"backend", "model", "effort", "reviewer_backend", "reviewer_model", "reviewer_effort", "state_dir"})
 
@@ -51,7 +52,7 @@ KEY_ALIASES: dict[str, str] = {
 }
 
 BUILTIN_DEFAULTS: dict[str, Any] = {
-    "backend": "qoder",
+    "backend": None,
     "model": None,
     "effort": None,
     "reviewer_backend": None,
@@ -65,6 +66,7 @@ BUILTIN_DEFAULTS: dict[str, Any] = {
     "allow_opaque": False,
     "allow_non_git": False,
     "enforce_verify": False,
+    "review": True,
     "worktree": False,
     "quiet": False,
     "max_fix_rounds": 1,

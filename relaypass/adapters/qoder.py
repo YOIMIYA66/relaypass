@@ -1,10 +1,4 @@
-"""First-class cross-platform Qoder CLI (qodercli 1.1.103+) backend adapter.
-
-Inspired by MIT-licensed qoder_backend findings in rullerzhou-afk/codex-cli-delegate,
-rewritten from scratch for native Windows + POSIX support, expanded model coverage
-(GLM-5.4, DeepSeek-Flash, Kimi-K3.1-Pro, Qwen4-Max, etc.), strict read-only reviewer
-tool isolation, and real credit/transcript verification.
-"""
+"""Cross-platform Qoder CLI backend with session resume and transcript verification."""
 
 from __future__ import annotations
 
@@ -24,31 +18,8 @@ from .base import BackendAdapter
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
-# Recommended credit-balanced role defaults (empirically verified on qodercli 1.1.103).
-ROLE_DEFAULTS: dict[str, tuple[str, str]] = {
-    "worker": ("GLM-5.4", "high"),
-    "reviewer": ("Kimi-K3.1-Pro", "high"),
-    "readonly": ("DeepSeek-Flash", "high"),
-}
-
-# Verified reasoning efforts per selectable concrete model.
-MODEL_DEFAULT_EFFORT: dict[str, str] = {
-    "GLM-5.4": "high",
-    "DeepSeek-Flash": "high",
-    "Kimi-K3.1-Pro": "high",
-    "Qwen4-Max": "xhigh",
-    "Step-5": "high",
-    "GLM-5.3": "high",
-    "GLM-5.3-Flash": "high",
-    "DeepSeek-V4-Pro": "high",
-    "Qwen3.8-Max": "high",
-    "Qwen3.8-Flash": "high",
-    "Kimi-K2.8-Preview": "high",
-    "MiniMax-M3.1-Flash": "high",
-}
-
 # Observed internal model keys recorded by qodercli 1.1.103 in modelUsage & transcript runtime-config.
-KNOWN_NATIVE_KEYS: dict[str, str] = {
+NATIVE_MODEL_KEYS: dict[str, str] = {
     "GLM-5.4": "gmodel_latest",
     "DeepSeek-Flash": "dfmodel",
     "Kimi-K3.1-Pro": "kmodel_latest",
@@ -272,7 +243,6 @@ class QoderAdapter(BackendAdapter):
             "supports_resume": True,
             "missing_flags": missing,
             "models": models,
-            "recommended": ROLE_DEFAULTS,
         }
 
     def resolve_model(
@@ -284,23 +254,28 @@ class QoderAdapter(BackendAdapter):
         allow_opaque: bool = False,
         binary: str | None = None,
     ) -> tuple[str, str | None]:
-        default_m, default_e = ROLE_DEFAULTS.get(role, ROLE_DEFAULTS["worker"])
-        chosen = model or default_m
-        if chosen in OPAQUE_MODELS and not allow_opaque:
+        if not model:
+            if allow_opaque:
+                return "default", effort
+            raise RelayError(
+                "qoder_model_required",
+                "Specify --model for --backend qoder (run `relaypass probe --backend qoder` "
+                "to list concrete models, or pass --allow-opaque).",
+            )
+        if model in OPAQUE_MODELS and not allow_opaque:
             raise RelayError(
                 "qoder_opaque_model",
-                f"Model {chosen!r} is an opaque tier/black-box model; pick a concrete model "
-                f"(e.g. GLM-5.4, DeepSeek-Flash, Kimi-K3.1-Pro, Qwen4-Max) or pass --allow-opaque.",
+                f"Model {model!r} is an opaque tier; pick an explicit model from "
+                "`relaypass probe --backend qoder` or pass --allow-opaque.",
             )
         exe = _resolve_binary(binary)
         listed = _parse_listed_models(_quick_call(exe, "--list-models"))
-        if chosen not in listed:
+        if model not in listed:
             raise RelayError(
                 "qoder_model_unavailable",
-                f"Model {chosen!r} is not listed by this Qoder account (available: {', '.join(listed)})",
+                f"Model {model!r} is not listed by this Qoder account (available: {', '.join(listed)})",
             )
-        chosen_effort = effort or MODEL_DEFAULT_EFFORT.get(chosen, default_e)
-        return chosen, chosen_effort
+        return model, effort
 
     def build_argv(
         self,
@@ -322,9 +297,9 @@ class QoderAdapter(BackendAdapter):
             "--print",
             "--output-format",
             "stream-json",
-            "--model",
-            model,
         ]
+        if model and model != "default":
+            argv += ["--model", model]
         if effort:
             argv += ["--reasoning-effort", effort]
         argv += [
@@ -473,7 +448,7 @@ class QoderAdapter(BackendAdapter):
                         f"Requested reasoning_effort={effort!r}, Qoder transcript recorded {t_effort!r}"
                     )
 
-        expected_key = KNOWN_NATIVE_KEYS.get(model)
+        expected_key = NATIVE_MODEL_KEYS.get(model)
         if expected_key and native_keys and expected_key not in native_keys:
             warnings.append(
                 f"Model {model!r} mapped to unexpected native key(s) {native_keys} (expected {expected_key!r})"

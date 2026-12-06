@@ -4,9 +4,9 @@
 
 # relaypass
 
-**Multi-Agent CLI Collaboration, Bidirectional Handoff & Mechanical Safety Gate Relay.**
+**Vendor-Neutral Multi-CLI Delegation, Bidirectional Handoff & Mechanical Safety Gates.**
 
-Coordinate your local official coding agents (`qodercli`, `codex`, `claude`, `copilot`) as one disciplined team—with **zero reverse proxies**, **native multi-turn session resume**, **`.relaypass.toml` profiles**, **isolated `--worktree` execution**, **one-click safe `revert`**, and an **automated Worker → Mechanical Gate → Verify Gate → Independent Reviewer → Coordinator 2nd Review** loop.
+Use your local official coding agents (`claude`, `codex`, `copilot`, `qoder`) through composable primitives—with **zero reverse proxies**, **native multi-turn session resume**, **`.relaypass.toml` profiles**, **isolated `--worktree` execution**, **one-click safe `revert`**, optional verification, and optional independent review.
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -24,18 +24,26 @@ Coordinate your local official coding agents (`qodercli`, `codex`, `claude`, `co
 
 ## Why `relaypass`?
 
-Modern AI engineering rarely uses just one model: you plan with a Coordinator (e.g., Antigravity Gemini, Claude, or Codex), delegate coding to a fast Worker CLI, and audit the diff with a fresh, cross-family Independent Reviewer. Manual copy-paste breaks momentum—while unofficial reverse proxies risk account suspension. `relaypass` turns your installed official CLIs into a safe, auditable multi-agent team:
+`relaypass` is a standalone delegation and safety-gate tool for installed official CLIs. Delegate to one agent, run read-only exploration, add local verification, or compose same- or cross-backend review—without a prescribed host agent, model family, or workflow:
 
-- **Official CLIs Only (Lowest Account Risk)** — Invokes native local CLIs (`qodercli`, `codex`, `claude`, `copilot`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
-- **True Bidirectional Multi-Turn Handoff** — Agents can pause with `NEED_INPUT` to ask clarifying questions; `reply` or `cycle --resume-job` resumes the **exact native backend session** (`--resume` / `codex exec resume`) without losing context.
-- **Automated Multi-Agent Dual-Review Loop (`cycle`)** — Runs `Worker → File/Git Gate → Local Verify Gate (--enforce-verify) → Fresh Zero-Context Reviewer → Auto-Fix (same Worker session) → Ready for Coordinator 2nd Review` in one command.
-- **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged (`forbid_commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and **fail-closed zero-diff verification** on reviewers. If a worker misbehaves, `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
-- **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX (zero `fcntl`): free parallel read-only/review agents, disjoint-glob write agents, or `--worktree` automatic detached git worktrees with exported `changes.patch`.
+- **Official CLIs Only** — Invokes native local CLIs (`claude`, `codex`, `copilot`, `qodercli`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
+- **True Bidirectional Multi-Turn Handoff** — Agents can pause with `NEED_INPUT`; `reply` or `cycle --resume-job` resumes the **exact native backend session** without losing context.
+- **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
+- **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
+- **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX (zero `fcntl`): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
 - **Zero Dependencies + `.relaypass.toml` Profiles** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, and a vendor-neutral `SKILL.md`.
 
 ---
 
-## How Multi-Agent Collaboration Works
+## Design Principles
+
+- **Neutrality and independence:** `relaypass` is a general-purpose, workflow-agnostic CLI tool with zero built-in vendor, model, or workflow bias. All real backends are equal peers.
+- **Composable primitives:** Use `start`/`reply`, `start --role readonly`, optional `review`, `cycle`, or `cycle --no-review` independently or in combination.
+- **User-owned policy:** Personal model routing, effort tiers, and multi-tier review policies belong in user `.relaypass.toml` profiles or external wrapper tools—not in relaypass defaults.
+
+---
+
+## How Composable Delegation Works
 
 <p align="center">
   <picture>
@@ -64,7 +72,7 @@ Please install and verify YOIMIYA66/relaypass on my machine:
 2. Clone `https://github.com/YOIMIYA66/relaypass.git` into a suitable local directory (ask me first if the destination is unclear).
 3. Install with `pip install -e .` (zero third-party dependencies — stdlib only), OR on Windows add `<clone-dir>\bin` to User `PATH` (`bin\relaypass.cmd`; optionally pin Python via `RELAYPASS_PYTHON`).
 4. Register the vendor-neutral Agent Skill by copying `skills/relaypass/SKILL.md` to `~/.agents/skills/relaypass/SKILL.md`.
-5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`qodercli`, `codex`, `claude`, `copilot`) are available.
+5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`claude`, `codex`, `copilot`, `qodercli`) are available.
 6. Guardrails: do NOT spend model credits, do NOT modify existing CLI login tokens, and ask me before creating `~/.config/relaypass/config.toml` or `.relaypass.toml`.
 ```
 
@@ -106,53 +114,72 @@ Save recurring multi-agent team defaults once per repo (or globally at `~/.confi
 
 ```toml
 [defaults]
-backend = "qoder"
-model = "GLM-5.4"
-effort = "high"
-reviewer_backend = "qoder"
-reviewer_model = "Kimi-K3.1-Pro"
-reviewer_effort = "high"
+backend = "claude"
+model = "<model>"
+effort = "<effort>"
+reviewer_backend = "codex"
+reviewer_model = "<model>"
+reviewer_effort = "<effort>"
+review = true
 deny = ["data/sealed/**"]
 audit_logs = ["runs/test_access.log"]
 enforce_verify = true
 max_fix_rounds = 1
 
-[profiles.fast]
-model = "DeepSeek-Flash"
+[profiles.verify-only]
+review = false
 
-[profiles.cross-codex]
-model = "GLM-5.4"
-reviewer_backend = "codex"
+[profiles.cross-backend]
+backend = "copilot"
+model = "<model>"
+reviewer_backend = "qoder"
+reviewer_model = "<model>"
 ```
 
-Inspect resolved layers with `relaypass config show --cwd . --profile fast`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections.
+Inspect resolved layers with `relaypass config show --cwd . --profile verify-only`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections. Set `review = false` in any profile, or pass `--no-review`, to skip independent review.
 
-### 3. Run an End-to-End Multi-Agent Cycle
+### 3. Choose a Composable Workflow
 
-```powershell
-# Concise with .relaypass.toml profile (+ optional isolated --worktree)
-relaypass cycle --cwd "path\to\repo" --profile fast --worktree `
-  --allow "src/module.py" --allow "tests/test_module.py" `
-  --verify-cmd "python -m pytest -q tests/test_module.py" `
-  --brief "Fix edge case X in src/module.py and add a regression test."
+```bash
+# 1. Direct single-agent delegation with mechanical allow/deny/audit/git gates
+relaypass start --cwd "<repo>" --backend claude --model "<model>" \
+  --allow "src/module.py" --brief "Fix edge case X in src/module.py."
+relaypass reply <job_id> --message "Keep the public signature unchanged."
+
+# 2. Read-only exploration or audit
+relaypass start --cwd "<repo>" --backend codex --model "<model>" \
+  --role readonly --brief "Inspect error handling and report findings."
+
+# 3. Automated worker + mechanical gates + verify-only auto-fix loop
+relaypass cycle --cwd "<repo>" --backend copilot --model "<model>" \
+  --allow "src/module.py" --allow "tests/test_module.py" \
+  --verify-cmd "python -m pytest -q tests/test_module.py" \
+  --enforce-verify --no-review \
+  --brief "Fix edge case X and add a regression test."
+
+# 4. Optional independent same- or cross-backend review
+relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
+  --reviewer-backend claude --reviewer-model "<model>" \
+  --allow "src/module.py" --brief "Fix edge case X."
+# Equivalently, run `relaypass review <job_id> --backend codex --model "<model>"` after `start`.
 ```
 
 > **Tips**:
-> - `--enforce-verify` runs `--verify-cmd` locally right after the Worker finishes—failing outputs feed straight back into the same Worker session (or exit `6`) **before** spending Reviewer credits.
-> - `--worktree` runs the entire cycle in an isolated detached git worktree, keeps your main working tree untouched, exports `changes.patch`, and lets multiple overlapping write agents run concurrently on the same repo.
+> - `--enforce-verify` runs `--verify-cmd` locally after the worker finishes; failures feed back into the same worker session (or exit `6`) before optional review.
+> - `--worktree` runs the selected workflow in an isolated detached git worktree, keeps your main working tree untouched, exports `changes.patch`, and lets multiple overlapping write agents run concurrently on the same repo.
 > - Live phase milestones stream to `stderr` while `stdout` stays strict JSON (pass `-q` / `--quiet` to silence `stderr`).
 
 ### 4. Bidirectional Follow-Up, Safe Revert & Accept
 
 ```bash
-# Answer a NEED_INPUT question (exit 2) in the exact same native session & continue review:
+# Answer a NEED_INPUT question (exit 2) in the exact same native session and continue the cycle:
 relaypass cycle --resume-job <job_id> --message "Use strategy B and keep the public signature unchanged."
 
 # If a worker violates scope (exit 5), cleanly undo ONLY that job's files (preserves unrelated WIP):
 relaypass revert <job_id> --reason "gate_failed cleanup"
 
-# After Coordinator 2nd review & local git commit (auto-cleans worktree unless --keep-worktree):
-relaypass accept <job_id> --note "2nd review PASS; committed as <sha>"
+# Inspect the real diff/patch and desired checks, then accept (cleans worktree unless --keep-worktree):
+relaypass accept <job_id> --note "Inspected and accepted"
 ```
 
 ---
@@ -161,22 +188,11 @@ relaypass accept <job_id> --note "2nd review PASS; committed as <sha>"
 
 | Backend | Official CLI | Native Session Resume | Read-Only Isolation | Live Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `qoder` | `qodercli` (`1.1.103+`) | `--resume <uuid>` | `--tools` + `--disallowed-tools Edit,Write,mcp_call,mcp_get,mcp_list` + native transcript cross-check | Verified end-to-end |
-| `codex` | `codex` | `codex exec resume <thread_id>` | `-s read-only` / `-c sandbox_mode="read-only"` | Probed + unit-tested |
 | `claude` | `claude` | `--resume <session_id>` | `--permission-mode dontAsk` + `--disallowed-tools Edit,Write` | Probed + unit-tested |
+| `codex` | `codex` | `codex exec resume <thread_id>` | `-s read-only` / `-c sandbox_mode="read-only"` | Probed + unit-tested |
 | `copilot` | `copilot` | `--resume=<session_id>` | `--deny-tool write` + stdin piping | Probed + unit-tested |
+| `qoder` | `qodercli` (`1.1.103+`) | `--resume <uuid>` | `--tools` + `--disallowed-tools Edit,Write,mcp_call,mcp_get,mcp_list` + native transcript cross-check | Verified end-to-end |
 | `fake` | Built-in test stub | Deterministic scripted turns | Full offline CLI & gate testing | Verified in CI |
-
-### Recommended Credit-Balanced Qoder Pairing
-
-| Role | Default Model | Effort | Real Observed Credits ([ACCEPTANCE.md](ACCEPTANCE.md)) |
-| :--- | :--- | :--- | :--- |
-| **Worker** (multi-step edits & tests) | `GLM-5.4` or `DeepSeek-Flash` | `high` | `1.68` (small bugfix) · `74.72` (multi-file doc + build audit) |
-| **Independent Reviewer** (zero-context audit) | `Kimi-K3.1-Pro` | `high` | `1.63` (small PR) · `22.83` (multi-file audit, caught 2 P2 issues) |
-| **Read-only / Q&A** | `DeepSeek-Flash` | `high` | `0.05 – 0.11` per turn |
-| **Fallback** | `Qwen4-Max` | `xhigh` | Alternate concrete model if primary hits limits |
-
-Opaque black-box tiers (`Auto`, `Ultimate`, `Fast`, `Efficient`, `Sonus`, `Cantus`) are **blocked pre-flight** (`qoder_opaque_model`, `0` credits spent) unless `--allow-opaque` is explicitly passed.
 
 ---
 
@@ -188,15 +204,15 @@ Opaque black-box tiers (`Auto`, `Ultimate`, `Fast`, `Efficient`, `Sonus`, `Cantu
 | **Forbidden paths** (`--deny`) | Always wins over `--allow`; unions across global, repo, and CLI layers |
 | **No unauthorized commits** | Verifies `git HEAD` is unchanged unless `--allow-commit` is passed |
 | **Non-git fail-closed** | Refuses silent no-op gating in non-git folders (`--allow-non-git` to opt out) |
-| **Pre-review verify gate** (`--enforce-verify`) | Runs `--verify-cmd` locally before invoking Reviewer; auto-fixes or exits `6` |
+| **Optional verify gate** (`--enforce-verify`) | Runs `--verify-cmd` locally after the worker; auto-fixes or exits `6` before optional review |
 | **Audit-log integrity** (`--audit-log-unchanged`) | Verifies exact SHA-256 invariance of protected log files |
 | **Fail-closed reviewer** | Fails if a read-only reviewer modifies any file **or** omits an explicit `REVIEW_VERDICT` trailer |
 | **Isolated worktrees & safe `revert`** | `--worktree` isolates writes and exports `changes.patch`; `revert` restores pre-job backups and never harms unrelated WIP |
 | **Bounded parallelism** (`--max-concurrent 4`) | Concurrent read-only/review/worktree/disjoint-write jobs; blocks overlapping in-place writes (`write_overlap`) and auto-evicts dead PIDs |
 
-| Exit Code | State | Meaning & Coordinator Action |
+| Exit Code | State | Meaning & Next Action |
 | :---: | :--- | :--- |
-| `0` | `ready_for_final_review` / `completed` / `awaiting_review` / `accepted` / `cancelled` / `reverted` | Ready for next phase or Coordinator 2nd review & commit |
+| `0` | `ready_for_final_review` / `completed` / `awaiting_review` / `accepted` / `cancelled` / `reverted` | Ready for the next chosen phase, optional review, or inspect & accept |
 | `1` | `error` | Runtime, validation, config, adapter, or concurrency error (`RelayError`); invalid CLI arguments also exit `1` with JSON `error.code == "invalid_args"` |
 | `2` | `need_input` | Agent asked a question — call `cycle --resume-job <id> --message "..."` |
 | `3` | `blocked` | Hard gate encountered — **stop and escalate to the human user** |
@@ -218,7 +234,7 @@ relaypass/
 │   ├── store.py         # Atomic job JSON store + bounded multi-open active slot registry
 │   ├── runner.py        # start / reply / review / cycle / accept / cancel / revert orchestration
 │   ├── cli.py           # Argparse CLI + semantic exit codes
-│   └── adapters/        # Provider-isolated CLI adapters (qoder, codex, claude, copilot, fake)
+│   └── adapters/        # Provider-isolated CLI adapters (claude, codex, copilot, qoder, fake)
 ├── bin/
 │   └── relaypass.cmd    # Zero-install Windows launcher
 ├── docs/assets/         # Vector brand icon & Archify dual-theme workflow diagrams

@@ -317,6 +317,7 @@ def test_duplicate_job_id_with_worktree_fails_and_preserves_existing_worktree(
         ("[defaults]\nmax_model_request_retries = true\n", "config_invalid_type"),
         ("[defaults]\nbackend = 42\n", "config_invalid_type"),
         ("[defaults]\nenforce_verify = 0\n", "config_invalid_type"),
+        ("[defaults]\nreview = 0\n", "config_invalid_type"),
         ("[default]\nbackend = \"fake\"\n", "config_unknown_key"),
         ("stray_key = 1\n", "config_unknown_key"),
         ('defaults = "oops"\n', "config_invalid_type"),
@@ -336,7 +337,7 @@ def test_strict_toml_accepts_valid_scalars(tmp_path: Path):
     cfg = tmp_path / "good.toml"
     cfg.write_text(
         "[defaults]\nallow_commit = true\nmax_fix_rounds = 0\ntimeout = 900\nbackend = \"fake\"\n"
-        "max_output_tokens = 8192\nmax_model_request_retries = 0\n",
+        "max_output_tokens = 8192\nmax_model_request_retries = 0\nreview = false\n",
         encoding="utf-8",
     )
     res = resolve_config(config_path=cfg)["resolved"]
@@ -346,6 +347,7 @@ def test_strict_toml_accepts_valid_scalars(tmp_path: Path):
     assert res["backend"] == "fake"
     assert res["max_output_tokens"] == 8192
     assert res["max_model_request_retries"] == 0
+    assert res["review"] is False
 
     cfg2 = tmp_path / "good2.toml"
     cfg2.write_text("[defaults]\nmax_output_tokens = 1\nmax_model_request_retries = 5\n", encoding="utf-8")
@@ -357,6 +359,8 @@ def test_strict_toml_accepts_valid_scalars(tmp_path: Path):
     empty = tmp_path / "empty.toml"
     empty.write_text("", encoding="utf-8")
     res_default = resolve_config(config_path=empty)["resolved"]
+    assert res_default["backend"] is None
+    assert res_default["review"] is True
     assert res_default["max_output_tokens"] is None
     assert res_default["max_model_request_retries"] is None
 

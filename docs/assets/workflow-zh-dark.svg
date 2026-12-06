@@ -429,14 +429,14 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="fine" x="348" y="144" class="t-frontend" font-size="7" text-anchor="middle">--resume</text>
         </g>
 
-        <g id="node-accept" data-node-id="accept" data-node-label="二度复核与提交" tabindex="0" role="button" aria-label="聚焦二度复核与提交，审 diff / patch + accept, 协调者与人类拍板 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="backend" data-node-sublabel="审 diff / patch + accept" data-node-tag="退出码 0 / revert" data-node-context="协调者与人类拍板 › 3. 验证、复核与提交">
-          <title>二度复核与提交 · 审 diff / patch + accept · 协调者与人类拍板 › 3. 验证、复核与提交 · 退出码 0 / revert</title>
+        <g id="node-accept" data-node-id="accept" data-node-label="验收与收口" tabindex="0" role="button" aria-label="聚焦验收与收口，审 diff / patch + accept, 协调者与人类拍板 › 3. 验证、复核与提交" aria-pressed="false" data-node-kind="backend" data-node-sublabel="审 diff / patch + accept" data-node-tag="退出码 0 / revert" data-node-context="协调者与人类拍板 › 3. 验证、复核与提交">
+          <title>验收与收口 · 审 diff / patch + accept · 协调者与人类拍板 › 3. 验证、复核与提交 · 退出码 0 / revert</title>
           <rect x="696.4" y="86" width="124" height="68" rx="8" class="c-mask"/>
           <rect x="696.4" y="86" width="124" height="68" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(702.4 92) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="758.4" y="120.2" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">二度复核与提交</text>
+          <text data-node-label="" data-detail-anchor="" x="758.4" y="120.2" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">验收与收口</text>
           <text data-detail="context" x="758.4" y="135.1" class="t-muted" font-size="8" text-anchor="middle">审 diff / patch + accept</text>
         <text data-detail="fine" x="758.4" y="147.9" class="t-backend" font-size="7" text-anchor="middle">退出码 0 / revert</text>
         </g>

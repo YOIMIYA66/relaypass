@@ -11,14 +11,14 @@ from .fake import FakeAdapter
 from .qoder import QoderAdapter
 
 ADAPTERS: dict[str, BackendAdapter] = {
-    "qoder": QoderAdapter(),
-    "codex": CodexAdapter(),
     "claude": ClaudeAdapter(),
+    "codex": CodexAdapter(),
     "copilot": CopilotAdapter(),
+    "qoder": QoderAdapter(),
     "fake": FakeAdapter(),
 }
 
-REAL_BACKENDS = ("qoder", "codex", "claude", "copilot")
+REAL_BACKENDS = ("claude", "codex", "copilot", "qoder")
 
 
 def get_adapter(name: str) -> BackendAdapter:

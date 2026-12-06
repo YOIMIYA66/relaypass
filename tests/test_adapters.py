@@ -19,19 +19,32 @@ from relaypass.core import RelayError
 from relaypass.process import RunOutput
 
 
-def test_qoder_opaque_guard_and_model_resolution(monkeypatch: pytest.MonkeyPatch):
+def test_qoder_opaque_guard_and_model_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     adapter = qoder_mod.QoderAdapter()
     monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
     monkeypatch.setattr(
         qoder_mod,
         "_quick_call",
-        lambda exe, *args: "MODEL\nAuto\nUltimate\nGLM-5.4\nDeepSeek-Flash\nKimi-K3.1-Pro\nQwen4-Max\n",
+        lambda exe, *args: "MODEL\nAuto\nUltimate\nConcrete-Model\nOther-Model\n",
     )
 
-    assert adapter.resolve_model(None, None, role="worker") == ("GLM-5.4", "high")
-    assert adapter.resolve_model(None, None, role="reviewer") == ("Kimi-K3.1-Pro", "high")
-    assert adapter.resolve_model("DeepSeek-Flash", None, role="worker") == ("DeepSeek-Flash", "high")
-    assert adapter.resolve_model("Qwen4-Max", None, role="worker") == ("Qwen4-Max", "xhigh")
+    with pytest.raises(RelayError) as exc_required:
+        adapter.resolve_model(None, None, role="worker")
+    assert exc_required.value.code == "qoder_model_required"
+
+    assert adapter.resolve_model(None, "custom", role="worker", allow_opaque=True) == ("default", "custom")
+    assert adapter.resolve_model("Concrete-Model", None, role="worker") == ("Concrete-Model", None)
+    assert adapter.resolve_model("Other-Model", "custom", role="reviewer") == ("Other-Model", "custom")
+
+    argv = adapter.build_argv(
+        binary="qodercli.exe",
+        cwd=tmp_path,
+        role="worker",
+        model="default",
+        effort=None,
+        resume_session_id=None,
+    )
+    assert "--model" not in argv
 
     with pytest.raises(RelayError) as exc_op:
         adapter.resolve_model("Ultimate", None, role="worker")
@@ -251,6 +264,15 @@ def test_qoder_probe_isolates_quick_call_failures(monkeypatch: pytest.MonkeyPatc
         out = probe_backends(["qoder", "fake"])
         assert out["backends"]["qoder"]["available"] is False
         assert out["backends"]["fake"]["available"] is True
+
+    monkeypatch.setattr(
+        qoder_mod,
+        "_quick_call",
+        lambda exe, *args: help_txt if args == ("--help",) else "MODEL\nConcrete-Model\n",
+    )
+    probed = adapter.probe()
+    assert probed["available"] is True
+    assert "recommended" not in probed
 
 
 @pytest.mark.parametrize("tools_field", [{}, {"tools": []}])

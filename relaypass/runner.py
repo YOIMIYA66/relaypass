@@ -255,7 +255,7 @@ def start_job(
     *,
     cwd: Path,
     brief: str,
-    backend: str = "qoder",
+    backend: str | None = None,
     role: str = "worker",
     model: str | None = None,
     effort: str | None = None,
@@ -268,6 +268,7 @@ def start_job(
     allow_opaque: bool = False,
     allow_non_git: bool = False,
     enforce_verify: bool = False,
+    review: bool | None = None,
     use_worktree: bool = False,
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
@@ -280,6 +281,12 @@ def start_job(
     max_fix_rounds: int | None = None,
 ) -> dict[str, Any]:
     """Start a new delegated job (worker or readonly) with mechanical pre/post gates."""
+    if not backend:
+        raise RelayError(
+            "backend_required",
+            "Specify --backend (claude|codex|copilot|qoder) or configure `backend` in "
+            ".relaypass.toml / ~/.config/relaypass/config.toml",
+        )
     if role not in ("worker", "readonly"):
         raise RelayError("invalid_role", f"start_job supports role 'worker' or 'readonly', got {role!r}")
     source_cwd = cwd.resolve()
@@ -351,6 +358,7 @@ def start_job(
             "allow_opaque": bool(allow_opaque),
             "allow_non_git": bool(allow_non_git),
             "enforce_verify": bool(enforce_verify),
+            "review": True if review is None else bool(review),
             "max_output_tokens": max_output_tokens,
             "max_model_request_retries": max_model_request_retries,
             "reviewer_backend": reviewer_backend,
@@ -727,7 +735,7 @@ def run_cycle(
     brief: str | None = None,
     resume_job_id: str | None = None,
     reply_message: str | None = None,
-    backend: str = "qoder",
+    backend: str | None = None,
     model: str | None = None,
     effort: str | None = None,
     reviewer_backend: str | None = None,
@@ -742,6 +750,7 @@ def run_cycle(
     allow_opaque: bool = False,
     allow_non_git: bool = False,
     enforce_verify: bool | None = None,
+    review: bool | None = None,
     use_worktree: bool = False,
     quiet: bool = False,
     max_fix_rounds: int | None = None,
@@ -751,16 +760,19 @@ def run_cycle(
     max_output_tokens: int | None = None,
     max_model_request_retries: int | None = None,
 ) -> dict[str, Any]:
-    """Automated Worker -> Mechanical Gate -> [Verify Gate] -> Independent Reviewer -> Auto-Fix loop.
+    """Compose worker, mechanical gates, optional verification, optional review, and auto-fix.
 
-    Can start a fresh job (`cwd` + `brief`) OR resume a paused job (`resume_job_id` + `reply_message`)
-    after the coordinator answered a `NEED_INPUT` question, then proceed into independent review.
+    Start a fresh job (`cwd` + `brief`) or resume a paused job (`resume_job_id` + `reply_message`)
+    after answering `NEED_INPUT`; verification and independent review are independently optional.
     """
     resume_job = store.load_job(resume_job_id) if resume_job_id else None
+    eff_review = True if review is None else bool(review)
     if resume_job is not None:
         reviewer_backend = reviewer_backend if reviewer_backend is not None else resume_job.get("reviewer_backend")
         reviewer_model = reviewer_model if reviewer_model is not None else resume_job.get("reviewer_model")
         reviewer_effort = reviewer_effort if reviewer_effort is not None else resume_job.get("reviewer_effort")
+        if review is None:
+            eff_review = bool(resume_job.get("review", True))
         if max_fix_rounds is None:
             max_fix_rounds = resume_job.get("max_fix_rounds")
     max_fixes = max(0, int(max_fix_rounds)) if max_fix_rounds is not None else 1
@@ -797,6 +809,7 @@ def run_cycle(
             allow_opaque=allow_opaque,
             allow_non_git=allow_non_git,
             enforce_verify=bool(enforce_verify),
+            review=True if review is None else bool(review),
             use_worktree=use_worktree,
             quiet=quiet,
             timeout=timeout,
@@ -815,6 +828,7 @@ def run_cycle(
         job["reviewer_model"] = reviewer_model
         job["reviewer_effort"] = reviewer_effort
         job["max_fix_rounds"] = max_fixes
+        job["review"] = eff_review
         store.save_job(job)
 
     if step["state"] != "awaiting_review":
@@ -873,6 +887,11 @@ def run_cycle(
                 if step["state"] != "awaiting_review":
                     return step
                 continue
+
+        if not eff_review:
+            job["state"] = "completed"
+            store.save_job(job)
+            return _compact_payload(job)
 
         rev = review_job(
             store,

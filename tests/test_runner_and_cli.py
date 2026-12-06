@@ -36,6 +36,26 @@ def _run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, 
     return rc, json.loads(out)
 
 
+@pytest.mark.parametrize("command", ["start", "cycle"])
+def test_cli_requires_backend_without_builtin_default(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    empty_cfg = tmp_path / "empty.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(empty_cfg))
+
+    rc, result = _run_cli(
+        [command, "--config", str(empty_cfg), "--state-dir", str(tmp_path / "state"), "--cwd", str(repo), "--brief", "Fix"],
+        capsys,
+    )
+
+    assert rc == 1
+    assert result["error"]["code"] == "backend_required"
+    assert "claude|codex|copilot|qoder" in result["error"]["message"]
+
+
 def test_cycle_bidirectional_need_input_autofix_and_accept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
@@ -447,6 +467,157 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
     assert res2["rounds_count"] == 1
     assert res2["last_review"] is None
     assert cap2.err == ""
+
+
+@pytest.mark.parametrize("use_profile", [False, True], ids=["cli-no-review", "profile-review-false"])
+def test_cycle_without_review_runs_verify_autofix_and_completes(
+    use_profile: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    verify_cmd = 'python -B -c "import sys; sys.path.insert(0, \'src\'); import calc; assert calc.add(2, 3) == 5"'
+    script = tmp_path / "verify_without_review.json"
+    script.write_text(
+        json.dumps([
+            {
+                "expect_role": "worker",
+                "expect_resume": False,
+                "session_id": "sess-no-review",
+                "writes": {"src/calc.py": "def add(a, b):\n    return a * b\n"},
+                "response": "Attempt 1.\nRELAY_STATUS: DONE",
+            },
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "expect_prompt_contains": ["Mechanical pre-review verification FAILED", "AssertionError"],
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Fixed.\nRELAY_STATUS: DONE",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    review_calls: list[dict] = []
+    monkeypatch.setattr(runner_mod, "review_job", lambda *args, **kwargs: review_calls.append(kwargs))
+
+    review_args = ["--no-review"]
+    if use_profile:
+        cfg = tmp_path / "no_review.toml"
+        cfg.write_text("[defaults]\nreview = false\n", encoding="utf-8")
+        review_args = ["--config", str(cfg)]
+
+    rc, result = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--cwd",
+            str(repo),
+            "--backend",
+            "fake",
+            "--allow",
+            "src/calc.py",
+            "--verify-cmd",
+            verify_cmd,
+            "--enforce-verify",
+            "--max-fix-rounds",
+            "1",
+            "--brief",
+            "Fix add()",
+            *review_args,
+        ],
+        capsys,
+    )
+
+    assert rc == 0
+    assert result["state"] == "completed"
+    assert result["rounds_count"] == 2
+    assert result["last_verify"]["passed"] is True
+    assert result["last_review"] is None
+    assert review_calls == []
+    assert JobStore(state).load_job(result["job_id"])["review"] is False
+
+
+def test_resume_cycle_remembers_no_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo(repo)
+    script = tmp_path / "pause_no_review.json"
+    script.write_text(
+        json.dumps([
+            {
+                "session_id": "sess-paused-no-review",
+                "response": "Question?\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: proceed?",
+            }
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    rc, paused = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--cwd",
+            str(repo),
+            "--backend",
+            "fake",
+            "--allow",
+            "src/calc.py",
+            "--no-review",
+            "--brief",
+            "Fix add()",
+        ],
+        capsys,
+    )
+    assert rc == 2
+    assert paused["state"] == "need_input"
+    assert JobStore(state).load_job(paused["job_id"])["review"] is False
+
+    resume_script = tmp_path / "resume_no_review.json"
+    resume_script.write_text(
+        json.dumps([
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Done.\nRELAY_STATUS: DONE",
+            }
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(resume_script))
+    review_calls: list[dict] = []
+    monkeypatch.setattr(runner_mod, "review_job", lambda *args, **kwargs: review_calls.append(kwargs))
+
+    rc2, result = _run_cli(
+        [
+            "cycle",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--resume-job",
+            paused["job_id"],
+            "--message",
+            "Proceed.",
+        ],
+        capsys,
+    )
+
+    assert rc2 == 0
+    assert result["state"] == "completed"
+    assert result["rounds_count"] == 2
+    assert result["last_review"] is None
+    assert review_calls == []
+    assert JobStore(state).load_job(paused["job_id"])["review"] is False
 
 
 def test_brief_file_utf8_bom_is_stripped(

@@ -3,7 +3,7 @@
 Exit codes:
   0 - Success / ready (`completed`, `awaiting_review`, `ready_for_final_review`, `accepted`, `cancelled`, `reverted`, queries)
   1 - Runtime, validation, adapter, config, or concurrency error (`RelayError`)
-  2 - `need_input` (delegated agent asked a question; coordinator should call `reply` or `cycle --resume-job`)
+  2 - `need_input` (delegated agent asked a question; the caller should `reply` or `cycle --resume-job`)
   3 - `blocked` (hard gate reached; stop and escalate to the user)
   4 - `review_failed` (independent reviewer returned FAIL after auto-fix budget)
   5 - `gate_failed` (mechanical safety gate violation: scope/deny/commit/audit-log/non-git/reviewer-edit)
@@ -120,7 +120,7 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         "--allow-opaque",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Allow opaque/black-box model aliases such as Qoder Ultimate/Auto/Sonus",
+        help="Allow opaque/black-box model tier aliases instead of an explicit concrete model",
     )
     p.add_argument(
         "--allow-non-git",
@@ -182,10 +182,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_store_args(p_start)
     _add_policy_args(p_start)
     p_start.add_argument("--cwd", type=Path, required=True, help="Target workspace directory")
-    p_start.add_argument("--backend", default=None, help="Backend CLI (qoder|codex|claude|copilot|fake)")
+    p_start.add_argument("--backend", default=None, help="Backend CLI (claude|codex|copilot|qoder|fake)")
     p_start.add_argument("--role", choices=("worker", "readonly"), default="worker")
     p_start.add_argument("--model", default=None, help="Explicit model name")
-    p_start.add_argument("--effort", default=None, help="Reasoning effort (e.g. high, xhigh)")
+    p_start.add_argument("--effort", default=None, help="Reasoning effort (passed through to the backend)")
     p_start.add_argument("--job-id", default=None, help="Optional custom job ID")
     p_start.add_argument("--brief", default=None, help="Inline task brief")
     p_start.add_argument("--brief-file", default=None, help="Path to UTF-8 task brief file")
@@ -195,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_reply = sub.add_parser("reply", help="Reply to an existing job in its exact native session")
     _add_common_store_args(p_reply)
     p_reply.add_argument("job_id", help="Job ID to continue")
-    p_reply.add_argument("--message", default=None, help="Inline coordinator reply")
+    p_reply.add_argument("--message", default=None, help="Inline reply message")
     p_reply.add_argument("--message-file", default=None, help="Path to UTF-8 reply message file")
     p_reply.add_argument("--timeout", type=_positive_int, default=None)
     p_reply.add_argument("--binary", default=None, help="Explicit backend executable path")
@@ -205,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_store_args(p_rev)
     p_rev.add_argument("job_id", help="Job ID to review")
     p_rev.add_argument("--backend", default=None, help="Reviewer backend (defaults to job's backend)")
-    p_rev.add_argument("--model", default=None, help="Reviewer model (e.g. Kimi-K3.1-Pro)")
+    p_rev.add_argument("--model", default=None, help="Reviewer model")
     p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
     p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
     p_rev.add_argument("--allow-opaque", action=argparse.BooleanOptionalAction, default=None)
@@ -215,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     # cycle
     p_cyc = sub.add_parser(
         "cycle",
-        help="Run Worker -> Mechanical Gate -> [Verify Gate] -> Independent Reviewer -> Auto-Fix loop",
+        help="Run automated Worker -> Mechanical Gate -> [Verify Gate] -> [Optional Reviewer] -> Auto-Fix loop",
     )
     _add_common_store_args(p_cyc)
     _add_policy_args(p_cyc)
@@ -225,11 +225,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cyc.add_argument("--resume-job", default=None, help="Resume an existing NEED_INPUT job and continue cycle")
     p_cyc.add_argument("--message", default=None, help="Inline reply message when using --resume-job")
     p_cyc.add_argument("--message-file", default=None, help="Path to UTF-8 reply file when using --resume-job")
-    p_cyc.add_argument("--backend", default=None, help="Worker backend (default: qoder)")
-    p_cyc.add_argument("--model", default=None, help="Worker model (default for qoder: GLM-5.4)")
+    p_cyc.add_argument("--backend", default=None, help="Worker backend (claude|codex|copilot|qoder|fake)")
+    p_cyc.add_argument("--model", default=None, help="Worker model")
     p_cyc.add_argument("--effort", default=None, help="Worker reasoning effort")
     p_cyc.add_argument("--reviewer-backend", default=None, help="Reviewer backend (defaults to worker backend)")
-    p_cyc.add_argument("--reviewer-model", default=None, help="Reviewer model (default for qoder: Kimi-K3.1-Pro)")
+    p_cyc.add_argument("--reviewer-model", default=None, help="Reviewer model")
     p_cyc.add_argument("--reviewer-effort", default=None, help="Reviewer reasoning effort")
     p_cyc.add_argument("--job-id", default=None, help="Optional custom job ID")
     p_cyc.add_argument(
@@ -237,6 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Run --verify-cmd locally after worker finishes; auto-fix or exit 6 before invoking reviewer",
+    )
+    p_cyc.add_argument(
+        "--review",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run independent reviewer after worker & verify gates (use --no-review for worker/verify-only cycles)",
     )
     p_cyc.add_argument("--max-fix-rounds", type=_non_negative_int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
     p_cyc.add_argument("--worker-binary", default=None)
@@ -253,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_jobs.add_argument("--limit", type=_positive_int, default=30)
 
     # accept
-    p_acc = sub.add_parser("accept", help="Mark a job accepted after Coordinator 2nd review & commit")
+    p_acc = sub.add_parser("accept", help="Mark a job accepted and clean up its worktree (unless --keep-worktree)")
     _add_common_store_args(p_acc)
     p_acc.add_argument("job_id")
     p_acc.add_argument("--note", default="")
@@ -363,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
                 store,
                 cwd=args.cwd,
                 brief=brief,
-                backend=str(merged["backend"]),
+                backend=merged["backend"],
                 role=args.role,
                 model=merged["model"],
                 effort=merged["effort"],
@@ -423,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                     "allow_opaque": args.allow_opaque,
                     "allow_non_git": args.allow_non_git,
                     "enforce_verify": args.enforce_verify,
+                    "review": args.review,
                     "worktree": args.worktree,
                     "quiet": args.quiet,
                     "max_fix_rounds": args.max_fix_rounds,
@@ -439,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
                 brief=brief,
                 resume_job_id=args.resume_job,
                 reply_message=msg,
-                backend=str(merged["backend"]),
+                backend=merged["backend"],
                 model=merged["model"],
                 effort=merged["effort"],
                 reviewer_backend=merged["reviewer_backend"],
@@ -459,6 +466,11 @@ def main(argv: list[str] | None = None) -> int:
                     args.enforce_verify
                     if args.enforce_verify is not None
                     else (True if merged["enforce_verify"] else None)
+                ),
+                review=(
+                    args.review
+                    if args.review is not None
+                    else (None if args.resume_job else bool(merged["review"]))
                 ),
                 use_worktree=bool(merged["worktree"]),
                 quiet=bool(merged["quiet"]),
