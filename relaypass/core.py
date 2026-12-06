@@ -76,8 +76,14 @@ _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 def _clean_token(val: str) -> str:
     s = val.strip().strip("*`\"'").strip()
-    first = s.split()[0] if s.split() else ""
-    return first.upper().rstrip(".,;:")
+    if "|" in s:
+        return ""
+    tokens = s.split()
+    if not tokens:
+        return ""
+    if len(tokens) > 1 and tokens[1].strip("*`\"'").upper().rstrip(".,;:") in set(RELAY_STATUSES) | set(REVIEW_VERDICTS):
+        return ""
+    return tokens[0].upper().rstrip(".,;:")
 
 
 def parse_turn_response(text: str, *, role: str) -> ParsedTurn:

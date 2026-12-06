@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -118,6 +119,18 @@ def test_file_lock_thread_race_mutual_exclusion_and_stale_contention(tmp_path: P
     assert state["max"] == 1  # strict mutual exclusion: never two holders at once
     assert not lock.exists()  # no late releaser left a fresh lock deleted-or-dangling
     assert list(tmp_path.glob("mt.lock.stale.*")) == []
+
+
+def test_cwd_key_preserves_case_on_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(sys, "platform", "linux")
+    mixed_case = tmp_path / "RepoWithCase"
+    mixed_case.mkdir()
+
+    key = store_mod._cwd_key(mixed_case)
+    assert key == str(mixed_case.resolve())
+    assert "RepoWithCase" in key
+    assert key != key.casefold()
 
 
 def test_peer_worker_allow_globs_scoped_to_live_workers_on_same_cwd(tmp_path: Path):

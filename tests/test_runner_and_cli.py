@@ -756,6 +756,102 @@ def test_resume_cycle_no_enforce_verify_overrides_job_stored_true(
     assert res4["last_verify"]["passed"] is False
 
 
+def test_verify_gate_holds_admin_job_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    # A script FILE advances its cursor per round; an inline list would replay step 0 forever.
+    script = tmp_path / "verify_slot.json"
+    script.write_text(
+        json.dumps([
+            {"expect_role": "worker", "response": "Done.\nRELAY_STATUS: DONE"},
+            {"expect_role": "reviewer", "response": "Clean.\nREVIEW_VERDICT: PASS"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    seen = {}
+    real_verify = runner_mod.run_verify_commands
+
+    def guarded_verify(cwd, cmds, **kwargs):
+        seen["slot"] = store.get_active_slot("j-verify-slot")
+        return real_verify(cwd, cmds, **kwargs)
+
+    monkeypatch.setattr(runner_mod, "run_verify_commands", guarded_verify)
+    result = runner_mod.run_cycle(
+        store,
+        cwd=repo,
+        brief="Fix add()",
+        backend="fake",
+        job_id="j-verify-slot",
+        verify_cmds=['python -B -c "pass"'],
+        enforce_verify=True,
+        quiet=True,
+    )
+
+    assert result["state"] == "ready_for_final_review"
+    assert seen["slot"] is not None and seen["slot"]["role"] == "admin"
+    assert store.get_active_slot("j-verify-slot") is None
+
+
+def test_resume_cycle_reuses_stored_reviewer_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "session_id": "sess-settings",
+            "response": "Question?\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: proceed?",
+        }),
+    )
+    paused = runner_mod.run_cycle(
+        store,
+        cwd=repo,
+        brief="Fix add()",
+        backend="fake",
+        job_id="j-settings",
+        reviewer_backend="fake",
+        reviewer_model="stored-reviewer",
+        reviewer_effort="medium",
+        max_fix_rounds=3,
+        quiet=True,
+    )
+    assert paused["state"] == "need_input"
+    stored = store.load_job("j-settings")
+    assert stored["reviewer_backend"] == "fake"
+    assert stored["reviewer_model"] == "stored-reviewer"
+    assert stored["reviewer_effort"] == "medium"
+    assert stored["max_fix_rounds"] == 3
+
+    resume_script = tmp_path / "resume_settings.json"
+    resume_script.write_text(
+        json.dumps([
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "response": "Done.\nRELAY_STATUS: DONE",
+            },
+            {
+                "expect_role": "reviewer",
+                "expect_resume": False,
+                "response": "Clean.\nREVIEW_VERDICT: PASS",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(resume_script))
+    result = runner_mod.run_cycle(
+        store, resume_job_id="j-settings", reply_message="Proceed", quiet=True
+    )
+
+    assert result["state"] == "ready_for_final_review"
+    assert result["last_review"]["backend"] == "fake"
+    assert result["last_review"]["model"] == "stored-reviewer"
+    assert result["last_review"]["effort"] == "medium"
+    assert store.load_job("j-settings")["max_fix_rounds"] == 3
+
+
 def test_parallel_disjoint_worker_peer_edits_never_fail_or_get_reverted_by_our_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -914,6 +1010,68 @@ def test_failed_round_preserves_session_and_partial_edits_for_resume_and_revert(
     assert job_wt["patch_path"] and Path(job_wt["patch_path"]).is_file()
     assert "+    return a + b  # partial edit before crash" in Path(job_wt["patch_path"]).read_text(encoding="utf-8")
     runner_mod.cancel_job(store, job_id="j-wt", reason="cleanup")
+
+
+def test_revert_with_skipped_files_is_incomplete(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "j-incomplete",
+        "state": "error",
+        "cwd": str(repo),
+        "role": "worker",
+        "backend": "fake",
+        "model": "fake-worker",
+        "effort": "high",
+        "touched_files": ["src/calc.py"],
+        "initial_snapshot": {
+            "files": {"src/calc.py": {"status": " M", "exists": True, "sha256": "old"}}
+        },
+        "rounds": [],
+    })
+
+    result = runner_mod.revert_job(store, job_id="j-incomplete")
+
+    assert result["state"] == "revert_incomplete"
+    assert result["revert"]["restored"] == []
+    assert result["revert"]["skipped"] == ["src/calc.py (pre-existing dirty file without backup)"]
+    assert "revert_incomplete" not in runner_mod.TERMINAL_STATES
+
+
+def test_keyboard_interrupt_records_partial_edits_and_marks_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    from relaypass.adapters.fake import FakeAdapter
+
+    def interrupt_round(self, **kwargs):
+        (kwargs["cwd"] / "src" / "calc.py").write_text(
+            "def add(a, b):\n    return a + b  # interrupted\n", encoding="utf-8"
+        )
+        raise KeyboardInterrupt
+
+    # Patch the class: patching the shared adapter INSTANCE would make monkeypatch restore the
+    # bound method as a permanent instance attribute that shadows later class-level patches.
+    monkeypatch.setattr(FakeAdapter, "run_round", interrupt_round)
+    with pytest.raises(KeyboardInterrupt):
+        runner_mod.start_job(
+            store,
+            cwd=repo,
+            brief="Fix add()",
+            backend="fake",
+            job_id="j-interrupt",
+            allow_globs=["src/calc.py"],
+            quiet=True,
+        )
+
+    job = store.load_job("j-interrupt")
+    assert job["state"] == "error"
+    assert job["touched_files"] == ["src/calc.py"]
+    assert job["last_error"]["code"] == "unexpected_error"
+    assert store.get_active_slot("j-interrupt") is None
 
 
 def test_failed_reply_round_records_partial_edits_and_keeps_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

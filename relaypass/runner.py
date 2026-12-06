@@ -77,8 +77,9 @@ def _record_partial_edits(
     audit_list: list[str],
 ) -> None:
     """Best-effort: record files edited before a failed round so revert/resume still see them."""
+    deny_list = list(job.get("deny_globs") or [])
     with contextlib.suppress(Exception):
-        after = capture_snapshot(exec_cwd, audit_logs=audit_list)
+        after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
         peer_globs = store.peer_worker_allow_globs(job["job_id"], cwd=exec_cwd)
         delta = compute_delta(before, after)
         if peer_globs:
@@ -273,6 +274,10 @@ def start_job(
     binary: str | None = None,
     max_output_tokens: int | None = None,
     max_model_request_retries: int | None = None,
+    reviewer_backend: str | None = None,
+    reviewer_model: str | None = None,
+    reviewer_effort: str | None = None,
+    max_fix_rounds: int | None = None,
 ) -> dict[str, Any]:
     """Start a new delegated job (worker or readonly) with mechanical pre/post gates."""
     if role not in ("worker", "readonly"):
@@ -318,7 +323,7 @@ def start_job(
     job_created = False
     try:
         peer_before = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
-        before = capture_snapshot(exec_cwd, audit_logs=audit_list)
+        before = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
         backup_dir = store.job_dir(jid) / "pre_dirty_backups"
         if not use_worktree and before.files:
             backup_pre_dirty_files(exec_cwd, before, backup_dir)
@@ -348,6 +353,10 @@ def start_job(
             "enforce_verify": bool(enforce_verify),
             "max_output_tokens": max_output_tokens,
             "max_model_request_retries": max_model_request_retries,
+            "reviewer_backend": reviewer_backend,
+            "reviewer_model": reviewer_model,
+            "reviewer_effort": reviewer_effort,
+            "max_fix_rounds": max_fix_rounds,
             "brief": brief.strip(),
             "native_session_id": None,
             "initial_snapshot": before.to_dict(),
@@ -388,7 +397,7 @@ def start_job(
                 max_model_request_retries=max_model_request_retries,
             )
 
-            after = capture_snapshot(exec_cwd, audit_logs=audit_list)
+            after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
             peer_after = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
             gate = evaluate_gate(
                 before,
@@ -420,7 +429,7 @@ def start_job(
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
             job["last_error"] = None
             store.save_job(job)
-        except Exception as exc:
+        except BaseException as exc:
             _record_partial_edits(store, job, exec_cwd=exec_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc)
             raise
@@ -478,7 +487,7 @@ def reply_job(
     try:
         job = _reload_under_slot(store, job_id)
         peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
-        before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+        before = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
         job["state"] = "running"
         store.save_job(job)
 
@@ -509,7 +518,7 @@ def reply_job(
                 max_model_request_retries=job.get("max_model_request_retries"),
             )
 
-            after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+            after = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
             peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
             gate = evaluate_gate(
                 before,
@@ -546,7 +555,7 @@ def reply_job(
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
             job["last_error"] = None
             store.save_job(job)
-        except Exception as exc:
+        except BaseException as exc:
             _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc)
             raise
@@ -609,7 +618,7 @@ def review_job(
     try:
         job = _reload_under_slot(store, job_id)
         peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
-        before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+        before = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
         touched = list(job.get("touched_files") or [])
         diff_excerpt = git_diff_excerpt(resolved_cwd, touched)
         worker_report = _latest_worker_response(job)
@@ -642,7 +651,7 @@ def review_job(
                 max_model_request_retries=job.get("max_model_request_retries"),
             )
 
-            after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+            after = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
             peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
             gate = evaluate_gate(
                 before,
@@ -694,8 +703,9 @@ def review_job(
             job["state"] = new_state
             job["last_error"] = None
             store.save_job(job)
-        except Exception as exc:
+        except BaseException as exc:
             # A fresh reviewer session must never replace the worker's resumable session.
+            _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc, update_session=False)
             raise
 
@@ -734,7 +744,7 @@ def run_cycle(
     enforce_verify: bool | None = None,
     use_worktree: bool = False,
     quiet: bool = False,
-    max_fix_rounds: int = 1,
+    max_fix_rounds: int | None = None,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     worker_binary: str | None = None,
     reviewer_binary: str | None = None,
@@ -746,6 +756,15 @@ def run_cycle(
     Can start a fresh job (`cwd` + `brief`) OR resume a paused job (`resume_job_id` + `reply_message`)
     after the coordinator answered a `NEED_INPUT` question, then proceed into independent review.
     """
+    resume_job = store.load_job(resume_job_id) if resume_job_id else None
+    if resume_job is not None:
+        reviewer_backend = reviewer_backend if reviewer_backend is not None else resume_job.get("reviewer_backend")
+        reviewer_model = reviewer_model if reviewer_model is not None else resume_job.get("reviewer_model")
+        reviewer_effort = reviewer_effort if reviewer_effort is not None else resume_job.get("reviewer_effort")
+        if max_fix_rounds is None:
+            max_fix_rounds = resume_job.get("max_fix_rounds")
+    max_fixes = max(0, int(max_fix_rounds)) if max_fix_rounds is not None else 1
+
     if resume_job_id:
         if not (reply_message or "").strip():
             raise RelayError("empty_message", "--resume-job requires --message/--message-file")
@@ -784,14 +803,24 @@ def run_cycle(
             binary=worker_binary,
             max_output_tokens=max_output_tokens,
             max_model_request_retries=max_model_request_retries,
+            reviewer_backend=reviewer_backend,
+            reviewer_model=reviewer_model,
+            reviewer_effort=reviewer_effort,
+            max_fix_rounds=max_fixes,
         )
         active_job_id = step["job_id"]
+    if resume_job_id:
+        job = store.load_job(active_job_id)
+        job["reviewer_backend"] = reviewer_backend
+        job["reviewer_model"] = reviewer_model
+        job["reviewer_effort"] = reviewer_effort
+        job["max_fix_rounds"] = max_fixes
+        store.save_job(job)
 
     if step["state"] != "awaiting_review":
         return step
 
     fix_attempts = 0
-    max_fixes = max(0, int(max_fix_rounds))
     while True:
         job = store.load_job(active_job_id)
         eff_verify_cmds = list(verify_cmds) if verify_cmds else list(job.get("verify_cmds") or [])
@@ -800,22 +829,24 @@ def run_cycle(
 
         # Optional mechanical pre-review verification gate: fail fast before spending reviewer credits.
         if eff_enforce and eff_verify_cmds:
-            _progress(quiet, f"verify gate running {len(eff_verify_cmds)} command(s)...")
-            vr = run_verify_commands(Path(job["cwd"]), eff_verify_cmds, timeout=min(timeout, 300))
-            last_round = (job.get("rounds") or [])[-1] if job.get("rounds") else None
-            verify_path: str | None = None
-            if last_round and last_round.get("artifacts_dir"):
-                vp = Path(last_round["artifacts_dir"]) / "verify.json"
-                vp.write_text(json.dumps(vr.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-                verify_path = str(vp)
-            job["last_verify"] = {
-                "passed": vr.passed,
-                "commands_count": len(vr.results),
-                "failed_commands": [r["command"] for r in vr.results if not r["passed"]],
-                "report_path": verify_path,
-                "results": vr.results,
-            }
-            store.save_job(job)
+            with store.hold_job(active_job_id, op="verify"):
+                job = _reload_under_slot(store, active_job_id)
+                _progress(quiet, f"verify gate running {len(eff_verify_cmds)} command(s)...")
+                vr = run_verify_commands(Path(job["cwd"]), eff_verify_cmds, timeout=min(timeout, 300))
+                last_round = (job.get("rounds") or [])[-1] if job.get("rounds") else None
+                verify_path: str | None = None
+                if last_round and last_round.get("artifacts_dir"):
+                    vp = Path(last_round["artifacts_dir"]) / "verify.json"
+                    vp.write_text(json.dumps(vr.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+                    verify_path = str(vp)
+                job["last_verify"] = {
+                    "passed": vr.passed,
+                    "commands_count": len(vr.results),
+                    "failed_commands": [r["command"] for r in vr.results if not r["passed"]],
+                    "report_path": verify_path,
+                    "results": vr.results,
+                }
+                store.save_job(job)
             _progress(quiet, f"verify gate -> {'PASS' if vr.passed else 'FAIL'}")
 
             if not vr.passed:
@@ -945,7 +976,7 @@ def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, A
                 **outcome,
             }
 
-        job["state"] = "reverted"
+        job["state"] = "revert_incomplete" if revert_info["skipped"] else "reverted"
         job["revert"] = revert_info
         store.save_job(job)
     return _compact_payload(job, extra={"revert": revert_info})

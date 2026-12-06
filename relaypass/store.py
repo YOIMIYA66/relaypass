@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
@@ -30,6 +31,11 @@ def default_state_dir() -> Path:
         return checkout_root / "state"
     # Non-editable install (site-packages): never write job artifacts next to the installed code.
     return Path.home() / ".config" / "relaypass" / "state"
+
+
+def _cwd_key(cwd: Path) -> str:
+    norm = str(cwd.resolve())
+    return norm.casefold() if os.name == "nt" or sys.platform == "darwin" else norm
 
 
 def _retry_sharing_violation(fn: Callable[[], _T], *, attempts: int = 5, delay: float = 0.02) -> _T:
@@ -142,7 +148,7 @@ class JobStore:
         allow_globs: list[str],
     ) -> None:
         """Reserve an active execution slot with bounded parallelism and write-overlap protection."""
-        norm_cwd = str(cwd.resolve()).casefold()
+        norm_cwd = _cwd_key(cwd)
         with file_lock(self.lock_path):
             active = self._read_active_unlocked()
             if job_id in active:
@@ -182,7 +188,7 @@ class JobStore:
 
     def peer_worker_allow_globs(self, job_id: str, *, cwd: Path) -> list[str]:
         """Allow-globs of other live worker slots sharing the same resolved cwd (disjoint parallel writers)."""
-        norm_cwd = str(cwd.resolve()).casefold()
+        norm_cwd = _cwd_key(cwd)
         with file_lock(self.lock_path):
             active = self._read_active_unlocked()
             out: list[str] = []

@@ -89,7 +89,7 @@ def _git_status_files(cwd: Path) -> dict[str, dict[str, Any]]:
     """Return {posix_rel_path: {'status': xy, 'sha256': digest_or_none}} for all dirty/untracked files."""
     r = _git(cwd, "status", "--porcelain=v1", "-uall", "-z")
     if r.returncode != 0:
-        return {}
+        raise RelayError("git_status_failed", f"git status failed: {r.stderr.strip()}")
     entries: dict[str, dict[str, Any]] = {}
     tokens = r.stdout.split("\0")
     i = 0
@@ -118,7 +118,7 @@ def _git_index_flags(cwd: Path) -> dict[str, str]:
     """Return {rel_path: flag} for index entries hidden from status (assume-unchanged / skip-worktree)."""
     r = _git(cwd, "ls-files", "-v", "-z")
     if r.returncode != 0:
-        return {}
+        raise RelayError("git_status_failed", f"git ls-files failed: {r.stderr.strip()}")
     flags: dict[str, str] = {}
     for tok in r.stdout.split("\0"):
         if len(tok) >= 3 and tok[1] == " ":
@@ -150,12 +150,28 @@ class WorkspaceSnapshot:
         return asdict(self)
 
 
-def capture_snapshot(cwd: Path, *, audit_logs: list[str] | None = None) -> WorkspaceSnapshot:
+def capture_snapshot(
+    cwd: Path, *, audit_logs: list[str] | None = None, deny_globs: list[str] | None = None
+) -> WorkspaceSnapshot:
     """Capture workspace git HEAD, dirty/untracked file hashes, and protected audit-log hashes."""
     is_git = _is_git_repo(cwd)
     head = _git_head(cwd) if is_git else None
     files = _git_status_files(cwd) if is_git else {}
     index_flags = _git_index_flags(cwd) if is_git else {}
+    for rel, flag in index_flags.items():
+        if rel not in files:
+            files[rel] = _status_entry(cwd / rel, f"idx:{flag}")
+    if is_git and deny_globs:
+        r_ignored = _git(
+            cwd, "--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
+        )
+        if r_ignored.returncode != 0:
+            raise RelayError("git_status_failed", f"git ignored-file status failed: {r_ignored.stderr.strip()}")
+        for rel in r_ignored.stdout.split("\0"):
+            if rel:
+                norm = _norm_rel(rel)
+                if matches_any(norm, deny_globs):
+                    files[norm] = _status_entry(cwd / norm, "!!")
     exclude_hash = _git_exclude_hash(cwd) if is_git else None
     audits: dict[str, str | None] = {}
     for rel in audit_logs or []:
@@ -378,18 +394,25 @@ def git_diff_excerpt(cwd: Path, touched_files: list[str], *, max_chars: int = 16
     parts: list[str] = []
     has_head = _git_head(cwd) is not None
     diff_args = ("diff", "HEAD", "--", *touched_files) if has_head else ("diff", "--", *touched_files)
-    r = _git(cwd, *diff_args)
+    r = _git(cwd, "--literal-pathspecs", *diff_args)
     if r.returncode == 0 and r.stdout.strip():
         parts.append(r.stdout.strip())
     # Include newly created untracked files so reviewers can inspect them too.
-    r_un = _git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", *touched_files)
+    r_un = _git(
+        cwd, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", *touched_files
+    )
     if r_un.returncode == 0:
-        for rel in [x.strip() for x in r_un.stdout.split("\0") if x.strip()]:
+        for rel in r_un.stdout.split("\0"):
+            if not rel:
+                continue
             fp = cwd / rel
-            if fp.is_file() and fp.stat().st_size <= 64 * 1024:
+            norm = _norm_rel(rel)
+            if fp.is_symlink():
+                parts.append(f"--- /dev/null\n+++ b/{norm}\n@@ new symlink @@\n+<symlink>")
+            elif fp.is_file() and fp.stat().st_size <= 64 * 1024:
                 body = fp.read_text(encoding="utf-8", errors="replace")
                 lines = "\n".join(f"+{ln}" for ln in body.splitlines()[:120])
-                parts.append(f"--- /dev/null\n+++ b/{_norm_rel(rel)}\n@@ new file @@\n{lines}")
+                parts.append(f"--- /dev/null\n+++ b/{norm}\n@@ new file @@\n{lines}")
     combined = "\n\n".join(parts)
     if len(combined) > max_chars:
         return combined[:max_chars] + "\n... [diff truncated; inspect files directly] ..."
@@ -586,6 +609,11 @@ def backup_pre_dirty_files(cwd: Path, snapshot: WorkspaceSnapshot, backup_dir: P
     return manifest
 
 
+def _in_git_head(cwd: Path, rel: str) -> bool:
+    r = _git(cwd, "--literal-pathspecs", "ls-tree", "-z", "--name-only", "HEAD", "--", rel)
+    return r.returncode == 0 and bool(r.stdout.strip("\0"))
+
+
 def revert_touched_files(
     cwd: Path,
     touched_files: list[str],
@@ -623,29 +651,26 @@ def revert_touched_files(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(backup_dir / binfo["backup"], target)
                 restored.append(rel)
-                if is_git and _git(cwd, "ls-files", "--error-unmatch", "--", rel).returncode != 0:
+                if is_git and _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode != 0:
                     # A rename dropped the index entry; put it back so status shows the pre-job dirty state.
-                    if _git(cwd, "cat-file", "-e", f"HEAD:{rel}").returncode == 0:
-                        _git(cwd, "reset", "-q", "HEAD", "--", rel)
+                    if _in_git_head(cwd, rel):
+                        _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
             else:
                 skipped.append(f"{rel} (pre-existing dirty file without backup)")
             continue
 
-        if is_git:
-            # Check if file exists in HEAD
-            chk = _git(cwd, "cat-file", "-e", f"HEAD:{rel}")
-            if chk.returncode == 0:
-                _git(cwd, "reset", "HEAD", "--", rel)
-                r = _git(cwd, "checkout", "HEAD", "--", rel)
-                if r.returncode == 0:
-                    restored.append(rel)
-                else:
-                    skipped.append(f"{rel} (git checkout failed)")
-                continue
+        if is_git and _in_git_head(cwd, rel):
+            _git(cwd, "--literal-pathspecs", "reset", "HEAD", "--", rel)
+            r = _git(cwd, "--literal-pathspecs", "checkout", "HEAD", "--", rel)
+            if r.returncode == 0:
+                restored.append(rel)
+            else:
+                skipped.append(f"{rel} (git checkout failed)")
+            continue
         # Newly created untracked file (possibly staged, e.g. the target of `git mv`)
-        if target.is_file():
-            if is_git and _git(cwd, "ls-files", "--error-unmatch", "--", rel).returncode == 0:
-                _git(cwd, "reset", "-q", "HEAD", "--", rel)
+        if target.is_file() or target.is_symlink():
+            if is_git and _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode == 0:
+                _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
             target.unlink()
             deleted.append(rel)
         elif not target.exists():

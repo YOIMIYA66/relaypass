@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import relaypass.policy as policy_mod
 from relaypass.core import RelayError, build_reviewer_prompt, build_worker_prompt, parse_turn_response
 from relaypass.policy import (
     WorkspaceSnapshot,
@@ -72,6 +73,22 @@ def test_parse_turn_response_worker_and_reviewer():
     assert r_missing.status == "FAIL"
     assert r_missing.inferred is True
     assert r_missing.reason == "missing_review_verdict_trailer"
+
+
+def test_template_echo_status_and_verdict_fail_closed():
+    reviewer = parse_turn_response(
+        "REVIEW_VERDICT: PASS | FAIL | NEED_INPUT | BLOCKED", role="reviewer"
+    )
+    assert reviewer.status == "FAIL"
+    assert reviewer.inferred is True
+
+    worker = parse_turn_response("RELAY_STATUS: DONE | NEED_INPUT | BLOCKED", role="worker")
+    assert worker.status == "DONE"
+    assert worker.inferred is True
+
+    assert parse_turn_response("REVIEW_VERDICT: **PASS**", role="reviewer").inferred is False
+    clean_worker = parse_turn_response("RELAY_STATUS: DONE.", role="worker")
+    assert clean_worker.status == "DONE" and clean_worker.inferred is False
 
 
 def test_matches_any_and_globs_overlap():
@@ -391,7 +408,7 @@ def test_index_flag_and_exclude_tampering_fail_gate(tmp_path: Path):
     (repo / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
     after = capture_snapshot(repo)
     assert after.index_flags == {"src/app.py": "h"}
-    assert "src/app.py" not in after.files
+    assert after.files["src/app.py"]["status"] == "idx:h"
     gate = evaluate_gate(before, after, role="worker", allow_globs=["src/**"])
     assert gate.passed is False
     assert any("assume-unchanged/skip-worktree flags changed during run: src/app.py" in v for v in gate.violations)
@@ -419,6 +436,22 @@ def test_index_flag_and_exclude_tampering_fail_gate(tmp_path: Path):
     # Serialized pre-fix snapshots (no index_flags/exclude_hash) remain loadable.
     legacy = WorkspaceSnapshot(cwd=str(repo), is_git=True, head=before.head, files={}, audit_logs={})
     assert legacy.index_flags == {} and legacy.exclude_hash is None
+
+
+def test_preexisting_index_hidden_modification_is_gated(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "update-index", "--assume-unchanged", "src/app.py")
+
+    before = capture_snapshot(repo)
+    assert before.files["src/app.py"]["status"] == "idx:h"
+    (repo / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
+    after = capture_snapshot(repo)
+
+    assert compute_delta(before, after) == ["src/app.py"]
+    gate = evaluate_gate(before, after, role="worker", deny_globs=["src/app.py"])
+    assert gate.passed is False
+    assert any("forbidden path: src/app.py" in v for v in gate.violations)
 
 
 def test_create_worktree_never_force_deletes_existing_path(tmp_path: Path):
@@ -486,6 +519,24 @@ def test_newline_filenames_cannot_bypass_glob_gates(tmp_path: Path):
     assert any("whitelist" in v for v in gate_allow.violations)
 
 
+def test_ignored_deny_file_creation_is_gated(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / ".gitignore").write_text("secrets/\n", encoding="utf-8")
+    _commit_all(repo, "ignore secrets")
+
+    before = capture_snapshot(repo, deny_globs=["secrets/**"])
+    (repo / "secrets").mkdir()
+    (repo / "secrets" / "token.txt").write_text("top-secret\n", encoding="utf-8")
+    after = capture_snapshot(repo, deny_globs=["secrets/**"])
+
+    assert after.files["secrets/token.txt"]["status"] == "!!"
+    assert compute_delta(before, after) == ["secrets/token.txt"]
+    gate = evaluate_gate(before, after, role="worker", deny_globs=["secrets/**"])
+    assert gate.passed is False
+    assert any("forbidden path: secrets/token.txt" in v for v in gate.violations)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="NTFS forbids newlines in filenames")
 def test_newline_filename_real_file_is_gated_and_reverted(tmp_path: Path):
     repo = tmp_path / "repo"
@@ -496,9 +547,10 @@ def test_newline_filename_real_file_is_gated_and_reverted(tmp_path: Path):
     _commit_all(repo, "newline file")
 
     before = capture_snapshot(repo)
-    assert rel in before.files
+    assert rel not in before.files
     (repo / rel).write_text("k = 2\n", encoding="utf-8")
     after = capture_snapshot(repo)
+    assert rel in after.files
     assert compute_delta(before, after) == [rel]
 
     gate = evaluate_gate(before, after, role="worker", deny_globs=["secrets/**"])
@@ -508,6 +560,56 @@ def test_newline_filename_real_file_is_gated_and_reverted(tmp_path: Path):
     outcome = revert_touched_files(repo, gate.touched_files, before.to_dict())
     assert rel in outcome["restored"]
     assert (repo / rel).read_text(encoding="utf-8") == "k = 1\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation is not universally available on Windows")
+def test_untracked_symlink_diff_does_not_leak_target_and_revert_unlinks_it(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    before = capture_snapshot(repo)
+    target = tmp_path / "outside-secret.txt"
+    target.write_text("DO-NOT-EXFILTRATE\n", encoding="utf-8")
+    link = repo / "src" / "secret-link.txt"
+    link.symlink_to(target)
+
+    excerpt = git_diff_excerpt(repo, ["src/secret-link.txt"])
+    assert "DO-NOT-EXFILTRATE" not in excerpt
+    assert "+++ b/src/secret-link.txt" in excerpt
+    assert "+<symlink>" in excerpt
+
+    outcome = revert_touched_files(repo, ["src/secret-link.txt"], before.to_dict())
+    assert outcome["deleted"] == ["src/secret-link.txt"]
+    assert not os.path.lexists(link)
+    assert target.read_text(encoding="utf-8") == "DO-NOT-EXFILTRATE\n"
+
+
+def test_literal_pathspec_revert_preserves_unrelated_dirty_file(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    literal = repo / "src" / "a[b].py"
+    unrelated = repo / "src" / "ab.py"
+    literal.write_text("literal = 1\n", encoding="utf-8")
+    unrelated.write_text("unrelated = 1\n", encoding="utf-8")
+    _commit_all(repo, "pathspec files")
+    before = capture_snapshot(repo)
+
+    literal.write_text("literal = 2\n", encoding="utf-8")
+    unrelated.write_text("unrelated = 2\n", encoding="utf-8")
+    outcome = revert_touched_files(repo, ["src/a[b].py"], before.to_dict())
+
+    assert outcome["restored"] == ["src/a[b].py"]
+    assert outcome["skipped"] == []
+    assert literal.read_text(encoding="utf-8") == "literal = 1\n"
+    assert unrelated.read_text(encoding="utf-8") == "unrelated = 2\n"
+
+
+def test_git_snapshot_helpers_fail_closed_on_git_errors(monkeypatch: pytest.MonkeyPatch):
+    failed = subprocess.CompletedProcess(["git"], 1, stdout="", stderr="simulated failure")
+    monkeypatch.setattr(policy_mod, "_git", lambda *args: failed)
+    for helper in (policy_mod._git_status_files, policy_mod._git_index_flags):
+        with pytest.raises(RelayError) as exc:
+            helper(Path("."))
+        assert exc.value.code == "git_status_failed"
 
 
 def test_parse_turn_response_ignores_trailers_inside_code_fences():
