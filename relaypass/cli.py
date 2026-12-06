@@ -124,6 +124,18 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         default=None,
         help=f"Per-round timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS})",
     )
+    p.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=None,
+        help="Optional per-round model output-token budget passed through to backends that support it",
+    )
+    p.add_argument(
+        "--max-model-request-retries",
+        type=int,
+        default=None,
+        help="Optional model-request retry limit passed through to backends that support it",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -326,6 +338,8 @@ def main(argv: list[str] | None = None) -> int:
                     "worktree": args.worktree,
                     "quiet": args.quiet,
                     "timeout": args.timeout,
+                    "max_output_tokens": args.max_output_tokens,
+                    "max_model_request_retries": args.max_model_request_retries,
                 },
             )
             brief = _read_text_arg(args.brief, args.brief_file, "brief") or ""
@@ -349,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
                 quiet=bool(merged["quiet"]),
                 timeout=int(merged["timeout"]),
                 binary=args.binary,
+                max_output_tokens=merged["max_output_tokens"],
+                max_model_request_retries=merged["max_model_request_retries"],
             )
         elif args.command == "reply":
             msg = _read_text_arg(args.message, args.message_file, "message") or ""
@@ -395,6 +411,8 @@ def main(argv: list[str] | None = None) -> int:
                     "quiet": args.quiet,
                     "max_fix_rounds": args.max_fix_rounds,
                     "timeout": args.timeout,
+                    "max_output_tokens": args.max_output_tokens,
+                    "max_model_request_retries": args.max_model_request_retries,
                 },
             )
             brief = _read_text_arg(args.brief, args.brief_file, "brief")
@@ -432,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=int(merged["timeout"]),
                 worker_binary=args.worker_binary,
                 reviewer_binary=args.reviewer_binary,
+                max_output_tokens=merged["max_output_tokens"],
+                max_model_request_retries=merged["max_model_request_retries"],
             )
         elif args.command == "status":
             out = show_status(store, job_id=args.job_id)

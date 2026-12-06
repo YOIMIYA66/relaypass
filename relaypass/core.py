@@ -162,6 +162,7 @@ def build_worker_prompt(
 
     rules = [
         "- Follow the task brief strictly; do not expand scope.",
+        "- Prefer small, incremental file edits over giant single-turn writes so tool calls stay reliable and avoid model output-token truncation.",
     ]
     if allow_globs:
         rules.append(f"- Allowed file modifications (globs): {', '.join(allow_globs)}. Do NOT modify or create files outside this allowlist.")

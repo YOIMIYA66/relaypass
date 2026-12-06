@@ -309,6 +309,12 @@ def test_duplicate_job_id_with_worktree_fails_and_preserves_existing_worktree(
         ("[defaults]\ntimeout = 0\n", "config_invalid_type"),
         ("[defaults]\nmax_concurrent = true\n", "config_invalid_type"),
         ("[defaults]\nmax_fix_rounds = -1\n", "config_invalid_type"),
+        ('[defaults]\nmax_output_tokens = "8192"\n', "config_invalid_type"),
+        ("[defaults]\nmax_output_tokens = 0\n", "config_invalid_type"),
+        ("[defaults]\nmax_output_tokens = true\n", "config_invalid_type"),
+        ("[defaults]\nmax_model_request_retries = -1\n", "config_invalid_type"),
+        ('[defaults]\nmax_model_request_retries = "3"\n', "config_invalid_type"),
+        ("[defaults]\nmax_model_request_retries = true\n", "config_invalid_type"),
         ("[defaults]\nbackend = 42\n", "config_invalid_type"),
         ("[defaults]\nenforce_verify = 0\n", "config_invalid_type"),
         ("[default]\nbackend = \"fake\"\n", "config_unknown_key"),
@@ -329,7 +335,8 @@ def test_strict_toml_validation_fails_closed(tmp_path: Path, toml_text: str, exp
 def test_strict_toml_accepts_valid_scalars(tmp_path: Path):
     cfg = tmp_path / "good.toml"
     cfg.write_text(
-        "[defaults]\nallow_commit = true\nmax_fix_rounds = 0\ntimeout = 900\nbackend = \"fake\"\n",
+        "[defaults]\nallow_commit = true\nmax_fix_rounds = 0\ntimeout = 900\nbackend = \"fake\"\n"
+        "max_output_tokens = 8192\nmax_model_request_retries = 0\n",
         encoding="utf-8",
     )
     res = resolve_config(config_path=cfg)["resolved"]
@@ -337,6 +344,21 @@ def test_strict_toml_accepts_valid_scalars(tmp_path: Path):
     assert res["max_fix_rounds"] == 0
     assert res["timeout"] == 900
     assert res["backend"] == "fake"
+    assert res["max_output_tokens"] == 8192
+    assert res["max_model_request_retries"] == 0
+
+    cfg2 = tmp_path / "good2.toml"
+    cfg2.write_text("[defaults]\nmax_output_tokens = 1\nmax_model_request_retries = 5\n", encoding="utf-8")
+    res2 = resolve_config(config_path=cfg2)["resolved"]
+    assert res2["max_output_tokens"] == 1
+    assert res2["max_model_request_retries"] == 5
+
+    # No hardcoded personal defaults: both passthrough settings stay None unless explicitly configured.
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    res_default = resolve_config(config_path=empty)["resolved"]
+    assert res_default["max_output_tokens"] is None
+    assert res_default["max_model_request_retries"] is None
 
 
 def test_config_show_reports_invalid_config_as_json_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

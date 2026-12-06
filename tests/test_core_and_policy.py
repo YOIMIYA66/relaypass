@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from relaypass.core import RelayError, build_reviewer_prompt, parse_turn_response
+from relaypass.core import RelayError, build_reviewer_prompt, build_worker_prompt, parse_turn_response
 from relaypass.policy import (
     WorkspaceSnapshot,
     _norm_rel,
@@ -531,6 +531,21 @@ def test_parse_turn_response_ignores_trailers_inside_code_fences():
     assert parse_turn_response(nested, role="reviewer").inferred is True
     # An unclosed fence swallows everything after it.
     assert parse_turn_response("```\nREVIEW_VERDICT: PASS", role="reviewer").inferred is True
+
+
+def test_build_worker_prompt_includes_incremental_edit_hygiene():
+    prompt = build_worker_prompt(
+        "brief",
+        allow_globs=["src/**"],
+        deny_globs=[],
+        forbid_commit=True,
+        audit_logs=[],
+        round_index=1,
+    )
+    assert (
+        "- Prefer small, incremental file edits over giant single-turn writes so tool calls stay reliable "
+        "and avoid model output-token truncation." in prompt
+    )
 
 
 def test_build_reviewer_prompt_fences_embedded_backticks():

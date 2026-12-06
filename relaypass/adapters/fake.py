@@ -79,6 +79,7 @@ class FakeAdapter(BackendAdapter):
         timeout: int,
         binary: str | None = None,
         extra_tools: list[str] | None = None,
+        **_extra: Any,
     ) -> RoundResult:
         step = _load_step()
 
@@ -91,10 +92,6 @@ class FakeAdapter(BackendAdapter):
         for needle in step.get("expect_prompt_contains") or []:
             if needle not in prompt:
                 raise RelayError("fake_assert_prompt", f"Expected prompt to contain {needle!r}")
-
-        if step.get("raise_error"):
-            code, msg = step["raise_error"]
-            raise RelayError(str(code), str(msg))
 
         # Apply optional filesystem effects (for testing mechanical gates).
         for rel, content in (step.get("writes") or {}).items():
@@ -112,6 +109,11 @@ class FakeAdapter(BackendAdapter):
                 check=True,
                 capture_output=True,
             )
+
+        # Raised after filesystem effects so scripted crashes can leave partial edits behind.
+        if step.get("raise_error"):
+            code, msg = step["raise_error"]
+            raise RelayError(str(code), str(msg), details=dict(step.get("error_details") or {}))
 
         sid = resume_session_id or step.get("session_id") or str(uuid.uuid4())
         response = str(step.get("response") or "")

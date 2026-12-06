@@ -312,6 +312,8 @@ class QoderAdapter(BackendAdapter):
         effort: str | None,
         resume_session_id: str | None,
         extra_tools: list[str] | None = None,
+        max_output_tokens: int | None = None,
+        max_model_request_retries: int | None = None,
     ) -> list[str]:
         allow_t, deny_t = ROLE_TOOLS.get(role, ROLE_TOOLS["readonly"])
         allow_list = list(extra_tools) if extra_tools else list(allow_t)
@@ -344,6 +346,10 @@ class QoderAdapter(BackendAdapter):
         ]
         if resume_session_id:
             argv += ["--resume", resume_session_id]
+        if max_output_tokens is not None:
+            argv += ["--max-output-tokens", str(max_output_tokens)]
+        if max_model_request_retries is not None:
+            argv += ["--max-model-request-retries", str(max_model_request_retries)]
         return argv
 
     def run_round(
@@ -359,6 +365,8 @@ class QoderAdapter(BackendAdapter):
         timeout: int,
         binary: str | None = None,
         extra_tools: list[str] | None = None,
+        max_output_tokens: int | None = None,
+        max_model_request_retries: int | None = None,
     ) -> RoundResult:
         exe = _resolve_binary(binary)
         argv = self.build_argv(
@@ -369,6 +377,8 @@ class QoderAdapter(BackendAdapter):
             effort=effort,
             resume_session_id=resume_session_id,
             extra_tools=extra_tools,
+            max_output_tokens=max_output_tokens,
+            max_model_request_retries=max_model_request_retries,
         )
         out = run_cli(
             argv,
@@ -385,17 +395,34 @@ class QoderAdapter(BackendAdapter):
         parsed = parse_stream_json(out.stdout)
         warnings: list[str] = []
 
-        if out.exit_code != 0:
-            raise RelayError(
-                "qoder_nonzero_exit",
-                f"qodercli exited {out.exit_code}: {(out.stderr or parsed['response_text'])[:400]}",
-                details={"exit_code": out.exit_code, "parsed": parsed},
-            )
-        if parsed["result_count"] == 0 or parsed["is_error"] is not False or parsed["subtype"] != "success":
+        if out.exit_code != 0 or parsed["result_count"] == 0 or parsed["is_error"] is not False or parsed["subtype"] != "success":
+            raw_sid = parsed.get("session_id")
+            sid_ok = raw_sid if isinstance(raw_sid, str) and UUID_RE.fullmatch(raw_sid) else None
+            details = {
+                "exit_code": out.exit_code,
+                "parsed": parsed,
+                "native_session_id": sid_ok,
+                "resumable": bool(sid_ok),
+            }
+            err_text = f"{out.stderr or ''}\n{parsed['response_text']}".lower()
+            if "max_tokens" in err_text and ("conflicting finish_reason" in err_text or "tool_use" in err_text):
+                raise RelayError(
+                    "qoder_output_truncated",
+                    "qodercli hit the model output-token limit mid tool call (output truncated). "
+                    "Retry with a larger --max-output-tokens budget, or resume this session with smaller "
+                    "incremental edits via `relaypass cycle --resume-job <job_id> --message ...`.",
+                    details=details,
+                )
+            if out.exit_code != 0:
+                raise RelayError(
+                    "qoder_nonzero_exit",
+                    f"qodercli exited {out.exit_code}: {(out.stderr or parsed['response_text'])[:400]}",
+                    details=details,
+                )
             raise RelayError(
                 "qoder_result_invalid",
                 f"qodercli did not emit a clean success result (subtype={parsed['subtype']!r}, is_error={parsed['is_error']!r})",
-                details={"parsed": parsed},
+                details=details,
             )
 
         sid = parsed["session_id"]

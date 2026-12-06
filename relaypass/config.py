@@ -32,13 +32,15 @@ SCALAR_KEYS = frozenset({
     "max_fix_rounds",
     "max_concurrent",
     "timeout",
+    "max_output_tokens",
+    "max_model_request_retries",
     "state_dir",
 })
 
 LIST_KEYS = frozenset({"allow", "deny", "audit_logs", "verify_cmds"})
 
 BOOL_KEYS = frozenset({"forbid_commit", "allow_opaque", "allow_non_git", "enforce_verify", "worktree", "quiet"})
-INT_KEYS = frozenset({"max_fix_rounds", "max_concurrent", "timeout"})
+INT_KEYS = frozenset({"max_fix_rounds", "max_concurrent", "timeout", "max_output_tokens", "max_model_request_retries"})
 STR_KEYS = frozenset({"backend", "model", "effort", "reviewer_backend", "reviewer_model", "reviewer_effort", "state_dir"})
 
 KEY_ALIASES: dict[str, str] = {
@@ -68,6 +70,8 @@ BUILTIN_DEFAULTS: dict[str, Any] = {
     "max_fix_rounds": 1,
     "max_concurrent": DEFAULT_MAX_CONCURRENT,
     "timeout": DEFAULT_TIMEOUT_SECONDS,
+    "max_output_tokens": None,
+    "max_model_request_retries": None,
     "state_dir": None,
 }
 
@@ -109,7 +113,7 @@ def _normalize_section(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
                 if not isinstance(v, bool):
                     raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a boolean (true/false)")
             elif key in INT_KEYS:
-                minimum = 0 if key == "max_fix_rounds" else 1
+                minimum = 0 if key in ("max_fix_rounds", "max_model_request_retries") else 1
                 if isinstance(v, bool) or not isinstance(v, int) or v < minimum:
                     raise RelayError(
                         "config_invalid_type",

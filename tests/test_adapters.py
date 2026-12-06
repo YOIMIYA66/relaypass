@@ -290,3 +290,171 @@ def test_qoder_run_round_warns_when_init_omits_tools(
         timeout=60,
     )
     assert any("omitted tools list" in w for w in res.warnings)
+
+
+def test_qoder_build_argv_optional_token_and_retry_flags(tmp_path: Path):
+    adapter = qoder_mod.QoderAdapter()
+    base = dict(
+        binary="qodercli.exe",
+        cwd=tmp_path,
+        role="worker",
+        model="GLM-5.4",
+        effort="high",
+        resume_session_id=None,
+    )
+    argv_none = adapter.build_argv(**base)
+    assert "--max-output-tokens" not in argv_none
+    assert "--max-model-request-retries" not in argv_none
+
+    argv_set = adapter.build_argv(**base, max_output_tokens=8192, max_model_request_retries=0)
+    assert argv_set[argv_set.index("--max-output-tokens") + 1] == "8192"
+    assert argv_set[argv_set.index("--max-model-request-retries") + 1] == "0"
+
+
+def _worker_success_stdout(sid: str, result_text: str = "Done.\nRELAY_STATUS: DONE") -> str:
+    return "\n".join([
+        json.dumps({
+            "type": "system",
+            "subtype": "init",
+            "session_id": sid,
+            "model": "GLM-5.4",
+            "permissionMode": "dontAsk",
+            "tools": ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
+        }),
+        json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": sid,
+            "result": result_text,
+            "modelUsage": {"gmodel_latest": {"inputTokens": 10}},
+        }),
+    ])
+
+
+def test_qoder_run_round_forwards_optional_flags_to_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+    captured: dict = {}
+
+    def fake_run_cli(argv, **kw):
+        captured["argv"] = argv
+        return RunOutput(exit_code=0, stdout=_worker_success_stdout(sid), stderr="", duration_ms=5)
+
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(qoder_mod, "_find_transcript", lambda s: None)
+    monkeypatch.setattr(qoder_mod, "run_cli", fake_run_cli)
+    adapter.run_round(
+        prompt="edit",
+        cwd=tmp_path,
+        role="worker",
+        model="GLM-5.4",
+        effort="high",
+        resume_session_id=None,
+        round_dir=tmp_path,
+        timeout=60,
+        max_output_tokens=4096,
+        max_model_request_retries=2,
+    )
+    argv = captured["argv"]
+    assert argv[argv.index("--max-output-tokens") + 1] == "4096"
+    assert argv[argv.index("--max-model-request-retries") + 1] == "2"
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize("text_in_stderr", [False, True])
+def test_qoder_run_round_classifies_output_truncation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int, text_in_stderr: bool
+):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+    trunc_msg = "Conflicting finish_reason: max_tokens then tool_use"
+    stdout = "\n".join([
+        json.dumps({
+            "type": "system",
+            "subtype": "init",
+            "session_id": sid,
+            "model": "GLM-5.4",
+            "permissionMode": "dontAsk",
+            "tools": ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
+        }),
+        json.dumps({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "session_id": sid,
+            "result": "" if text_in_stderr else trunc_msg,
+        }),
+    ])
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(
+        qoder_mod,
+        "run_cli",
+        lambda *a, **kw: RunOutput(
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=trunc_msg if text_in_stderr else "",
+            duration_ms=50,
+        ),
+    )
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="edit",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort="high",
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=60,
+        )
+    assert exc.value.code == "qoder_output_truncated"
+    assert exc.value.details["native_session_id"] == sid
+    assert exc.value.details["resumable"] is True
+    assert "--max-output-tokens" in exc.value.message
+    assert "cycle --resume-job" in exc.value.message
+
+
+def test_qoder_nonzero_exit_preserves_native_session_id_details(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+
+    def run_with_session(session_id: str) -> RelayError:
+        stdout = "\n".join([
+            json.dumps({"type": "system", "subtype": "init", "session_id": session_id, "model": "GLM-5.4"}),
+            json.dumps({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "session_id": session_id,
+                "result": "upstream request failed",
+            }),
+        ])
+        monkeypatch.setattr(
+            qoder_mod,
+            "run_cli",
+            lambda *a, **kw: RunOutput(exit_code=1, stdout=stdout, stderr="HTTP 500", duration_ms=50),
+        )
+        with pytest.raises(RelayError) as exc:
+            adapter.run_round(
+                prompt="edit",
+                cwd=tmp_path,
+                role="worker",
+                model="GLM-5.4",
+                effort="high",
+                resume_session_id=None,
+                round_dir=tmp_path,
+                timeout=60,
+            )
+        return exc.value
+
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    err = run_with_session(sid)
+    assert err.code == "qoder_nonzero_exit"
+    assert err.details["native_session_id"] == sid
+    assert err.details["resumable"] is True
+
+    err_bad = run_with_session("not-a-uuid")
+    assert err_bad.code == "qoder_nonzero_exit"
+    assert err_bad.details["native_session_id"] is None
+    assert err_bad.details["resumable"] is False

@@ -43,5 +43,7 @@ class BackendAdapter(ABC):
         timeout: int,
         binary: str | None = None,
         extra_tools: list[str] | None = None,
+        max_output_tokens: int | None = None,
+        max_model_request_retries: int | None = None,
     ) -> RoundResult:
         """Execute one non-interactive round (fresh or resumed) and verify native output."""

@@ -808,3 +808,323 @@ def test_parallel_disjoint_worker_peer_edits_never_fail_or_get_reverted_by_our_g
     assert payload2["state"] == "gate_failed"
     assert "src/peer.py" in payload2["touched_files"]
     assert any("whitelist: src/peer.py" in v for v in payload2["last_round"]["gate"]["violations"])
+
+
+def test_failed_round_preserves_session_and_partial_edits_for_resume_and_revert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    partial_content = "def add(a, b):\n    return a + b  # partial edit before crash\n"
+    fail_step = {
+        "session_id": "sess-1",
+        "writes": {"src/calc.py": partial_content},
+        "raise_error": ["qoder_output_truncated", "output truncated mid tool call"],
+        "error_details": {"native_session_id": "sess-1"},
+    }
+
+    def start_failing(jid: str, script_name: str, **kwargs) -> dict:
+        # Reset to a clean HEAD so each failed round produces a real partial-edit delta.
+        (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+        extra = repo / "src" / "extra.py"
+        if extra.exists():
+            extra.unlink()
+        script = tmp_path / script_name
+        script.write_text(json.dumps([fail_step]), encoding="utf-8")
+        monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+        with pytest.raises(RelayError) as exc:
+            runner_mod.start_job(
+                store,
+                cwd=repo,
+                brief="Fix add()",
+                backend="fake",
+                job_id=jid,
+                allow_globs=["src/calc.py", "src/extra.py"],
+                quiet=True,
+                **kwargs,
+            )
+        assert exc.value.code == "qoder_output_truncated"
+        job = store.load_job(jid)
+        assert job["state"] == "error"
+        assert job["native_session_id"] == "sess-1"
+        assert job["touched_files"] == ["src/calc.py"]
+        assert job["last_error"]["code"] == "qoder_output_truncated"
+        assert store.get_active_slot(jid) is None
+        return job
+
+    # 1. revert on the 'error' job undoes the partial edit made before the crash.
+    start_failing("j-revert", "fail_revert.json")
+    assert (repo / "src" / "calc.py").read_text(encoding="utf-8") == partial_content
+    rev = runner_mod.revert_job(store, job_id="j-revert", reason="cleanup partial edits")
+    assert rev["state"] == "reverted"
+    assert "src/calc.py" in rev["revert"]["restored"]
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+
+    # 2. reply_job resumes the 'error' job in its preserved session and carries the partial edit
+    #    into cumulative touched_files alongside the new edit.
+    start_failing("j-reply", "fail_reply.json")
+    resume_script = tmp_path / "resume_reply.json"
+    resume_script.write_text(
+        json.dumps([{
+            "expect_role": "worker",
+            "expect_resume": True,
+            "writes": {"src/extra.py": "x = 1\n"},
+            "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: finished incrementally",
+        }]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(resume_script))
+    res = runner_mod.reply_job(store, job_id="j-reply", message="continue with smaller edits", quiet=True)
+    assert res["state"] == "awaiting_review"
+    assert res["native_session_id"] == "sess-1"
+    assert res["touched_files"] == ["src/calc.py", "src/extra.py"]
+    assert res["last_error"] is None
+
+    # 3. run_cycle(resume_job_id=...) resumes the 'error' job and proceeds into independent review.
+    start_failing("j-cycle", "fail_cycle.json")
+    cycle_script = tmp_path / "resume_cycle.json"
+    cycle_script.write_text(
+        json.dumps([
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: completed the fix",
+            },
+            {
+                "expect_role": "reviewer",
+                "expect_resume": False,
+                "response": "Clean.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: ok",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(cycle_script))
+    res_c = runner_mod.run_cycle(
+        store, resume_job_id="j-cycle", reply_message="continue with smaller edits", quiet=True, max_fix_rounds=0
+    )
+    assert res_c["state"] == "ready_for_final_review"
+    assert res_c["native_session_id"] == "sess-1"
+    assert res_c["touched_files"] == ["src/calc.py"]
+    assert res_c["rounds_count"] == 2
+
+    # 4. Worktree mode: a failed round still exports changes.patch covering the partial edit.
+    job_wt = start_failing("j-wt", "fail_wt.json", use_worktree=True)
+    assert job_wt["patch_path"] and Path(job_wt["patch_path"]).is_file()
+    assert "+    return a + b  # partial edit before crash" in Path(job_wt["patch_path"]).read_text(encoding="utf-8")
+    runner_mod.cancel_job(store, job_id="j-wt", reason="cleanup")
+
+
+def test_failed_reply_round_records_partial_edits_and_keeps_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "reply_crash.json"
+    script.write_text(
+        json.dumps([
+            {
+                "session_id": "sess-2",
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: first edit",
+            },
+            {
+                "expect_resume": True,
+                "writes": {"src/extra.py": "x = 1\n"},
+                "raise_error": ["qoder_nonzero_exit", "upstream crashed"],
+                "error_details": {"native_session_id": "sess-2"},
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    jid = runner_mod.start_job(
+        store, cwd=repo, brief="Fix add()", backend="fake", allow_globs=["src/calc.py", "src/extra.py"], quiet=True
+    )["job_id"]
+    with pytest.raises(RelayError) as exc:
+        runner_mod.reply_job(store, job_id=jid, message="also add extra.py", quiet=True)
+    assert exc.value.code == "qoder_nonzero_exit"
+    job = store.load_job(jid)
+    assert job["state"] == "error"
+    assert job["native_session_id"] == "sess-2"
+    assert job["touched_files"] == ["src/calc.py", "src/extra.py"]
+
+    rev = runner_mod.revert_job(store, job_id=jid, reason="cleanup")
+    assert "src/calc.py" in rev["revert"]["restored"]
+    assert "src/extra.py" in rev["revert"]["deleted"]
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+    assert not (repo / "src" / "extra.py").exists()
+
+
+def test_cli_max_output_tokens_and_retries_flags_persist_on_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    state = tmp_path / "state"
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "sess-flags", "response": "Done.\nRELAY_STATUS: DONE"}),
+    )
+    base_argv = [
+        "start",
+        "--quiet",
+        "--state-dir",
+        str(state),
+        "--cwd",
+        str(repo),
+        "--backend",
+        "fake",
+        "--brief",
+        "Fix add()",
+    ]
+    rc, res = _run_cli(base_argv + ["--max-output-tokens", "8192", "--max-model-request-retries", "0"], capsys)
+    assert rc == 0
+    job = JobStore(state).load_job(res["job_id"])
+    assert job["max_output_tokens"] == 8192
+    assert job["max_model_request_retries"] == 0
+
+    # Defaults stay None (no hardcoded personal budget) and TOML values flow through when flags are absent.
+    rc2, res2 = _run_cli(base_argv, capsys)
+    assert rc2 == 0
+    job2 = JobStore(state).load_job(res2["job_id"])
+    assert job2["max_output_tokens"] is None
+    assert job2["max_model_request_retries"] is None
+
+    cfg = tmp_path / "tokens.toml"
+    cfg.write_text("[defaults]\nmax_output_tokens = 4096\nmax_model_request_retries = 3\n", encoding="utf-8")
+    rc3, res3 = _run_cli(base_argv + ["--config", str(cfg)], capsys)
+    assert rc3 == 0
+    job3 = JobStore(state).load_job(res3["job_id"])
+    assert job3["max_output_tokens"] == 4096
+    assert job3["max_model_request_retries"] == 3
+
+
+def test_failed_reviewer_round_never_overwrites_worker_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "rev_crash.json"
+    script.write_text(
+        json.dumps([
+            {"session_id": "worker-session", "response": "Done.\nRELAY_STATUS: DONE"},
+            {
+                "expect_role": "reviewer",
+                "expect_resume": False,
+                "raise_error": ["qoder_nonzero_exit", "reviewer crashed"],
+                "error_details": {"native_session_id": "reviewer-session"},
+            },
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: continued in worker session",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    jid = runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-rev", quiet=True)["job_id"]
+    with pytest.raises(RelayError) as exc:
+        runner_mod.review_job(store, job_id=jid, quiet=True)
+    assert exc.value.code == "qoder_nonzero_exit"
+    job = store.load_job(jid)
+    assert job["state"] == "error"
+    assert job["native_session_id"] == "worker-session"
+
+    # The worker can still resume its own session after the reviewer crash.
+    res = runner_mod.reply_job(store, job_id=jid, message="continue", quiet=True)
+    assert res["state"] == "awaiting_review"
+    assert res["native_session_id"] == "worker-session"
+
+
+def test_mark_error_respects_adapter_validated_session_details(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+
+    # Explicit native_session_id=None (adapter rejected the malformed ID) must NOT fall back
+    # to the unvalidated parsed.session_id, and must keep the existing valid worker session.
+    script = tmp_path / "malformed.json"
+    script.write_text(
+        json.dumps([
+            {"session_id": "worker-session", "response": "Done.\nRELAY_STATUS: DONE"},
+            {
+                "expect_resume": True,
+                "raise_error": ["qoder_nonzero_exit", "boom"],
+                "error_details": {"native_session_id": None, "parsed": {"session_id": "not-a-uuid"}},
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    jid = runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-mal", quiet=True)["job_id"]
+    with pytest.raises(RelayError):
+        runner_mod.reply_job(store, job_id=jid, message="continue", quiet=True)
+    job = store.load_job(jid)
+    assert job["state"] == "error"
+    assert job["native_session_id"] == "worker-session"
+
+    # A fresh job with a malformed explicit-None session stays unresumable (None), not 'not-a-uuid'.
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "raise_error": ["qoder_nonzero_exit", "boom"],
+            "error_details": {"native_session_id": None, "parsed": {"session_id": "not-a-uuid"}},
+        }),
+    )
+    with pytest.raises(RelayError):
+        runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-mal2", quiet=True)
+    assert store.load_job("j-mal2")["native_session_id"] is None
+
+    # Adapters that only expose parsed.session_id (no explicit key) still record it.
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({
+            "raise_error": ["adapter_crashed", "boom"],
+            "error_details": {"parsed": {"session_id": "sess-parsed"}},
+        }),
+    )
+    with pytest.raises(RelayError):
+        runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-parsed", quiet=True)
+    assert store.load_job("j-parsed")["native_session_id"] == "sess-parsed"
+
+
+def test_review_round_receives_stored_token_and_retry_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from relaypass.adapters.fake import FakeAdapter
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "limits.json"
+    script.write_text(
+        json.dumps([
+            {"expect_role": "worker", "response": "Done.\nRELAY_STATUS: DONE"},
+            {"expect_role": "reviewer", "response": "Clean.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: ok"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    captured: list[dict] = []
+    orig_run_round = FakeAdapter.run_round
+
+    def spy(self, **kwargs):
+        captured.append(kwargs)
+        return orig_run_round(self, **kwargs)
+
+    monkeypatch.setattr(FakeAdapter, "run_round", spy)
+    jid = runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix",
+        backend="fake",
+        quiet=True,
+        max_output_tokens=4096,
+        max_model_request_retries=2,
+    )["job_id"]
+    res = runner_mod.review_job(store, job_id=jid, quiet=True)
+    assert res["state"] == "ready_for_final_review"
+    assert len(captured) == 2
+    for kwargs in captured:
+        assert kwargs["max_output_tokens"] == 4096
+        assert kwargs["max_model_request_retries"] == 2

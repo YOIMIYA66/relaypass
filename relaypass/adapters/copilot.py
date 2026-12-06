@@ -176,6 +176,7 @@ class CopilotAdapter(BackendAdapter):
         timeout: int,
         binary: str | None = None,
         extra_tools: list[str] | None = None,
+        **_extra: Any,
     ) -> RoundResult:
         exe = _resolve_binary(binary)
         argv = self.build_argv(

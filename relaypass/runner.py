@@ -20,13 +20,16 @@ from .core import (
     utc_now,
 )
 from .policy import (
+    WorkspaceSnapshot,
     backup_pre_dirty_files,
     capture_snapshot,
+    compute_delta,
     create_worktree,
     evaluate_gate,
     export_worktree_patch,
     format_verify_failure,
     git_diff_excerpt,
+    matches_any,
     remove_worktree,
     revert_touched_files,
     run_verify_commands,
@@ -42,15 +45,58 @@ def _progress(quiet: bool, msg: str) -> None:
         sys.stderr.flush()
 
 
-def _mark_error(store: JobStore, job: dict[str, Any], exc: BaseException) -> None:
+def _mark_error(
+    store: JobStore, job: dict[str, Any], exc: BaseException, *, update_session: bool = True
+) -> None:
     job["last_error"] = (
         exc.to_dict()
         if isinstance(exc, RelayError)
         else {"code": "unexpected_error", "message": str(exc), "details": {}}
     )
+    if update_session and isinstance(exc, RelayError):
+        # Keep the crashed round's session so reply/cycle --resume-job can continue it.
+        # An explicit native_session_id key (even None) means the adapter already validated
+        # the ID; never fall back to the raw parsed value in that case.
+        if "native_session_id" in exc.details:
+            sid = exc.details.get("native_session_id")
+        else:
+            sid = (exc.details.get("parsed") or {}).get("session_id")
+        if isinstance(sid, str) and sid:
+            job["native_session_id"] = sid
     job["state"] = "error"
     with contextlib.suppress(Exception):
         store.save_job(job)
+
+
+def _record_partial_edits(
+    store: JobStore,
+    job: dict[str, Any],
+    *,
+    exec_cwd: Path,
+    before: WorkspaceSnapshot,
+    audit_list: list[str],
+) -> None:
+    """Best-effort: record files edited before a failed round so revert/resume still see them."""
+    with contextlib.suppress(Exception):
+        after = capture_snapshot(exec_cwd, audit_logs=audit_list)
+        peer_globs = store.peer_worker_allow_globs(job["job_id"], cwd=exec_cwd)
+        delta = compute_delta(before, after)
+        if peer_globs:
+            allow = list(job.get("allow_globs") or [])
+            deny = list(job.get("deny_globs") or [])
+            if job.get("role") in ("reviewer", "readonly"):
+                delta = [p for p in delta if not matches_any(p, peer_globs)]
+            else:
+                delta = [
+                    p
+                    for p in delta
+                    if not (matches_any(p, peer_globs) and not matches_any(p, allow) and not matches_any(p, deny))
+                ]
+        init_files = (job.get("initial_snapshot") or {}).get("files") or {}
+        candidates = set(job.get("touched_files") or []) | set(delta)
+        job["touched_files"] = sorted(f for f in candidates if init_files.get(f) != after.files.get(f))
+        if job.get("use_worktree") and job["touched_files"]:
+            job["patch_path"] = export_worktree_patch(exec_cwd, job["touched_files"], store.job_dir(job["job_id"]) / "changes.patch")
 
 
 def _reload_under_slot(store: JobStore, job_id: str) -> dict[str, Any]:
@@ -225,6 +271,8 @@ def start_job(
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
+    max_output_tokens: int | None = None,
+    max_model_request_retries: int | None = None,
 ) -> dict[str, Any]:
     """Start a new delegated job (worker or readonly) with mechanical pre/post gates."""
     if role not in ("worker", "readonly"):
@@ -298,6 +346,8 @@ def start_job(
             "allow_opaque": bool(allow_opaque),
             "allow_non_git": bool(allow_non_git),
             "enforce_verify": bool(enforce_verify),
+            "max_output_tokens": max_output_tokens,
+            "max_model_request_retries": max_model_request_retries,
             "brief": brief.strip(),
             "native_session_id": None,
             "initial_snapshot": before.to_dict(),
@@ -334,6 +384,8 @@ def start_job(
                 round_dir=rdir,
                 timeout=timeout,
                 binary=binary,
+                max_output_tokens=max_output_tokens,
+                max_model_request_retries=max_model_request_retries,
             )
 
             after = capture_snapshot(exec_cwd, audit_logs=audit_list)
@@ -369,6 +421,7 @@ def start_job(
             job["last_error"] = None
             store.save_job(job)
         except Exception as exc:
+            _record_partial_edits(store, job, exec_cwd=exec_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc)
             raise
 
@@ -452,6 +505,8 @@ def reply_job(
                 round_dir=rdir,
                 timeout=timeout,
                 binary=use_binary,
+                max_output_tokens=job.get("max_output_tokens"),
+                max_model_request_retries=job.get("max_model_request_retries"),
             )
 
             after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
@@ -492,6 +547,7 @@ def reply_job(
             job["last_error"] = None
             store.save_job(job)
         except Exception as exc:
+            _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc)
             raise
 
@@ -582,6 +638,8 @@ def review_job(
                 round_dir=rdir,
                 timeout=timeout,
                 binary=binary,
+                max_output_tokens=job.get("max_output_tokens"),
+                max_model_request_retries=job.get("max_model_request_retries"),
             )
 
             after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
@@ -637,7 +695,8 @@ def review_job(
             job["last_error"] = None
             store.save_job(job)
         except Exception as exc:
-            _mark_error(store, job, exc)
+            # A fresh reviewer session must never replace the worker's resumable session.
+            _mark_error(store, job, exc, update_session=False)
             raise
 
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
@@ -679,6 +738,8 @@ def run_cycle(
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     worker_binary: str | None = None,
     reviewer_binary: str | None = None,
+    max_output_tokens: int | None = None,
+    max_model_request_retries: int | None = None,
 ) -> dict[str, Any]:
     """Automated Worker -> Mechanical Gate -> [Verify Gate] -> Independent Reviewer -> Auto-Fix loop.
 
@@ -721,6 +782,8 @@ def run_cycle(
             quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
+            max_output_tokens=max_output_tokens,
+            max_model_request_retries=max_model_request_retries,
         )
         active_job_id = step["job_id"]
 
