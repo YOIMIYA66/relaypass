@@ -1651,7 +1651,7 @@ def test_worktree_patch_cleared_when_reply_undoes_all_edits(tmp_path: Path, monk
     orig = "def add(a, b):\n    return a - b\n"
     (repo / "src" / "calc.py").write_bytes(orig.encode("utf-8"))
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "normalize lf"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-qm", "normalize lf"], check=True, capture_output=True)
     store = JobStore(tmp_path / "state")
     script = tmp_path / "wt_undo.json"
     script.write_text(
