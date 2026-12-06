@@ -161,12 +161,12 @@ def _recompute_credits(rounds: list[dict[str, Any]]) -> dict[str, Any]:
         bucket["rounds"] += 1
         bucket["duration_ms"] += int(r.get("duration_ms") or 0)
         c = r.get("credits")
-        if isinstance(c, (int, float)):
+        if isinstance(c, (int, float)) and not isinstance(c, bool):
             has_credits = True
             total_credits += float(c)
             bucket["credits"] = round(bucket["credits"] + float(c), 6)
         u = r.get("cost_usd")
-        if isinstance(u, (int, float)):
+        if isinstance(u, (int, float)) and not isinstance(u, bool):
             has_cost = True
             total_cost_usd += float(u)
             bucket["cost_usd"] = round(bucket["cost_usd"] + float(u), 6)
@@ -656,14 +656,29 @@ def review_job(
         )
 
     resolved_cwd = Path(job["cwd"]).resolve()
-    rev_backend_name = reviewer_backend or job["backend"]
+    stored_rev_backend = job.get("reviewer_backend") or job["backend"]
+    rev_backend_name = reviewer_backend or stored_rev_backend
+    same_rev_backend = reviewer_backend is None or rev_backend_name == stored_rev_backend
+    reviewer_model = (
+        reviewer_model
+        if reviewer_model is not None
+        else (job.get("reviewer_model") if same_rev_backend else None)
+    )
+    reviewer_effort = (
+        reviewer_effort
+        if reviewer_effort is not None
+        else (job.get("reviewer_effort") if same_rev_backend else None)
+    )
+    use_binary = binary
+    if use_binary is None and rev_backend_name == job["backend"]:
+        use_binary = job.get("binary")
     adapter = get_adapter(rev_backend_name)
     resolved_model, resolved_effort = adapter.resolve_model(
         reviewer_model,
         reviewer_effort,
         role="reviewer",
         allow_opaque=allow_opaque or bool(job.get("allow_opaque")),
-        binary=binary,
+        binary=use_binary,
     )
     audit_list = list(job.get("audit_logs") or [])
     deny_list = list(job.get("deny_globs") or [])
@@ -707,7 +722,7 @@ def review_job(
                 resume_session_id=None,  # Strictly zero-context fresh review!
                 round_dir=rdir,
                 timeout=timeout,
-                binary=binary,
+                binary=use_binary,
                 max_output_tokens=job.get("max_output_tokens"),
                 max_model_request_retries=job.get("max_model_request_retries"),
             )
@@ -722,6 +737,13 @@ def review_job(
                 allow_non_git=allow_non_git,
                 ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
+            if gate.touched_files:
+                init_files = (job.get("initial_snapshot") or {}).get("files") or {}
+                candidates = set(job.get("touched_files") or []) | set(gate.touched_files)
+                job["touched_files"] = sorted(
+                    f for f in candidates if init_files.get(f) != after.files.get(f)
+                )
+                _sync_worktree_patch(store, job, resolved_cwd)
             parsed = parse_turn_response(result.response_text, role="reviewer")
             rec = _save_round_artifacts(
                 rdir,
@@ -876,13 +898,14 @@ def run_cycle(
         )
         active_job_id = step["job_id"]
     if resume_job_id:
-        job = store.load_job(active_job_id)
-        job["reviewer_backend"] = reviewer_backend
-        job["reviewer_model"] = reviewer_model
-        job["reviewer_effort"] = reviewer_effort
-        job["max_fix_rounds"] = max_fixes
-        job["review"] = eff_review
-        store.save_job(job)
+        with store.hold_job(active_job_id, op="update_cycle"):
+            job = _reload_under_slot(store, active_job_id)
+            job["reviewer_backend"] = reviewer_backend
+            job["reviewer_model"] = reviewer_model
+            job["reviewer_effort"] = reviewer_effort
+            job["max_fix_rounds"] = max_fixes
+            job["review"] = eff_review
+            store.save_job(job)
 
     if step["state"] != "awaiting_review":
         return step

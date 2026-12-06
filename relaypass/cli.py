@@ -455,9 +455,21 @@ def main(argv: list[str] | None = None) -> int:
                 backend=merged["backend"],
                 model=merged["model"],
                 effort=merged["effort"],
-                reviewer_backend=merged["reviewer_backend"],
-                reviewer_model=merged["reviewer_model"],
-                reviewer_effort=merged["reviewer_effort"],
+                reviewer_backend=(
+                    args.reviewer_backend
+                    if args.reviewer_backend is not None or args.resume_job
+                    else merged["reviewer_backend"]
+                ),
+                reviewer_model=(
+                    args.reviewer_model
+                    if args.reviewer_model is not None or args.resume_job
+                    else merged["reviewer_model"]
+                ),
+                reviewer_effort=(
+                    args.reviewer_effort
+                    if args.reviewer_effort is not None or args.resume_job
+                    else merged["reviewer_effort"]
+                ),
                 job_id=args.job_id,
                 allow_globs=merged["allow"],
                 deny_globs=merged["deny"],

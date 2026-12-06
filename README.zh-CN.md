@@ -120,7 +120,7 @@ reviewer_backend = "qoder"
 reviewer_model = "<model>"
 ```
 
-在任意档位设置 `review = false`，或传入 `--no-review`，即可跳过独立复核。
+在任意档位设置 `review = false`，或传入 `--no-review`，即可跳过独立复核。由于 `--cwd` 下的项目 `.relaypass.toml` 会自动加载（且 `enforce_verify = true` 时会在本机执行 `verify_cmds`），对不可信外部仓库请显式传 `--config` 覆盖。
 
 ```bash
 # 查看合并后的生效配置
@@ -173,7 +173,7 @@ relaypass accept <job_id> --note "已检查并验收"
 | `2` | `need_input` | 代理发问，调用 `cycle --resume-job <id> --message "..."` 回复 |
 | `3` | `blocked` | 命中硬关卡，立即停止并向用户汇报 |
 | `4` | `review_failed` | 自动复修预算用尽后 Reviewer 仍判 `FAIL` |
-| `5` | `gate_failed` | 触发机械安全门禁——可直接执行 `relaypass revert <job_id>` 安全撤销改动 |
+| `5` | `gate_failed` / `revert_incomplete` | 触发机械安全门禁（可执行 `relaypass revert <job_id>` 安全撤销），或 `revert` 存在未能安全还原的项（查看 `revert.skipped`） |
 | `6` | `verify_failed` | 本地 `--enforce-verify` 验证命令在复修预算用尽后仍失败（已跳过 Reviewer 以省积分） |
 
 ---

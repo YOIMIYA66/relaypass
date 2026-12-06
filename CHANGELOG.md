@@ -2,6 +2,15 @@
 
 All notable changes to `relaypass` (formerly `agent-relay`) are documented in this file.
 
+## [0.4.1] - 2026-12-06
+
+### Fixed
+- **Reviewer `gate_failed` edit tracking**: `review_job` now merges unauthorized reviewer-touched files into `job["touched_files"]` (filtered against `initial_snapshot`) and syncs `changes.patch`, so `revert` never leaves reviewer edits behind and a subsequent `reply` cannot launder them past the mechanical gate.
+- **Reviewer config inheritance & locked resume updates**: `review_job` inherits persisted `reviewer_backend`, `reviewer_model`, and `reviewer_effort` from `job.json` (only inheriting model/effort when the backend matches, plus `binary` when matching the worker backend); `cycle --resume-job` no longer lets global config defaults overwrite stored reviewer settings and now wraps resume metadata writes in `store.hold_job`.
+- **Qoder error diagnostics & session resumability**: `QoderAdapter.parse_stream_json` extracts `result.errors` and `error_code` (and excludes `bool` from numeric checks), surfaces `errors` in `qoder_nonzero_exit` / `qoder_result_invalid` messages when `stderr` is empty, and only marks error sessions `resumable` when `init_count > 0` or `num_turns` is truthy.
+- **Process cleanup, revert resilience & adapter escaping**: `run_cli` and `run_verify_commands` now terminate child process trees on `BaseException` (e.g. `KeyboardInterrupt`), `run_cli` preserves partial `TimeoutExpired` output on secondary timeout, `_sha256_file` hashes symlink targets without dereferencing external files, `revert_touched_files` converts per-file `OSError` into `skipped` (`revert_incomplete`, exit `5`) and unstages worker `git add` on pre-existing unstaged dirty files, `JobStore` guards malformed `active.json` and cleans failed atomic write `.tmp` files, and `CodexAdapter.build_argv` encodes `model_reasoning_effort` with `json.dumps`.
+- **Docs**: listed `revert_incomplete` alongside `gate_failed` for exit code `5` in `README.md`, `README.zh-CN.md`, and `skills/relaypass/SKILL.md`, and documented the repo-local `.relaypass.toml` trust boundary (`--config` for untrusted repos).
+
 ## [0.4.0] - 2026-12-06
 
 ### Changed (Neutrality & Composable Workflows)

@@ -136,7 +136,7 @@ reviewer_backend = "qoder"
 reviewer_model = "<model>"
 ```
 
-Inspect resolved layers with `relaypass config show --cwd . --profile verify-only`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections. Set `review = false` in any profile, or pass `--no-review`, to skip independent review.
+Inspect resolved layers with `relaypass config show --cwd . --profile verify-only`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections. Set `review = false` in any profile, or pass `--no-review`, to skip independent review. Because repo-local `.relaypass.toml` is loaded automatically from `--cwd` (and `verify_cmds` execute locally when `enforce_verify = true`), pass an explicit `--config` file when targeting untrusted repositories.
 
 ### 3. Choose a Composable Workflow
 
@@ -217,7 +217,7 @@ relaypass accept <job_id> --note "Inspected and accepted"
 | `2` | `need_input` | Agent asked a question — call `cycle --resume-job <id> --message "..."` |
 | `3` | `blocked` | Hard gate encountered — **stop and escalate to the human user** |
 | `4` | `review_failed` | Independent reviewer returned `FAIL` after auto-fix budget exhausted |
-| `5` | `gate_failed` | Mechanical safety gate violated — run `relaypass revert <job_id>` to clean up safely |
+| `5` | `gate_failed` / `revert_incomplete` | Mechanical safety gate violated (run `relaypass revert <job_id>`), or `revert` could not safely restore every item (inspect `revert.skipped`) |
 | `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; reviewer skipped to save credits |
 
 ---
