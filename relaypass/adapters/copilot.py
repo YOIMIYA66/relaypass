@@ -13,6 +13,12 @@ from ..core import RelayError, RoundResult
 from ..process import run_cli
 from .base import BackendAdapter
 
+STRIP_ENV_VARS = frozenset({"COPILOT_SESSION_ID"})
+
+
+def _clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in STRIP_ENV_VARS}
+
 
 def _resolve_binary(explicit: str | None = None) -> str:
     cand = explicit or shutil.which("copilot")
@@ -94,7 +100,7 @@ class CopilotAdapter(BackendAdapter):
                 encoding="utf-8",
                 errors="replace",
                 stdin=subprocess.DEVNULL,
-                env=dict(os.environ),
+                env=_clean_env(),
                 timeout=20,
             )
             raw_ver = (r.stdout or r.stderr or "").strip()
@@ -151,6 +157,8 @@ class CopilotAdapter(BackendAdapter):
                 "shell(git commit)",
                 "--deny-tool",
                 "shell(git push)",
+                "--deny-tool",
+                "shell(git reset)",
             ]
         else:
             argv += ["--deny-tool", "write", "--deny-tool", "shell"]
@@ -191,13 +199,19 @@ class CopilotAdapter(BackendAdapter):
             argv,
             cwd=cwd,
             stdin_text=prompt,
-            env=dict(os.environ),
+            env=_clean_env(),
             timeout=timeout,
             stdout_path=round_dir / "stdout.jsonl",
             stderr_path=round_dir / "stderr.log",
         )
         if out.timed_out:
-            raise RelayError("copilot_timeout", f"copilot timed out after {timeout}s")
+            parsed = parse_copilot_jsonl(out.stdout)
+            sid = parsed["session_id"]
+            raise RelayError(
+                "copilot_timeout",
+                f"copilot timed out after {timeout}s",
+                details={"native_session_id": sid, "resumable": bool(sid)},
+            )
 
         parsed = parse_copilot_jsonl(out.stdout)
         if out.exit_code != 0:
@@ -205,10 +219,24 @@ class CopilotAdapter(BackendAdapter):
             raise RelayError(
                 "copilot_nonzero_exit",
                 f"copilot exited {out.exit_code}: {detail[:400]}",
-                details={"exit_code": out.exit_code, "errors": parsed["errors"]},
+                details={
+                    "exit_code": out.exit_code,
+                    "errors": parsed["errors"],
+                    "native_session_id": parsed["session_id"],
+                    "resumable": bool(parsed["session_id"]),
+                },
             )
-        if parsed["errors"] and not parsed["response_text"]:
-            raise RelayError("copilot_error", f"copilot reported errors: {'; '.join(parsed['errors'])[:400]}")
+        if parsed["errors"]:
+            raise RelayError(
+                "copilot_error",
+                f"copilot reported errors: {'; '.join(parsed['errors'])[:400]}",
+                details={"errors": parsed["errors"], "native_session_id": parsed["session_id"]},
+            )
+        if resume_session_id and parsed["session_id"] and parsed["session_id"] != resume_session_id:
+            raise RelayError(
+                "copilot_session_mismatch",
+                f"Expected resumed session {resume_session_id}, got {parsed['session_id']}",
+            )
 
         sid = parsed["session_id"] or resume_session_id
         warnings: list[str] = []

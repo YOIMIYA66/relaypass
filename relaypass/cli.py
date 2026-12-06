@@ -7,6 +7,7 @@ Exit codes:
   3 - `blocked` (hard gate reached; stop and escalate to the user)
   4 - `review_failed` (independent reviewer returned FAIL after auto-fix budget)
   5 - `gate_failed` (mechanical safety gate violation: scope/deny/commit/audit-log/non-git/reviewer-edit)
+  5 - `revert_incomplete` (one or more touched files could not be reverted safely)
   6 - `verify_failed` (local `--enforce-verify` command failed after auto-fix budget; reviewer skipped)
 """
 
@@ -40,6 +41,7 @@ STATE_EXIT_CODES: dict[str, int] = {
     "blocked": 3,
     "review_failed": 4,
     "gate_failed": 5,
+    "revert_incomplete": 5,
     "verify_failed": 6,
 }
 
@@ -50,6 +52,20 @@ class _RelayArgumentParser(argparse.ArgumentParser):
         raise RelayError("invalid_args", message)
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be an integer >= 1")
+    return number
+
+
+def _non_negative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be an integer >= 0")
+    return number
+
+
 def _read_text_arg(inline: str | None, file_path: str | None, label: str) -> str | None:
     if inline and file_path:
         raise RelayError("conflicting_args", f"Specify either --{label} or --{label}-file, not both")
@@ -57,7 +73,7 @@ def _read_text_arg(inline: str | None, file_path: str | None, label: str) -> str
         p = Path(file_path)
         if not p.is_file():
             raise RelayError("file_not_found", f"--{label}-file not found: {p}")
-        return p.read_text(encoding="utf-8")
+        return p.read_text(encoding="utf-8-sig")
     return inline
 
 
@@ -65,7 +81,7 @@ def _add_common_store_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--state-dir", type=Path, default=None, help="Override state/artifact directory")
     p.add_argument(
         "--max-concurrent",
-        type=int,
+        type=_positive_int,
         default=None,
         help=f"Maximum bounded parallel active delegated jobs (default: {DEFAULT_MAX_CONCURRENT})",
     )
@@ -120,19 +136,19 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--timeout",
-        type=int,
+        type=_positive_int,
         default=None,
         help=f"Per-round timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS})",
     )
     p.add_argument(
         "--max-output-tokens",
-        type=int,
+        type=_positive_int,
         default=None,
         help="Optional per-round model output-token budget passed through to backends that support it",
     )
     p.add_argument(
         "--max-model-request-retries",
-        type=int,
+        type=_non_negative_int,
         default=None,
         help="Optional model-request retry limit passed through to backends that support it",
     )
@@ -181,7 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_reply.add_argument("job_id", help="Job ID to continue")
     p_reply.add_argument("--message", default=None, help="Inline coordinator reply")
     p_reply.add_argument("--message-file", default=None, help="Path to UTF-8 reply message file")
-    p_reply.add_argument("--timeout", type=int, default=None)
+    p_reply.add_argument("--timeout", type=_positive_int, default=None)
     p_reply.add_argument("--binary", default=None, help="Explicit backend executable path")
 
     # review
@@ -193,7 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
     p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
     p_rev.add_argument("--allow-opaque", action=argparse.BooleanOptionalAction, default=None)
-    p_rev.add_argument("--timeout", type=int, default=None)
+    p_rev.add_argument("--timeout", type=_positive_int, default=None)
     p_rev.add_argument("--binary", default=None, help="Explicit reviewer executable path")
 
     # cycle
@@ -222,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Run --verify-cmd locally after worker finishes; auto-fix or exit 6 before invoking reviewer",
     )
-    p_cyc.add_argument("--max-fix-rounds", type=int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
+    p_cyc.add_argument("--max-fix-rounds", type=_non_negative_int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
     p_cyc.add_argument("--worker-binary", default=None)
     p_cyc.add_argument("--reviewer-binary", default=None)
 
@@ -234,7 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
     # jobs
     p_jobs = sub.add_parser("jobs", help="List recent jobs and active parallel slots")
     _add_common_store_args(p_jobs)
-    p_jobs.add_argument("--limit", type=int, default=30)
+    p_jobs.add_argument("--limit", type=_positive_int, default=30)
 
     # accept
     p_acc = sub.add_parser("accept", help="Mark a job accepted after Coordinator 2nd review & commit")
@@ -446,7 +462,9 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 use_worktree=bool(merged["worktree"]),
                 quiet=bool(merged["quiet"]),
-                max_fix_rounds=int(merged["max_fix_rounds"]),
+                max_fix_rounds=(
+                    None if args.resume_job and args.max_fix_rounds is None else int(merged["max_fix_rounds"])
+                ),
                 timeout=int(merged["timeout"]),
                 worker_binary=args.worker_binary,
                 reviewer_binary=args.reviewer_binary,

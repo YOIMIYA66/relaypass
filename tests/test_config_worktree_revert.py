@@ -367,3 +367,24 @@ def test_config_show_reports_invalid_config_as_json_error(tmp_path: Path, capsys
     rc, out = _run_cli(["config", "show", "--config", str(cfg)], capsys)
     assert rc == 1
     assert out["error"]["code"] == "config_unknown_key"
+
+
+def test_missing_relaypass_config_env_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    missing = tmp_path / "missing-global.toml"
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(missing))
+
+    with pytest.raises(RelayError) as exc:
+        resolve_config()
+
+    assert exc.value.code == "config_not_found"
+    assert exc.value.message == f"RELAYPASS_CONFIG file not found: {missing.resolve()}"
+
+
+def test_missing_default_global_config_remains_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("RELAYPASS_CONFIG", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home-without-config"))
+
+    bundle = resolve_config()
+
+    assert bundle["loaded_files"] == []
+    assert bundle["resolved"]["deny"] == []

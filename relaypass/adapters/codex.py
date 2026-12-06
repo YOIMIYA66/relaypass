@@ -216,7 +216,13 @@ class CodexAdapter(BackendAdapter):
             stderr_path=round_dir / "stderr.log",
         )
         if out.timed_out:
-            raise RelayError("codex_timeout", f"codex exec timed out after {timeout}s")
+            parsed = parse_codex_jsonl(out.stdout)
+            sid = parsed["session_id"]
+            raise RelayError(
+                "codex_timeout",
+                f"codex exec timed out after {timeout}s",
+                details={"native_session_id": sid, "resumable": bool(sid)},
+            )
 
         parsed = parse_codex_jsonl(out.stdout)
         response_text = parsed["response_text"]
@@ -228,10 +234,24 @@ class CodexAdapter(BackendAdapter):
             raise RelayError(
                 "codex_nonzero_exit",
                 f"codex exited {out.exit_code}: {detail[:400]}",
-                details={"exit_code": out.exit_code, "errors": parsed["errors"]},
+                details={
+                    "exit_code": out.exit_code,
+                    "errors": parsed["errors"],
+                    "native_session_id": parsed["session_id"],
+                    "resumable": bool(parsed["session_id"]),
+                },
             )
-        if parsed["errors"] and not response_text:
-            raise RelayError("codex_error", f"codex reported errors: {'; '.join(parsed['errors'])[:400]}")
+        if parsed["errors"]:
+            raise RelayError(
+                "codex_error",
+                f"codex reported errors: {'; '.join(parsed['errors'])[:400]}",
+                details={"errors": parsed["errors"], "native_session_id": parsed["session_id"]},
+            )
+        if resume_session_id and parsed["session_id"] and parsed["session_id"] != resume_session_id:
+            raise RelayError(
+                "codex_session_mismatch",
+                f"Expected resumed session {resume_session_id}, got {parsed['session_id']}",
+            )
 
         sid = parsed["session_id"] or resume_session_id
         warnings: list[str] = []

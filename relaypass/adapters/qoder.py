@@ -390,7 +390,14 @@ class QoderAdapter(BackendAdapter):
             stderr_path=round_dir / "stderr.log",
         )
         if out.timed_out:
-            raise RelayError("qoder_timeout", f"qodercli timed out after {timeout}s")
+            parsed = parse_stream_json(out.stdout)
+            raw_sid = parsed.get("session_id")
+            sid = raw_sid if isinstance(raw_sid, str) and UUID_RE.fullmatch(raw_sid) else None
+            raise RelayError(
+                "qoder_timeout",
+                f"qodercli timed out after {timeout}s",
+                details={"native_session_id": sid, "resumable": bool(sid)},
+            )
 
         parsed = parse_stream_json(out.stdout)
         warnings: list[str] = []
@@ -449,7 +456,7 @@ class QoderAdapter(BackendAdapter):
         transcript_path: str | None = None
         verified_effort: str | None = None
         native_keys = list(parsed["model_usage_keys"])
-        if sid:
+        if sid and UUID_RE.fullmatch(sid):
             tp = _find_transcript(sid)
             if tp is not None:
                 transcript_path = str(tp)

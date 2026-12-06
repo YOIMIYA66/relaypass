@@ -317,6 +317,33 @@ def test_windows_cmd_launcher_smoke(tmp_path: Path):
     assert data["jobs"] == []
 
 
+def test_windows_cmd_launcher_ignores_shadowing_cwd_package(tmp_path: Path):
+    cmd = Path(__file__).resolve().parents[1] / "bin" / "relaypass.cmd"
+    if os.name != "nt" or not cmd.is_file():
+        pytest.skip("Windows launcher test only applies on Windows")
+    shadow_cwd = tmp_path / "shadow workspace"
+    shadow_package = shadow_cwd / "relaypass"
+    shadow_package.mkdir(parents=True)
+    (shadow_package / "__init__.py").write_text("raise RuntimeError('shadow package imported')\n", encoding="utf-8")
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    env["RELAYPASS_PYTHON"] = sys.executable
+
+    result = subprocess.run(
+        [str(cmd), "--version"],
+        cwd=shadow_cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("relaypass ")
+    assert "shadow package imported" not in result.stderr
+
+
 def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
@@ -420,6 +447,41 @@ def test_cycle_enforce_verify_autofix_exit6_and_stderr_progress(
     assert res2["rounds_count"] == 1
     assert res2["last_review"] is None
     assert cap2.err == ""
+
+
+def test_brief_file_utf8_bom_is_stripped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    state = tmp_path / "state"
+    brief_file = tmp_path / "brief.txt"
+    brief_file.write_bytes(b"\xef\xbb\xbfFix add()\n")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: ok"}),
+    )
+
+    rc, result = _run_cli(
+        [
+            "start",
+            "--quiet",
+            "--state-dir",
+            str(state),
+            "--cwd",
+            str(repo),
+            "--backend",
+            "fake",
+            "--brief-file",
+            str(brief_file),
+        ],
+        capsys,
+    )
+
+    assert rc == 0
+    brief = JobStore(state).load_job(result["job_id"])["brief"]
+    assert brief == "Fix add()"
+    assert not brief.startswith("\ufeff")
 
 
 def test_utf8_json_output_under_restricted_encoding_streams(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -568,6 +630,15 @@ def test_invalid_cli_args_return_exit1_json_invalid_args_not_exit2(tmp_path: Pat
         ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--bogus"],  # unknown flag
         ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--max-fix-rounds", "abc"],  # bad int
         ["jobs", "--limit", "abc"],
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--timeout", "0"],
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--timeout", "-1"],
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--max-output-tokens", "0"],
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--max-output-tokens", "-1"],
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--max-fix-rounds", "-1"],
+        ["cycle", "--cwd", str(tmp_path), "--brief", "x", "--max-model-request-retries", "-1"],
+        ["jobs", "--max-concurrent", "0"],
+        ["jobs", "--limit", "0"],
+        ["jobs", "--limit", "-1"],
         ["status"],  # missing positional job_id
     ]
     for argv in bad_argvs:
@@ -794,6 +865,25 @@ def test_verify_gate_holds_admin_job_slot(tmp_path: Path, monkeypatch: pytest.Mo
     assert store.get_active_slot("j-verify-slot") is None
 
 
+def test_cli_resume_defers_max_fix_rounds_unless_explicitly_overridden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    captured: list[int | None] = []
+
+    def fake_run_cycle(store, **kwargs):
+        captured.append(kwargs["max_fix_rounds"])
+        return {"state": "awaiting_review"}
+
+    monkeypatch.setattr("relaypass.cli.run_cycle", fake_run_cycle)
+    base = ["cycle", "--state-dir", str(tmp_path / "state"), "--resume-job", "job-1", "--message", "continue"]
+
+    rc, _ = _run_cli(base, capsys)
+    assert rc == 0
+    rc_override, _ = _run_cli(base + ["--max-fix-rounds", "0"], capsys)
+    assert rc_override == 0
+    assert captured == [None, 0]
+
+
 def test_resume_cycle_reuses_stored_reviewer_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -1012,7 +1102,7 @@ def test_failed_round_preserves_session_and_partial_edits_for_resume_and_revert(
     runner_mod.cancel_job(store, job_id="j-wt", reason="cleanup")
 
 
-def test_revert_with_skipped_files_is_incomplete(tmp_path: Path):
+def test_revert_with_skipped_files_is_incomplete(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     repo = tmp_path / "repo"
     _init_repo(repo)
     store = JobStore(tmp_path / "state")
@@ -1031,8 +1121,9 @@ def test_revert_with_skipped_files_is_incomplete(tmp_path: Path):
         "rounds": [],
     })
 
-    result = runner_mod.revert_job(store, job_id="j-incomplete")
+    rc, result = _run_cli(["revert", "--state-dir", str(tmp_path / "state"), "j-incomplete"], capsys)
 
+    assert rc == 5
     assert result["state"] == "revert_incomplete"
     assert result["revert"]["restored"] == []
     assert result["revert"]["skipped"] == ["src/calc.py (pre-existing dirty file without backup)"]

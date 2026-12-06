@@ -172,6 +172,8 @@ def resolve_config(
         candidates.append(cp)
     else:
         gpath = default_global_config_path()
+        if os.environ.get("RELAYPASS_CONFIG") and not gpath.is_file():
+            raise RelayError("config_not_found", f"RELAYPASS_CONFIG file not found: {gpath}")
         if gpath.is_file():
             candidates.append(gpath)
         if cwd is not None:

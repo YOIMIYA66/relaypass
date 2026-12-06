@@ -144,6 +144,9 @@ class ClaudeAdapter(BackendAdapter):
             "-p",
             "--output-format",
             "json",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
             "--permission-mode",
             perm_mode,
             "--tools",
@@ -193,7 +196,13 @@ class ClaudeAdapter(BackendAdapter):
             stderr_path=round_dir / "stderr.log",
         )
         if out.timed_out:
-            raise RelayError("claude_timeout", f"claude timed out after {timeout}s")
+            parsed = parse_claude_json(out.stdout)
+            sid = parsed["session_id"]
+            raise RelayError(
+                "claude_timeout",
+                f"claude timed out after {timeout}s",
+                details={"native_session_id": sid, "resumable": bool(sid)},
+            )
 
         parsed = parse_claude_json(out.stdout)
         if out.exit_code != 0 or parsed["is_error"]:

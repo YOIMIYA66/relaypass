@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 from relaypass.adapters import get_adapter
+from relaypass.adapters import claude as claude_mod
+from relaypass.adapters import codex as codex_mod
+from relaypass.adapters import copilot as copilot_mod
 from relaypass.adapters import qoder as qoder_mod
 from relaypass.adapters.claude import ClaudeAdapter, parse_claude_json
 from relaypass.adapters.codex import CodexAdapter, parse_codex_jsonl
@@ -185,6 +188,8 @@ def test_codex_claude_copilot_argv_and_parsers(tmp_path: Path):
     )
     assert "--permission-mode" in cl_argv and "dontAsk" in cl_argv
     assert "--disallowed-tools" in cl_argv and "Edit,Write" in cl_argv
+    assert cl_argv[cl_argv.index("--setting-sources") + 1] == ""
+    assert "--strict-mcp-config" in cl_argv
     assert "--resume" in cl_argv and "sess-abc" in cl_argv
 
     clp = parse_claude_json(
@@ -202,6 +207,7 @@ def test_codex_claude_copilot_argv_and_parsers(tmp_path: Path):
         resume_session_id="cop-77",
     )
     assert "--deny-tool" in cop_argv and "write" in cop_argv
+    assert "shell(git reset)" in cop_argv
     assert "--resume=cop-77" in cop_argv
 
     cop_p = parse_copilot_jsonl(
@@ -458,3 +464,226 @@ def test_qoder_nonzero_exit_preserves_native_session_id_details(tmp_path: Path, 
     assert err_bad.code == "qoder_nonzero_exit"
     assert err_bad.details["native_session_id"] is None
     assert err_bad.details["resumable"] is False
+
+
+@pytest.mark.parametrize(
+    "module,adapter,stdout,sid,error_code",
+    [
+        (
+            qoder_mod,
+            qoder_mod.QoderAdapter(),
+            json.dumps({
+                "type": "system",
+                "subtype": "init",
+                "session_id": "11111111-2222-3333-4444-555555555555",
+            }),
+            "11111111-2222-3333-4444-555555555555",
+            "qoder_timeout",
+        ),
+        (
+            codex_mod,
+            CodexAdapter(),
+            json.dumps({"type": "thread.started", "thread_id": "thr-timeout"}),
+            "thr-timeout",
+            "codex_timeout",
+        ),
+        (
+            claude_mod,
+            ClaudeAdapter(),
+            json.dumps({"type": "system", "session_id": "claude-timeout"}),
+            "claude-timeout",
+            "claude_timeout",
+        ),
+        (
+            copilot_mod,
+            CopilotAdapter(),
+            json.dumps({"type": "session.start", "sessionId": "copilot-timeout"}),
+            "copilot-timeout",
+            "copilot_timeout",
+        ),
+    ],
+    ids=["qoder", "codex", "claude", "copilot"],
+)
+def test_timeout_preserves_native_session_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module,
+    adapter,
+    stdout: str,
+    sid: str,
+    error_code: str,
+):
+    monkeypatch.setattr(module, "_resolve_binary", lambda explicit=None: "backend.CMD")
+    monkeypatch.setattr(
+        module,
+        "run_cli",
+        lambda *a, **kw: RunOutput(exit_code=0, stdout=stdout, stderr="", duration_ms=5, timed_out=True),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="default",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=1,
+        )
+
+    assert exc.value.code == error_code
+    assert exc.value.details == {"native_session_id": sid, "resumable": True}
+
+
+@pytest.mark.parametrize(
+    "module,adapter,sid,clean_stdout,error_stdout,prefix",
+    [
+        (
+            codex_mod,
+            CodexAdapter(),
+            "thr-errors",
+            "\n".join([
+                json.dumps({"type": "thread.started", "thread_id": "thr-errors"}),
+                json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}}),
+            ]),
+            "\n".join([
+                json.dumps({"type": "thread.started", "thread_id": "thr-errors"}),
+                json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}}),
+                json.dumps({"type": "turn.failed", "error": {"message": "upstream failed"}}),
+            ]),
+            "codex",
+        ),
+        (
+            copilot_mod,
+            CopilotAdapter(),
+            "cop-errors",
+            "\n".join([
+                json.dumps({"type": "session.start", "sessionId": "cop-errors"}),
+                json.dumps({"type": "assistant.message", "data": {"content": "partial"}}),
+            ]),
+            "\n".join([
+                json.dumps({"type": "session.start", "sessionId": "cop-errors"}),
+                json.dumps({"type": "assistant.message", "data": {"content": "partial"}}),
+                json.dumps({"type": "error", "message": "upstream failed"}),
+            ]),
+            "copilot",
+        ),
+    ],
+    ids=["codex", "copilot"],
+)
+def test_codex_copilot_errors_preserve_session_and_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module,
+    adapter,
+    sid: str,
+    clean_stdout: str,
+    error_stdout: str,
+    prefix: str,
+):
+    monkeypatch.setattr(module, "_resolve_binary", lambda explicit=None: "backend.CMD")
+
+    def invoke(stdout: str, *, exit_code: int = 0, resume_session_id: str | None = None) -> RelayError:
+        monkeypatch.setattr(
+            module,
+            "run_cli",
+            lambda *a, **kw: RunOutput(exit_code=exit_code, stdout=stdout, stderr="failed", duration_ms=5),
+        )
+        with pytest.raises(RelayError) as exc:
+            adapter.run_round(
+                prompt="work",
+                cwd=tmp_path,
+                role="worker",
+                model="default",
+                effort=None,
+                resume_session_id=resume_session_id,
+                round_dir=tmp_path,
+                timeout=1,
+            )
+        return exc.value
+
+    nonzero = invoke(clean_stdout, exit_code=1)
+    assert nonzero.code == f"{prefix}_nonzero_exit"
+    assert nonzero.details["native_session_id"] == sid
+    assert nonzero.details["resumable"] is True
+
+    explicit = invoke(error_stdout)
+    assert explicit.code == f"{prefix}_error"
+    assert explicit.details == {"errors": ["upstream failed"], "native_session_id": sid}
+
+    mismatch = invoke(clean_stdout, resume_session_id="expected-session")
+    assert mismatch.code == f"{prefix}_session_mismatch"
+
+
+def test_qoder_malformed_session_skips_transcript_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    adapter = qoder_mod.QoderAdapter()
+    lookups: list[str] = []
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(qoder_mod, "_find_transcript", lambda sid: lookups.append(sid))
+    monkeypatch.setattr(
+        qoder_mod,
+        "run_cli",
+        lambda *a, **kw: RunOutput(
+            exit_code=0,
+            stdout=_worker_success_stdout("../not-a-uuid"),
+            stderr="",
+            duration_ms=5,
+        ),
+    )
+
+    result = adapter.run_round(
+        prompt="work",
+        cwd=tmp_path,
+        role="worker",
+        model="GLM-5.4",
+        effort=None,
+        resume_session_id=None,
+        round_dir=tmp_path,
+        timeout=1,
+    )
+
+    assert result.native_session_id == "../not-a-uuid"
+    assert lookups == []
+    assert any("Unexpected or missing Qoder session_id" in warning for warning in result.warnings)
+
+
+def test_qoder_timeout_rejects_malformed_native_session_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    adapter = qoder_mod.QoderAdapter()
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(
+        qoder_mod,
+        "run_cli",
+        lambda *a, **kw: RunOutput(
+            exit_code=0,
+            stdout=json.dumps({"type": "system", "subtype": "init", "session_id": "../not-a-uuid"}),
+            stderr="",
+            duration_ms=5,
+            timed_out=True,
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=1,
+        )
+
+    assert exc.value.code == "qoder_timeout"
+    assert exc.value.details == {"native_session_id": None, "resumable": False}
+
+
+def test_copilot_environment_strips_inherited_session(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("COPILOT_SESSION_ID", "inherited-session")
+    monkeypatch.setenv("RELAYPASS_TEST_ENV", "preserved")
+
+    env = copilot_mod._clean_env()
+
+    assert "COPILOT_SESSION_ID" not in env
+    assert env["RELAYPASS_TEST_ENV"] == "preserved"
