@@ -57,6 +57,23 @@
 
 ## 快速安装与上手
 
+### 一键复制给 AI 自动安装
+
+直接复制以下提示词发给 **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI**，即可自动完成安装、注册通用 Skill 与只读探测：
+
+```text
+请帮我在本机安装并验证 YOIMIYA66/relaypass：
+
+1. 先检查环境：`git --version` 与 Python `3.11+`（`python --version` 或 `py -3 --version`）。
+2. 将 `https://github.com/YOIMIYA66/relaypass.git` 克隆到合适的本地目录（如目录不明确请先向我确认）。
+3. 执行 `pip install -e .` 安装（纯 Python 标准库、零第三方依赖）；或在 Windows 上将 `<clone-dir>\bin` 加入用户 `PATH`（直接调用 `bin\relaypass.cmd`，必要时用 `RELAYPASS_PYTHON` 指定解释器）。
+4. 复制 `skills/relaypass/SKILL.md` 到 `~/.agents/skills/relaypass/SKILL.md`，完成跨工具通用 Agent Skill 注册。
+5. 运行只读校验：`relaypass --version` 与 `relaypass probe`，并向我汇报本机已就绪的官方 CLI（`qodercli` / `codex` / `claude` / `copilot`）。
+6. 安全边界：不要消耗任何模型额度，不要改动现有官方 CLI 的登录态或 Token；如需新建 `~/.config/relaypass/config.toml` 或项目 `.relaypass.toml`，请先征得我确认。
+```
+
+### 手动安装
+
 ```bash
 git clone https://github.com/YOIMIYA66/relaypass.git
 cd relaypass

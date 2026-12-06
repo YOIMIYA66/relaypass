@@ -57,6 +57,21 @@ Modern AI engineering rarely uses just one model: you plan with a Coordinator (e
 
 ## Installation
 
+### One-Click AI Install Prompt
+
+Copy and paste into **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI** to install, register the Skill, and run read-only verification automatically:
+
+```text
+Please install and verify YOIMIYA66/relaypass on my machine:
+
+1. Check prerequisites: `git --version` and Python `3.11+` (`python --version` or `py -3 --version`).
+2. Clone `https://github.com/YOIMIYA66/relaypass.git` into a suitable local directory (ask me first if the destination is unclear).
+3. Install with `pip install -e .` (zero third-party dependencies — stdlib only), OR on Windows add `<clone-dir>\bin` to User `PATH` (`bin\relaypass.cmd`; optionally pin Python via `RELAYPASS_PYTHON`).
+4. Register the vendor-neutral Agent Skill by copying `skills/relaypass/SKILL.md` to `~/.agents/skills/relaypass/SKILL.md`.
+5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`qodercli`, `codex`, `claude`, `copilot`) are available.
+6. Guardrails: do NOT spend model credits, do NOT modify existing CLI login tokens, and ask me before creating `~/.config/relaypass/config.toml` or `.relaypass.toml`.
+```
+
 ### Option 1: Editable Python Install (Windows / macOS / Linux)
 
 ```bash
