@@ -212,6 +212,26 @@ def capture_snapshot(
     )
 
 
+def find_nonfile_drift(cwd: Path, baseline: dict[str, Any]) -> list[str]:
+    """Return remaining git metadata and protected audit-log drift from a stored baseline."""
+    drift: list[str] = []
+    if _is_git_repo(cwd):
+        if "index_flags" in baseline:
+            before_flags = dict(baseline.get("index_flags") or {})
+            after_flags = _git_index_flags(cwd)
+            hidden = sorted(k for k in set(before_flags) | set(after_flags) if before_flags.get(k) != after_flags.get(k))
+            if hidden:
+                drift.append(f"Git index assume-unchanged/skip-worktree flags still differ from baseline: {', '.join(hidden[:10])}")
+        if "exclude_hash" in baseline and baseline.get("exclude_hash") != _git_path_hash(cwd, "info/exclude"):
+            drift.append("Git exclude file (.git/info/exclude) still differs from baseline")
+        if baseline.get("config_hash") is not None and baseline.get("config_hash") != _git_config_hash(cwd):
+            drift.append("Git config file (.git/config/config.worktree) still differs from baseline")
+    for rel, before_hash in (baseline.get("audit_logs") or {}).items():
+        if before_hash != _sha256_file(cwd / rel):
+            drift.append(f"Protected audit log still differs from baseline: {rel}")
+    return drift
+
+
 def filter_peer_delta(
     touched: list[str],
     *,
@@ -661,6 +681,16 @@ def _in_git_head(cwd: Path, rel: str) -> bool:
     return r.returncode == 0 and bool(r.stdout.strip("\0"))
 
 
+def _parent_within_cwd(cwd: Path, target: Path) -> bool:
+    root = cwd.resolve()
+    anc = target.parent
+    while not anc.exists() and not anc.is_symlink():
+        if anc == anc.parent:
+            return False
+        anc = anc.parent
+    return anc.resolve().is_relative_to(root)
+
+
 def revert_touched_files(
     cwd: Path,
     touched_files: list[str],
@@ -678,8 +708,8 @@ def revert_touched_files(
         cur_head = _git_head(cwd)
         if cur_head and cur_head != init_head:
             skipped.append(
-                f"HEAD changed since job start ({init_head[:12]} -> {cur_head[:12]}); "
-                "refusing automatic git reset — inspect git log and reset manually"
+                f"HEAD changed since job start ({init_head[:12]} -> {cur_head[:12]}); automatic git reset skipped "
+                "(inspect git log and reset manually; uncommitted files checked against current HEAD)"
             )
 
     if not touched_files:
@@ -696,6 +726,9 @@ def revert_touched_files(
     for raw in touched_files:
         rel = _norm_rel(raw)
         target = cwd / rel
+        if not _parent_within_cwd(cwd, target):
+            skipped.append(f"{rel} (parent path escapes workspace via symlink)")
+            continue
         if rel in init_files:
             # File was already dirty/untracked before this job started: restore from pre-job backup.
             binfo = backup_manifest.get(rel)

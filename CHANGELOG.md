@@ -2,7 +2,7 @@
 
 All notable changes to `relaypass` (formerly `agent-relay`) are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-06
 
 ### Changed (Neutrality & Composable Workflows)
 - **Strict vendor and model neutrality**: removed built-in `backend="qoder"` default (fail-closed `backend_required` when omitted/unconfigured), removed `QoderAdapter` `ROLE_DEFAULTS`, `MODEL_DEFAULT_EFFORT`, and `probe().recommended` (fail-closed `qoder_model_required` unless `--allow-opaque`), ordered real backends alphabetically (`claude`, `codex`, `copilot`, `qoder`), and removed vendor-specific pairing tables and prescribed review dogma from docs, `skills/relaypass/SKILL.md`, and workflow diagrams.
@@ -14,10 +14,10 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 - **Strict CLI & TOML contracts**: invalid CLI arguments exit `1` with JSON `invalid_args` (never colliding with exit `2` `need_input`), enforced positive/non-negative CLI numeric bounds, UTF-8 BOM stripping on `--brief-file`, fail-closed `RELAYPASS_CONFIG` when missing, and strict TOML scalar/section validation.
 
 ### Fixed (Security, Gates & Cross-Platform Hardening)
-- **Cumulative multi-turn gate enforcement**: `reply_job` now evaluates non-file invariants (`HEAD`, git index flags, `.git/info/exclude`, `.git/config`, protected audit logs) and cumulative job-attributable `touched_files` against `initial_snapshot` (blocking violation/commit laundering across replies while allowing genuine cleanups to pass); `review_job` refuses `gate_failed` jobs (`job_gate_failed`).
+- **Cumulative multi-turn gate enforcement**: `reply_job` advances a compact per-clean-turn `gate_baseline` for non-file invariants (`HEAD`, git index flags, `.git/info/exclude`, `.git/config`, protected audit logs), so legitimate human git operations during a clean `NEED_INPUT` pause do not cause false failures while baselines pinned by `gate_failed`/`error` still block violation laundering. File scope remains cumulative against `initial_snapshot`, and `rounds[].gate.touched_files` on `reply` rounds explicitly records cumulative job-attributable files; `review_job` refuses `gate_failed` jobs (`job_gate_failed`).
 - **Git config & exclude tampering**: `.git/config` (and `config.worktree`) hashes are checked alongside `.git/info/exclude`, `assume-unchanged`/`skip-worktree` flags, and ignored files matching `--deny`.
-- **Safe Windows launcher**: `bin/relaypass.cmd` invokes Python 3.11+ with `-P` and no trailing-semicolon `PYTHONPATH`, preventing CWD stdlib shadowing (`secrets.py`, `json.py`, etc.).
-- **Safe revert & worktree patch hygiene**: `revert_job` rejects terminal jobs (`accepted`, `cancelled`, `reverted`), reports `revert_incomplete` (exit `5`) when `HEAD` changed since job start instead of claiming `reverted`, avoids following/overwriting symlinks in backups and restores, and removes stale `changes.patch` when cumulative diffs return to empty.
+- **Safe Windows launcher**: `bin/relaypass.cmd` invokes Python 3.11+ with `-P`, sets `NoDefaultCurrentDirectoryInExePath=1` to prevent CWD `python.exe`/`python.bat` lookup, and uses no trailing-semicolon `PYTHONPATH`, preventing CWD stdlib shadowing (`secrets.py`, `json.py`, etc.).
+- **Safe revert & worktree patch hygiene**: `revert_job` rejects terminal jobs (`accepted`, `cancelled`, `reverted`), reports `revert_incomplete` (exit `5`) when `HEAD` or other protected non-file state still differs from its baseline instead of claiming `reverted`, checks parent-directory symlink containment before restores, avoids following/overwriting symlinks in backups and restores, and removes stale `changes.patch` when cumulative diffs return to empty with `OSError`-safe unlink handling for transient Windows locks.
 - **Concurrency, process cleanup & adapter isolation**: cross-platform kernel-guarded lockfiles (`msvcrt` / `fcntl`), Win32 Job Object + POSIX process-group verification cleanup, Windows 64-bit `pid_alive` handles, slot-locked `run_cycle` state writes (`verify_failed` / `completed`), disjoint-allow parallel peer delta isolation, dynamic prompt fencing, template-echo verdict rejection, symlink-safe `git_diff_excerpt`, `--literal-pathspecs`, and `--setting-sources ""` / `--strict-mcp-config` on Claude Code.
 
 ## [0.3.0] - 2026-12-02

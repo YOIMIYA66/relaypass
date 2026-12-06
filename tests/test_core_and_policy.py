@@ -828,3 +828,24 @@ def test_revert_unlinks_worker_symlink_instead_of_writing_outside_repo(tmp_path:
     assert outside.read_text(encoding="utf-8") == "keep-me\n"
     assert not dirty.is_symlink()
     assert dirty.read_text(encoding="utf-8") == "pre-job dirty\n"
+
+
+def test_revert_skips_parent_directory_symlink_escaping_workspace(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    before = capture_snapshot(repo)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    external_target = outside / "app.py"
+    external_target.write_text("external-keep\n", encoding="utf-8")
+
+    (repo / "src").rename(repo / "src-original")
+    try:
+        (repo / "src").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable without elevated privileges")
+
+    outcome = revert_touched_files(repo, ["src/app.py"], before.to_dict())
+
+    assert outcome["skipped"] == ["src/app.py (parent path escapes workspace via symlink)"]
+    assert external_target.read_text(encoding="utf-8") == "external-keep\n"

@@ -1624,6 +1624,109 @@ def test_reply_and_review_cannot_launder_prior_violations_and_allow_clean_restor
     assert any("HEAD changed since job start" in s for s in rev["revert"]["skipped"])
 
 
+def test_human_git_ops_during_clean_need_input_do_not_poison_reply_but_worker_commit_still_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "human_git_ops.json"
+    script.write_text(
+        json.dumps([
+            {
+                "session_id": "s-human-git",
+                "response": "Question?\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: proceed?",
+            },
+            {"expect_resume": True, "response": "Clean reply.\nRELAY_STATUS: DONE"},
+            {
+                "expect_resume": True,
+                "writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"},
+                "git_commit": "sneaky worker commit",
+                "response": "Committed.\nRELAY_STATUS: DONE",
+            },
+            {"expect_resume": True, "response": "No-op follow-up.\nRELAY_STATUS: DONE"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    r1 = runner_mod.start_job(
+        store, cwd=repo, brief="Fix", backend="fake", job_id="j-human-git", allow_globs=["src/**"], quiet=True
+    )
+    assert r1["state"] == "need_input"
+    assert "files" not in store.load_job("j-human-git")["gate_baseline"]
+
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Human"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "--allow-empty", "-m", "human"],
+        check=True,
+        capture_output=True,
+    )
+
+    r2 = runner_mod.reply_job(store, job_id="j-human-git", message="Proceed", quiet=True)
+    assert r2["state"] == "awaiting_review"
+    assert r2["last_round"]["gate"]["passed"] is True
+    assert r2["last_round"]["gate"]["touched_files"] == []
+
+    r3 = runner_mod.reply_job(store, job_id="j-human-git", message="Continue", quiet=True)
+    assert r3["state"] == "gate_failed"
+    assert any("Unauthorized git commit" in v for v in r3["last_round"]["gate"]["violations"])
+
+    r4 = runner_mod.reply_job(store, job_id="j-human-git", message="No-op", quiet=True)
+    assert r4["state"] == "gate_failed"
+    assert any("Unauthorized git commit" in v for v in r4["last_round"]["gate"]["violations"])
+    assert r4["last_round"]["gate"]["head_before"] == r3["last_round"]["gate"]["head_before"]
+
+
+def test_revert_reports_incomplete_on_remaining_git_config_drift_until_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from relaypass.adapters.fake import FakeAdapter
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    config_path = repo / ".git" / "config"
+    original_config = config_path.read_bytes()
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "s-config-drift", "response": "Done.\nRELAY_STATUS: DONE"}),
+    )
+    original_run_round = FakeAdapter.run_round
+
+    def tamper_config(self, **kwargs):
+        subprocess.run(
+            ["git", "-C", str(kwargs["cwd"]), "config", "core.excludesFile", str(tmp_path / "hidden-ignore")],
+            check=True,
+            capture_output=True,
+        )
+        return original_run_round(self, **kwargs)
+
+    monkeypatch.setattr(FakeAdapter, "run_round", tamper_config)
+    started = runner_mod.start_job(
+        store, cwd=repo, brief="Fix", backend="fake", job_id="j-config-drift", allow_globs=["src/**"], quiet=True
+    )
+    assert started["state"] == "gate_failed"
+    assert started["touched_files"] == []
+    assert any(".git/config" in v for v in started["last_round"]["gate"]["violations"])
+
+    first = runner_mod.revert_job(store, job_id="j-config-drift", reason="cleanup")
+    assert first["state"] == "revert_incomplete"
+    assert any(".git/config" in item for item in first["revert"]["skipped"])
+
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "--unset-all", "core.excludesFile"],
+        check=True,
+        capture_output=True,
+    )
+    config_path.write_bytes(original_config)
+    assert config_path.read_bytes() == original_config
+
+    second = runner_mod.revert_job(store, job_id="j-config-drift", reason="cleanup after manual restore")
+    assert second["state"] == "reverted"
+    assert second["revert"]["skipped"] == []
+
+
 def test_revert_refuses_terminal_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -1683,7 +1786,17 @@ def test_start_persists_profile_review_false_for_cycle_resume(
     state = tmp_path / "state"
     _init_repo(repo)
     cfg = tmp_path / "cfg.toml"
-    cfg.write_text('[defaults]\nbackend = "fake"\nreview = false\nmax_fix_rounds = 0\n', encoding="utf-8")
+    cfg.write_text(
+        '[defaults]\n'
+        'backend = "fake"\n'
+        'review = false\n'
+        'max_fix_rounds = 0\n'
+        'enforce_verify = true\n'
+        'reviewer_backend = "fake"\n'
+        'reviewer_model = "m-rev"\n'
+        'reviewer_effort = "high"\n',
+        encoding="utf-8",
+    )
     script = tmp_path / "s_cfg.json"
     script.write_text(
         json.dumps([
@@ -1702,6 +1815,13 @@ def test_start_persists_profile_review_false_for_cycle_resume(
         capsys,
     )
     assert rc1 == 2 and o1["state"] == "need_input"
+    stored = JobStore(state).load_job("j-cfg")
+    assert stored["review"] is False
+    assert stored["max_fix_rounds"] == 0
+    assert stored["enforce_verify"] is True
+    assert stored["reviewer_backend"] == "fake"
+    assert stored["reviewer_model"] == "m-rev"
+    assert stored["reviewer_effort"] == "high"
 
     rc2, o2 = _run_cli(
         ["cycle", "--state-dir", str(state), "--config", str(cfg), "-q", "--resume-job", "j-cfg", "--message", "yes"],
@@ -1715,6 +1835,7 @@ def test_start_persists_profile_review_false_for_cycle_resume(
 @pytest.mark.skipif(os.name != "nt", reason="Windows .cmd launcher test")
 def test_windows_cmd_launcher_ignores_cwd_stdlib_shadow(tmp_path: Path):
     (tmp_path / "secrets.py").write_text('raise RuntimeError("shadowed stdlib secrets")\n', encoding="utf-8")
+    (tmp_path / "json.py").write_text('raise RuntimeError("shadowed stdlib json")\n', encoding="utf-8")
     launcher = Path(__file__).resolve().parents[1] / "bin" / "relaypass.cmd"
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
@@ -1727,4 +1848,4 @@ def test_windows_cmd_launcher_ignores_cwd_stdlib_shadow(tmp_path: Path):
         timeout=30,
     )
     assert r.returncode == 0, r.stderr
-    assert "relaypass" in r.stdout
+    assert "0.4.0" in r.stdout

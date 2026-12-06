@@ -28,6 +28,7 @@ from .policy import (
     evaluate_gate,
     export_worktree_patch,
     filter_peer_delta,
+    find_nonfile_drift,
     format_verify_failure,
     git_diff_excerpt,
     remove_worktree,
@@ -37,6 +38,18 @@ from .policy import (
 from .store import JobStore
 
 TERMINAL_STATES = frozenset({"accepted", "cancelled", "reverted"})
+
+
+def _nonfile_baseline(snap: WorkspaceSnapshot) -> dict[str, Any]:
+    return {
+        "cwd": snap.cwd,
+        "is_git": snap.is_git,
+        "head": snap.head,
+        "audit_logs": snap.audit_logs,
+        "index_flags": snap.index_flags,
+        "exclude_hash": snap.exclude_hash,
+        "config_hash": snap.config_hash,
+    }
 
 
 def _progress(quiet: bool, msg: str) -> None:
@@ -76,7 +89,8 @@ def _sync_worktree_patch(store: JobStore, job: dict[str, Any], exec_cwd: Path) -
     touched = list(job.get("touched_files") or [])
     exported = export_worktree_patch(exec_cwd, touched, patch_file) if touched else None
     if exported is None:
-        patch_file.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            patch_file.unlink(missing_ok=True)
     job["patch_path"] = exported
 
 
@@ -88,7 +102,7 @@ def _record_partial_edits(
     before: WorkspaceSnapshot,
     audit_list: list[str],
 ) -> None:
-    """Best-effort: record files edited before a failed round so revert/resume still see them."""
+    """Record partial edits so revert/resume still see them before the job enters a terminal state (accepted/cancelled/reverted)."""
     deny_list = list(job.get("deny_globs") or [])
     with contextlib.suppress(Exception):
         after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
@@ -383,6 +397,7 @@ def start_job(
             "brief": brief.strip(),
             "native_session_id": None,
             "initial_snapshot": before.to_dict(),
+            "gate_baseline": _nonfile_baseline(before),
             "touched_files": [],
             "rounds": [],
             "credits_summary": {},
@@ -511,6 +526,13 @@ def reply_job(
         job = _reload_under_slot(store, job_id)
         peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
+        raw_init = job.get("initial_snapshot")
+        prev_state = job["state"]
+        if prev_state not in ("gate_failed", "error"):
+            job["gate_baseline"] = _nonfile_baseline(before)
+        elif not job.get("gate_baseline"):
+            job["gate_baseline"] = raw_init or _nonfile_baseline(before)
+        nonfile_snap = WorkspaceSnapshot.from_dict(job["gate_baseline"])
         job["state"] = "running"
         store.save_job(job)
 
@@ -550,15 +572,13 @@ def reply_job(
                 deny_globs=deny_list,
                 ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
-            raw_init = job.get("initial_snapshot")
             init_snap = WorkspaceSnapshot.from_dict(raw_init) if isinstance(raw_init, dict) and raw_init else before
             candidates = set(job.get("touched_files") or []) | set(round_delta)
             cumulative = sorted(f for f in candidates if init_snap.files.get(f) != after.files.get(f))
-            # Gate cumulative job-attributable state against initial_snapshot so earlier
-            # gate violations (forbidden edits, commits, git config/exclude/index/audit edits)
-            # cannot be laundered by a follow-up reply, while genuine cleanups pass cleanly.
+            # Keep cumulative file scope against initial_snapshot; non-file state uses the pinned
+            # gate_baseline so clean-turn human git operations pass without laundering failures.
             gate = evaluate_gate(
-                init_snap,
+                nonfile_snap,
                 after,
                 role=role,
                 allow_globs=allow_list,
@@ -998,6 +1018,7 @@ def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, A
     """Safely revert ONLY files touched by this job (or remove its isolated worktree) without harming unrelated WIP."""
     with store.hold_job(job_id, op="revert"):
         job = _reload_under_slot(store, job_id)
+        prev_state = job["state"]
 
         if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path"):
             wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
@@ -1017,6 +1038,9 @@ def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, A
                 job.get("initial_snapshot") or {},
                 backup_dir,
             )
+            if prev_state in ("gate_failed", "revert_incomplete", "error"):
+                baseline = job.get("gate_baseline") or job.get("initial_snapshot") or {}
+                outcome["skipped"].extend(find_nonfile_drift(Path(job["cwd"]), baseline))
             revert_info = {
                 "reverted_at": utc_now(),
                 "reason": reason.strip(),
