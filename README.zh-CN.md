@@ -150,7 +150,7 @@ relaypass accept <job_id> --note "2nd review PASS; committed as <sha>"
 
 | 退出码 | 状态 | 含义与协调者动作 |
 | :---: | :--- | :--- |
-| `0` | `ready_for_final_review` / `completed` / `accepted` / `reverted` | 完成或已通过独立复核，进入协调者二度复核与提交 |
+| `0` | `ready_for_final_review` / `completed` / `awaiting_review` / `accepted` / `reverted` | 完成或已通过独立复核，进入下一阶段或协调者二度复核与提交 |
 | `1` | `error` | 运行、校验、配置、适配器或并发限制错误 |
 | `2` | `need_input` | 代理发问，调用 `cycle --resume-job <id> --message "..."` 回复 |
 | `3` | `blocked` | 命中硬关卡，立即停止并向用户汇报 |
