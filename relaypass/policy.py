@@ -6,15 +6,18 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .core import RelayError
+from .process import _WinJobObject, terminate_tree
 
 
 def _sha256_file(path: Path) -> str | None:
@@ -180,22 +183,73 @@ def compute_delta(before: WorkspaceSnapshot, after: WorkspaceSnapshot) -> list[s
 
 
 def matches_any(rel_path: str, globs: list[str]) -> bool:
-    """Match a POSIX relative path against glob patterns (supports ** and plain directory prefixes)."""
+    """Match a POSIX relative path against segment-aware globs (* stays within one segment, ** spans directories)."""
     norm = _norm_rel(rel_path)
+    if os.name == "nt":
+        norm = norm.casefold()
     for raw in globs:
         pat = _norm_rel(raw)
+        if os.name == "nt":
+            pat = pat.casefold()
         if not pat:
             continue
         if pat.endswith("/") and norm.startswith(pat):
             return True
-        if fnmatch.fnmatchcase(norm, pat):
+        if _glob_regex(pat).match(norm):
             return True
-        # Handle '**/' prefix convenience (e.g. 'tests/**/*.py' matching 'tests/foo.py')
-        if "/**/" in pat and fnmatch.fnmatchcase(norm, pat.replace("/**/", "/")):
-            return True
-        if pat.endswith("/**") and (norm == pat[:-3] or norm.startswith(pat[:-2])):
+        if pat.endswith("/**") and norm == pat[:-3]:
             return True
     return False
+
+
+@lru_cache(maxsize=1024)
+def _glob_regex(pat: str) -> re.Pattern[str]:
+    out: list[str] = []
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            j = i
+            while j < n and pat[j] == "*":
+                j += 1
+            if j - i >= 2:
+                if pat[j : j + 1] == "/":
+                    out.append("(?:[^/]+/)*")  # '**/' matches zero or more directories
+                    i = j + 1
+                else:
+                    out.append(".*")
+                    i = j
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pat[j] in "!^":
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape("["))
+                i += 1
+            else:
+                cls = pat[i + 1 : j].replace("\\", r"\\")
+                if cls.startswith("!"):
+                    cls = "^/" + cls[1:]
+                elif cls.startswith("^"):
+                    cls = "\\^" + cls[1:]
+                out.append(f"[{cls}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    # DOTALL: '**' must also span newline-containing POSIX filenames; bare '.' only
+    # ever comes from the '**' translation (segment wildcards use [^/] classes).
+    return re.compile("".join(out) + r"\Z", re.DOTALL)
 
 
 def globs_may_overlap(a: list[str], b: list[str]) -> bool:
@@ -205,6 +259,8 @@ def globs_may_overlap(a: list[str], b: list[str]) -> bool:
 
     def _expand_dir(p: str) -> str:
         n = _norm_rel(p)
+        if os.name == "nt":
+            n = n.casefold()
         return f"{n}**" if n.endswith("/") else n
 
     for pa in a:
@@ -247,10 +303,25 @@ def evaluate_gate(
     deny_globs: list[str] | None = None,
     forbid_commit: bool = True,
     allow_non_git: bool = False,
+    ignore_peer_globs: list[str] | None = None,
 ) -> GateResult:
     """Enforce mechanical post-round invariants."""
     violations: list[str] = []
     touched = compute_delta(before, after)
+
+    if ignore_peer_globs:
+        allow = allow_globs or []
+        deny = deny_globs or []
+        if role in ("reviewer", "readonly"):
+            touched = [p for p in touched if not matches_any(p, ignore_peer_globs)]
+        else:
+            # Parallel disjoint-allow workers share a cwd: a peer's legitimate edits are
+            # not this job's delta, but own-allow or denied paths always stay attributable.
+            touched = [
+                p
+                for p in touched
+                if not (matches_any(p, ignore_peer_globs) and not matches_any(p, allow) and not matches_any(p, deny))
+            ]
 
     if not before.is_git and not allow_non_git and (allow_globs or deny_globs or role in ("reviewer", "readonly")):
         violations.append(
@@ -341,25 +412,40 @@ def run_verify_commands(cwd: Path, cmds: list[str], *, timeout: int = 300) -> Ve
     for cmd in cmds:
         t0 = time.perf_counter()
         timed_out = False
+        kwargs: dict[str, Any] = {"cwd": str(cwd), "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, shell=True, **kwargs)
+        job = _WinJobObject()
+        if not job.assign(proc.pid):
+            job.close()
+            job = None  # fall back to taskkill/killpg tree cleanup
         try:
-            r = subprocess.run(
-                cmd,
-                shell=True,
-                cwd=str(cwd),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-            )
-            exit_code = r.returncode
-            out_tail = (r.stdout or "")[-4000:]
-            err_tail = (r.stderr or "")[-4000:]
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            exit_code = -1
-            out_tail = (exc.stdout or "")[-4000:] if isinstance(exc.stdout, str) else ""
-            err_tail = f"Timed out after {timeout}s"
+            try:
+                out_b, err_b = proc.communicate(timeout=timeout)
+                exit_code = proc.returncode
+                out_tail = (out_b or b"").decode("utf-8", errors="replace")[-4000:]
+                err_tail = (err_b or b"").decode("utf-8", errors="replace")[-4000:]
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                exit_code = -1
+                # Kill the whole tree (shell + grandchildren) before draining pipes,
+                # even when the direct shell already exited.
+                if job is not None:
+                    job.terminate()
+                else:
+                    terminate_tree(proc)
+                try:
+                    out_b, err_b = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    out_b, err_b = b"", b""
+                out_tail = (out_b or b"").decode("utf-8", errors="replace")[-4000:]
+                err_tail = f"Timed out after {timeout}s"
+        finally:
+            if job is not None:
+                job.close()
         duration_ms = int(round((time.perf_counter() - t0) * 1000))
         ok = (exit_code == 0) and not timed_out
         if not ok:

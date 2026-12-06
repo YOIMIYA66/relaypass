@@ -754,3 +754,57 @@ def test_resume_cycle_no_enforce_verify_overrides_job_stored_true(
     assert rc4 == 6
     assert res4["state"] == "verify_failed"
     assert res4["last_verify"]["passed"] is False
+
+
+def test_parallel_disjoint_worker_peer_edits_never_fail_or_get_reverted_by_our_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "src" / "peer.py").write_text("p = 0\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "peer file"], check=True, capture_output=True)
+
+    store = JobStore(tmp_path / "state")
+    script = tmp_path / "script.json"
+    script.write_text(
+        json.dumps([
+            {
+                "writes": {
+                    "src/calc.py": "def add(a, b):\n    return a + b\n",
+                    "src/peer.py": "p = 1\n",  # concurrent peer worker's legitimate edit
+                },
+                "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: fixed add",
+            },
+            {
+                "writes": {
+                    "src/calc.py": "def add(a, b):\n    return a + b + 0\n",
+                    "src/peer.py": "p = 2\n",
+                },
+                "response": "Done.\nRELAY_STATUS: DONE\nRELAY_SUMMARY: second job",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+
+    store.acquire_slot("peer-worker", cwd=repo, role="worker", allow_globs=["src/peer.py"])
+    try:
+        payload = runner_mod.start_job(
+            store, cwd=repo, brief="Fix add", backend="fake", allow_globs=["src/calc.py"], quiet=True
+        )
+        assert payload["state"] == "awaiting_review"
+        assert payload["touched_files"] == ["src/calc.py"]
+        assert payload["last_round"]["gate"]["passed"] is True
+        # The peer's edit stays in place: neither claimed nor reverted by our job.
+        assert (repo / "src" / "peer.py").read_text(encoding="utf-8") == "p = 1\n"
+    finally:
+        store.release_slot("peer-worker", pid=os.getpid())
+
+    # Without a live peer slot the identical out-of-scope write fails the gate as before.
+    payload2 = runner_mod.start_job(
+        store, cwd=repo, brief="Fix add again", backend="fake", allow_globs=["src/calc.py"], quiet=True
+    )
+    assert payload2["state"] == "gate_failed"
+    assert "src/peer.py" in payload2["touched_files"]
+    assert any("whitelist: src/peer.py" in v for v in payload2["last_round"]["gate"]["violations"])

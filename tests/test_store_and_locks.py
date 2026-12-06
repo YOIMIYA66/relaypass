@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
 
+import relaypass.store as store_mod
 from relaypass.core import RelayError
-from relaypass.process import file_lock, pid_alive
+from relaypass.process import _try_evict_stale, file_lock, pid_alive
 from relaypass.runner import accept_job, cancel_job, revert_job
 from relaypass.store import JobStore
 
@@ -23,6 +25,126 @@ def test_pid_alive_and_stale_lock_eviction(tmp_path: Path):
     with file_lock(lock, timeout=2.0):
         assert lock.is_file()
     assert not lock.exists()
+
+
+def test_default_state_dir_env_checkout_then_user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("RELAYPASS_STATE_DIR", raising=False)
+
+    # Non-editable install (no pyproject.toml next to the package): never use site-packages/state.
+    site_pkg = tmp_path / "site-packages" / "relaypass"
+    site_pkg.mkdir(parents=True)
+    monkeypatch.setattr(store_mod, "__file__", str(site_pkg / "store.py"))
+    assert store_mod.default_state_dir() == fake_home / ".config" / "relaypass" / "state"
+
+    # Source checkout keeps the repo-local state dir.
+    checkout = tmp_path / "checkout"
+    (checkout / "relaypass").mkdir(parents=True)
+    (checkout / "pyproject.toml").write_text("[project]\nname = 'relaypass'\n", encoding="utf-8")
+    monkeypatch.setattr(store_mod, "__file__", str(checkout / "relaypass" / "store.py"))
+    assert store_mod.default_state_dir() == checkout / "state"
+
+    # Env var always wins.
+    monkeypatch.setenv("RELAYPASS_STATE_DIR", str(tmp_path / "env-state"))
+    assert store_mod.default_state_dir() == (tmp_path / "env-state").resolve()
+
+
+def test_file_lock_unlock_never_clobbers_a_lock_reacquired_by_another_waiter(tmp_path: Path):
+    lock = tmp_path / "race.lock"
+    with file_lock(lock, timeout=2.0):
+        assert json.loads(lock.read_text(encoding="utf-8"))["pid"] == os.getpid()
+        # Simulate a late cleanup: our lock was evicted as stale and a newcomer acquired a fresh one.
+        newcomer = {"pid": os.getpid(), "created": time.time(), "token": "newcomer-token"}
+        lock.write_text(json.dumps(newcomer), encoding="utf-8")
+    assert lock.is_file()
+    assert json.loads(lock.read_text(encoding="utf-8"))["token"] == "newcomer-token"
+    lock.unlink()
+
+
+def test_try_evict_stale_claims_atomically_and_spares_fresh_locks(tmp_path: Path):
+    lock = tmp_path / "evict.lock"
+    fresh = {"pid": os.getpid(), "created": time.time(), "token": "fresh"}
+    lock.write_text(json.dumps(fresh), encoding="utf-8")
+    assert _try_evict_stale(lock, 300.0) is False
+    assert json.loads(lock.read_text(encoding="utf-8"))["token"] == "fresh"
+
+    stale = {"pid": 999_999_991, "created": 1.0, "token": "stale"}
+    lock.write_text(json.dumps(stale), encoding="utf-8")
+    assert _try_evict_stale(lock, 300.0) is True
+    assert not lock.exists()
+    assert list(tmp_path.glob("evict.lock.stale.*")) == []
+
+    # A vanished lock is reported as evicted so the acquirer can retry immediately.
+    assert _try_evict_stale(lock, 300.0) is True
+
+
+def test_file_lock_thread_race_mutual_exclusion_and_stale_contention(tmp_path: Path):
+    import threading
+
+    lock = tmp_path / "mt.lock"
+    # Everyone starts by contending on the same stale lock (competing evictors).
+    lock.write_text(json.dumps({"pid": 999_999_991, "created": 1.0, "token": "stale"}), encoding="utf-8")
+
+    counter_lock = threading.Lock()
+    state = {"holders": 0, "max": 0, "acquires": 0}
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            for _ in range(15):
+                with file_lock(lock, timeout=10.0):
+                    with counter_lock:
+                        state["holders"] += 1
+                        state["max"] = max(state["max"], state["holders"])
+                        state["acquires"] += 1
+                    # The visible lockfile must always describe the current holder.
+                    info = json.loads(lock.read_text(encoding="utf-8"))
+                    assert info["pid"] == os.getpid()
+                    time.sleep(0.002)
+                    with counter_lock:
+                        state["holders"] -= 1
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert state["acquires"] == 6 * 15
+    assert state["max"] == 1  # strict mutual exclusion: never two holders at once
+    assert not lock.exists()  # no late releaser left a fresh lock deleted-or-dangling
+    assert list(tmp_path.glob("mt.lock.stale.*")) == []
+
+
+def test_peer_worker_allow_globs_scoped_to_live_workers_on_same_cwd(tmp_path: Path):
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    store = JobStore(tmp_path / "state", max_concurrent=4)
+    store.acquire_slot("w1", cwd=repo_a, role="worker", allow_globs=["src/a.py"])
+    store.acquire_slot("w2", cwd=repo_a, role="worker", allow_globs=["src/b.py"])
+    store.acquire_slot("w3", cwd=repo_b, role="worker", allow_globs=["src/c.py"])
+    store.acquire_slot("r1", cwd=repo_a, role="readonly", allow_globs=[])
+
+    assert store.peer_worker_allow_globs("w1", cwd=repo_a) == ["src/b.py"]
+    assert store.peer_worker_allow_globs("w3", cwd=repo_b) == []
+    assert sorted(store.peer_worker_allow_globs("r1", cwd=repo_a)) == ["src/a.py", "src/b.py"]
+
+    # Dead peer slots are excluded automatically.
+    active = json.loads(store.active_path.read_text(encoding="utf-8"))
+    active["ghost"] = {
+        "pid": 999_999_991,
+        "cwd_key": str(repo_a.resolve()).casefold(),
+        "role": "worker",
+        "allow_globs": ["src/ghost.py"],
+    }
+    store.active_path.write_text(json.dumps(active), encoding="utf-8")
+    assert store.peer_worker_allow_globs("w1", cwd=repo_a) == ["src/b.py"]
 
 
 def test_job_store_crud_and_job_id_validation(tmp_path: Path):

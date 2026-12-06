@@ -269,6 +269,7 @@ def start_job(
 
     job_created = False
     try:
+        peer_before = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
         before = capture_snapshot(exec_cwd, audit_logs=audit_list)
         backup_dir = store.job_dir(jid) / "pre_dirty_backups"
         if not use_worktree and before.files:
@@ -336,6 +337,7 @@ def start_job(
             )
 
             after = capture_snapshot(exec_cwd, audit_logs=audit_list)
+            peer_after = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
             gate = evaluate_gate(
                 before,
                 after,
@@ -344,6 +346,7 @@ def start_job(
                 deny_globs=deny_list,
                 forbid_commit=forbid_commit,
                 allow_non_git=allow_non_git,
+                ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
             parsed = parse_turn_response(result.response_text, role=role)
             rec = _save_round_artifacts(
@@ -421,6 +424,7 @@ def reply_job(
     store.acquire_slot(job_id, cwd=resolved_cwd, role=role, allow_globs=allow_list)
     try:
         job = _reload_under_slot(store, job_id)
+        peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
         job["state"] = "running"
         store.save_job(job)
@@ -451,6 +455,7 @@ def reply_job(
             )
 
             after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+            peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
             gate = evaluate_gate(
                 before,
                 after,
@@ -459,6 +464,7 @@ def reply_job(
                 deny_globs=deny_list,
                 forbid_commit=forbid_commit,
                 allow_non_git=allow_non_git,
+                ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
             parsed = parse_turn_response(result.response_text, role=role)
             rec = _save_round_artifacts(
@@ -546,6 +552,7 @@ def review_job(
     store.acquire_slot(job_id, cwd=resolved_cwd, role="reviewer", allow_globs=[])
     try:
         job = _reload_under_slot(store, job_id)
+        peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list)
         touched = list(job.get("touched_files") or [])
         diff_excerpt = git_diff_excerpt(resolved_cwd, touched)
@@ -578,12 +585,14 @@ def review_job(
             )
 
             after = capture_snapshot(resolved_cwd, audit_logs=audit_list)
+            peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
             gate = evaluate_gate(
                 before,
                 after,
                 role="reviewer",
                 forbid_commit=True,
                 allow_non_git=allow_non_git,
+                ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
             parsed = parse_turn_response(result.response_text, role="reviewer")
             rec = _save_round_artifacts(

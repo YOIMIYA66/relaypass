@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -22,17 +23,25 @@ def pid_alive(pid: int) -> bool:
         return False
     if os.name == "nt":
         import ctypes
+        from ctypes import wintypes
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # Explicit signatures: default c_int would truncate 64-bit HANDLEs on x64.
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             err = ctypes.get_last_error()
             # ERROR_ACCESS_DENIED (5) means process exists under another privilege level
             return err == 5
         try:
-            code = ctypes.c_ulong(0)
+            code = wintypes.DWORD(0)
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return False
             return code.value == STILL_ACTIVE
@@ -47,10 +56,99 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
+class _WinJobObject:
+    """Win32 Job Object (KILL_ON_JOB_CLOSE) so the whole spawned tree dies even if the shell exits first."""
+
+    def __init__(self) -> None:
+        self.handle = None
+        self._k = None
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                (name, ctypes.c_uint64)
+                for name in (
+                    "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+                )
+            ]
+
+        class BASIC_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class EXTENDED_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC_LIMIT),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        k.SetInformationJobObject.restype = wintypes.BOOL
+        k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        k.AssignProcessToJobObject.restype = wintypes.BOOL
+        k.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        k.TerminateJobObject.restype = wintypes.BOOL
+        k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.CloseHandle.argtypes = (wintypes.HANDLE,)
+        k.CloseHandle.restype = wintypes.BOOL
+        handle = k.CreateJobObjectW(None, None)
+        if not handle:
+            return
+        info = EXTENDED_LIMIT()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        # 9 == JobObjectExtendedLimitInformation
+        if not k.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            k.CloseHandle(handle)
+            return
+        self._k = k
+        self.handle = handle
+
+    def assign(self, pid: int) -> bool:
+        if not self.handle:
+            return False
+        PROCESS_TERMINATE = 0x0001
+        PROCESS_SET_QUOTA = 0x0100
+        ph = self._k.OpenProcess(PROCESS_TERMINATE | PROCESS_SET_QUOTA, False, pid)
+        if not ph:
+            return False
+        try:
+            return bool(self._k.AssignProcessToJobObject(self.handle, ph))
+        finally:
+            self._k.CloseHandle(ph)
+
+    def terminate(self) -> None:
+        if self.handle:
+            self._k.TerminateJobObject(self.handle, 1)
+
+    def close(self) -> None:
+        if self.handle:
+            self._k.CloseHandle(self.handle)
+            self.handle = None
+
+
 def terminate_tree(proc: subprocess.Popen) -> None:
-    """Conservatively terminate a child process and its process tree on Windows or POSIX."""
-    if proc.poll() is not None:
-        return
+    """Terminate a child process tree even when the direct child already exited (grandchildren may live on)."""
     if os.name == "nt":
         try:
             subprocess.run(
@@ -59,15 +157,18 @@ def terminate_tree(proc: subprocess.Popen) -> None:
                 timeout=15,
             )
         except (OSError, subprocess.SubprocessError):
-            with contextlib.suppress(OSError):
-                proc.kill()
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
         return
-    try:
+    # The process group can still contain grandchildren after the leader exited:
+    # signal the whole group regardless of proc.poll().
+    with contextlib.suppress(OSError):
         os.killpg(proc.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
 
 
 @dataclass
@@ -103,22 +204,34 @@ def run_cli(
         kwargs["start_new_session"] = True
 
     t0 = time.perf_counter()
+    job = _WinJobObject()
     try:
         proc = subprocess.Popen(argv, **kwargs)
     except OSError as exc:
+        job.close()
         raise RelayError("process_spawn_failed", f"Failed to launch {argv[0]}: {exc}") from exc
+    if not job.assign(proc.pid):
+        job.close()
+        job = None  # fall back to taskkill/killpg tree cleanup
 
     timed_out = False
     payload = stdin_text.encode("utf-8") if stdin_text is not None else b""
     try:
-        out_b, err_b = proc.communicate(input=payload, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        terminate_tree(proc)
         try:
-            out_b, err_b = proc.communicate(timeout=10)
+            out_b, err_b = proc.communicate(input=payload, timeout=timeout)
         except subprocess.TimeoutExpired:
-            out_b, err_b = b"", b""
+            timed_out = True
+            if job is not None:
+                job.terminate()
+            else:
+                terminate_tree(proc)
+            try:
+                out_b, err_b = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                out_b, err_b = b"", b""
+    finally:
+        if job is not None:
+            job.close()
 
     duration_ms = int(round((time.perf_counter() - t0) * 1000))
     out_s = (out_b or b"").decode("utf-8", errors="replace")
@@ -141,50 +254,109 @@ def run_cli(
 
 
 @contextlib.contextmanager
+def _guard_lock(guard_path: Path, *, deadline: float) -> Iterator[None]:
+    """Kernel-backed sidecar mutex (msvcrt.locking / fcntl.flock), auto-released on process death.
+
+    Serializes the brief lockfile metadata critical sections so check-then-act windows
+    (create, stale-evict, owner-token unlink) cannot interleave between waiters.
+    """
+    fd = os.open(str(guard_path), os.O_CREAT | os.O_RDWR)
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise RelayError("lock_timeout", f"Timed out waiting for lock guard {guard_path}")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
 def file_lock(lock_path: Path, *, timeout: float = 15.0, stale_after: float = 300.0) -> Iterator[None]:
-    """Cross-platform atomic lockfile using O_CREAT | O_EXCL with stale-PID recovery (zero fcntl)."""
+    """Cross-platform atomic lockfile: O_CREAT | O_EXCL plus a kernel guard serializing create/evict/unlink."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout
-    fd: int | None = None
+    guard_path = lock_path.with_name(lock_path.name + ".guard")
+    token = secrets.token_hex(8)
     while True:
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            meta = json.dumps({"pid": os.getpid(), "created": time.time()}).encode("utf-8")
-            os.write(fd, meta)
-            os.close(fd)
-            fd = None
-            break
-        except FileExistsError:
-            if _try_evict_stale(lock_path, stale_after):
-                continue
-            if time.monotonic() >= deadline:
-                raise RelayError("lock_timeout", f"Timed out waiting for lock {lock_path}")
-            time.sleep(0.05)
+        with _guard_lock(guard_path, deadline=deadline):
+            if not lock_path.exists() or _try_evict_stale(lock_path, stale_after):
+                meta = json.dumps({"pid": os.getpid(), "created": time.time(), "token": token}).encode("utf-8")
+                try:
+                    fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                except FileExistsError:
+                    pass
+                else:
+                    try:
+                        os.write(fd, meta)
+                    finally:
+                        os.close(fd)
+                    break
+        if time.monotonic() >= deadline:
+            raise RelayError("lock_timeout", f"Timed out waiting for lock {lock_path}")
+        time.sleep(0.05)
     try:
         yield
     finally:
-        with contextlib.suppress(OSError):
-            lock_path.unlink()
+        # Under the guard, token check + unlink is atomic: a late releaser can never
+        # delete a fresh lock acquired by another waiter after a stale eviction.
+        with _guard_lock(guard_path, deadline=time.monotonic() + timeout):
+            try:
+                info = json.loads(lock_path.read_text(encoding="utf-8"))
+                if info.get("token") == token:
+                    lock_path.unlink()
+            except (OSError, ValueError):
+                pass
 
 
 def _try_evict_stale(lock_path: Path, stale_after: float) -> bool:
     try:
         raw = lock_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        raw = ""
+    try:
         info = json.loads(raw)
         pid = info.get("pid")
         created = float(info.get("created", 0))
-    except (OSError, ValueError, TypeError):
+        stale = (isinstance(pid, int) and not pid_alive(pid)) or (time.time() - created > stale_after)
+    except (ValueError, TypeError):
         # Partially written or unreadable: only evict if older than 5 seconds.
         try:
-            if time.time() - lock_path.stat().st_mtime > 5.0:
-                lock_path.unlink(missing_ok=True)
-                return True
+            stale = time.time() - lock_path.stat().st_mtime > 5.0
         except OSError:
             return True
+    if not stale:
         return False
-
-    if (isinstance(pid, int) and not pid_alive(pid)) or (time.time() - created > stale_after):
-        with contextlib.suppress(OSError):
-            lock_path.unlink(missing_ok=True)
-        return True
-    return False
+    # Atomically claim the stale file before unlinking so we never delete a fresh
+    # lock another waiter created at the same path between our check and removal.
+    stale_tmp = lock_path.with_name(f"{lock_path.name}.stale.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        if lock_path.read_text(encoding="utf-8") != raw:
+            return True  # lock changed hands; re-evaluate the new holder
+        os.replace(lock_path, stale_tmp)
+    except OSError:
+        return True  # another waiter already evicted/replaced it
+    with contextlib.suppress(OSError):
+        stale_tmp.unlink()
+    return True

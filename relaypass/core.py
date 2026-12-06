@@ -71,6 +71,7 @@ _FIELD_RE = re.compile(
     r"^\s*(?:[-*]\s*)?(?:\*\*|`)?(RELAY_STATUS|REVIEW_VERDICT|RELAY_SUMMARY|REVIEW_SUMMARY|RELAY_QUESTION|RELAY_REASON)(?:\*\*|`)?\s*[:：]\s*(.+?)\s*$",
     re.IGNORECASE,
 )
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def _clean_token(val: str) -> str:
@@ -84,9 +85,23 @@ def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
 
     Reviewer verdicts fail closed: if no explicit PASS/FAIL/NEED_INPUT/BLOCKED trailer is found,
     the verdict defaults to FAIL with `inferred=True` so missing review evidence never auto-passes.
+    Trailers quoted inside markdown code fences are ignored so examples cannot spoof a verdict.
     """
     found: dict[str, str] = {}
+    fence_char = ""
+    fence_len = 0
     for line in (text or "").splitlines():
+        fm = _FENCE_RE.match(line)
+        if fm:
+            run = fm.group(1)
+            if not fence_char:
+                fence_char, fence_len = run[0], len(run)
+                continue
+            if run[0] == fence_char and len(run) >= fence_len and not line.strip().strip(run[0]):
+                fence_char, fence_len = "", 0
+                continue
+        if fence_char:
+            continue
         m = _FIELD_RE.match(line)
         if m:
             found[m.group(1).upper()] = m.group(2).strip().strip("`")
@@ -180,6 +195,13 @@ def build_worker_prompt(
     )
 
 
+def _fence_block(text: str, lang: str = "") -> str:
+    # Fence must be longer than any backtick run inside so embedded ``` cannot break out.
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{lang}\n{text}\n{fence}"
+
+
 def build_reviewer_prompt(
     brief: str,
     *,
@@ -198,6 +220,8 @@ def build_reviewer_prompt(
         else "(run any relevant focused verification commands mentioned in the brief)"
     )
     deny_txt = f"\n- Strictly forbidden paths (do not read): {', '.join(deny_globs)}" if deny_globs else ""
+    report_block = _fence_block(worker_report.strip()[:8000])
+    diff_block = _fence_block(diff_excerpt[:14000], "diff")
     return (
         f"[relaypass review round {round_index} — independent read-only review]\n\n"
         "You are an independent reviewer starting with zero prior conversation context. "
@@ -206,13 +230,11 @@ def build_reviewer_prompt(
         "## Original Task Brief\n"
         f"{brief.strip()}\n\n"
         "## Worker Summary / Report\n"
-        f"{worker_report.strip()[:8000]}\n\n"
+        f"{report_block}\n\n"
         "## Files Touched by Worker\n"
         f"{files_txt}\n\n"
         "## Diff Excerpt (inspect full files directly as needed)\n"
-        "```diff\n"
-        f"{diff_excerpt[:14000]}\n"
-        "```\n\n"
+        f"{diff_block}\n\n"
         "## Verification Commands to Independently Check\n"
         f"{verify_txt}\n\n"
         "## Required Review Format\n"

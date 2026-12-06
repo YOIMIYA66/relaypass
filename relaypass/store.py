@@ -7,8 +7,9 @@ import json
 import os
 import re
 import secrets
+import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 from .core import DEFAULT_MAX_CONCURRENT, RelayError, utc_now
 from .policy import globs_may_overlap
@@ -17,19 +18,35 @@ from .process import file_lock, pid_alive
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ADMIN_ROLE = "admin"  # short-lived accept/cancel/revert claim; never counts toward max_concurrent
 
+_T = TypeVar("_T")
+
 
 def default_state_dir() -> Path:
     env = os.environ.get("RELAYPASS_STATE_DIR")
     if env:
         return Path(env).expanduser().resolve()
-    return Path(__file__).resolve().parents[1] / "state"
+    checkout_root = Path(__file__).resolve().parents[1]
+    if (checkout_root / "pyproject.toml").is_file():
+        return checkout_root / "state"
+    # Non-editable install (site-packages): never write job artifacts next to the installed code.
+    return Path.home() / ".config" / "relaypass" / "state"
+
+
+def _retry_sharing_violation(fn: Callable[[], _T], *, attempts: int = 5, delay: float = 0.02) -> _T:
+    # Windows raises transient PermissionError when a concurrent reader/writer holds a sharing lock.
+    for _ in range(attempts - 1):
+        try:
+            return fn()
+        except PermissionError:
+            time.sleep(delay)
+    return fn()
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    _retry_sharing_violation(lambda: os.replace(tmp, path))
 
 
 class JobStore:
@@ -78,7 +95,7 @@ class JobStore:
         jf = self.job_file(job_id)
         if not jf.is_file():
             raise RelayError("job_not_found", f"Job {job_id!r} not found in {self.jobs_dir}")
-        return json.loads(jf.read_text(encoding="utf-8"))
+        return json.loads(_retry_sharing_violation(lambda: jf.read_text(encoding="utf-8")))
 
     def save_job(self, job_data: dict[str, Any]) -> None:
         jid = self.validate_job_id(job_data["job_id"])
@@ -162,6 +179,19 @@ class JobStore:
         """Return the live (pid-alive) slot for a job, or None."""
         with file_lock(self.lock_path):
             return self._read_active_unlocked().get(job_id)
+
+    def peer_worker_allow_globs(self, job_id: str, *, cwd: Path) -> list[str]:
+        """Allow-globs of other live worker slots sharing the same resolved cwd (disjoint parallel writers)."""
+        norm_cwd = str(cwd.resolve()).casefold()
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            out: list[str] = []
+            for other_id, slot in active.items():
+                if other_id == job_id:
+                    continue
+                if slot.get("role") == "worker" and slot.get("cwd_key") == norm_cwd:
+                    out.extend(slot.get("allow_globs") or [])
+            return out
 
     @contextlib.contextmanager
     def hold_job(self, job_id: str, *, op: str) -> Iterator[None]:
