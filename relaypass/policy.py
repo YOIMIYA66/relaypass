@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -10,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
@@ -19,6 +21,8 @@ from typing import Any
 from .core import RelayError
 from .process import _WinJobObject, terminate_tree
 
+MAX_HASH_FILE_BYTES = 16 * 1024 * 1024
+
 
 def _sha256_file(path: Path) -> str | None:
     if path.is_symlink():
@@ -26,6 +30,9 @@ def _sha256_file(path: Path) -> str | None:
         return hashlib.sha256(target).hexdigest()
     if not path.is_file():
         return None
+    st = path.stat()
+    if st.st_size > MAX_HASH_FILE_BYTES:
+        return f"stat:{st.st_mode}:{st.st_size}:{st.st_mtime_ns}"
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -40,9 +47,17 @@ def _norm_rel(path: str) -> str:
     return s.lstrip("/")
 
 
+_READONLY_GIT_COMMANDS = frozenset({"cat-file", "diff", "log", "ls-files", "ls-tree", "rev-parse", "show", "status"})
+
+
+def _git_lock_args(args: tuple[str, ...]) -> tuple[str, ...]:
+    command = next((arg for arg in args if not arg.startswith("-")), "")
+    return ("--no-optional-locks",) if command in _READONLY_GIT_COMMANDS else ()
+
+
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "-C", str(cwd), *args],
+        ["git", "-C", str(cwd), *_git_lock_args(args), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -53,7 +68,9 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _git_raw(cwd: Path, *args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     # Byte-exact output: text mode would translate CRLF inside patch bodies and corrupt them.
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=30, input=input)
+    return subprocess.run(
+        ["git", "-C", str(cwd), *_git_lock_args(args), *args], capture_output=True, timeout=30, input=input
+    )
 
 
 def _is_git_repo(cwd: Path) -> bool:
@@ -66,11 +83,41 @@ def _git_head(cwd: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def committed_files_between(cwd: Path, base_head: str, current_head: str) -> list[str]:
+    r = _git(cwd, "diff", "--name-status", "-z", base_head, current_head)
+    if r.returncode != 0:
+        raise RelayError("git_diff_failed", f"git committed-change diff failed: {r.stderr.strip()}")
+    tokens = r.stdout.split("\0")
+    files: set[str] = set()
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        i += 1
+        if not status:
+            continue
+        if i >= len(tokens):
+            break
+        old_rel = _norm_rel(tokens[i])
+        i += 1
+        if old_rel:
+            files.add(old_rel)
+        if status[0] in ("R", "C") and i < len(tokens):
+            new_rel = _norm_rel(tokens[i])
+            i += 1
+            if new_rel:
+                files.add(new_rel)
+    return sorted(files)
+
+
 IGNORED_UNTRACKED_CACHE_GLOBS = (
-    "__pycache__/**",
-    "**/__pycache__/**",
+    "__pycache__/*.pyc",
+    "**/__pycache__/*.pyc",
+    "__pycache__/*.pyo",
+    "**/__pycache__/*.pyo",
     "*.pyc",
     "**/*.pyc",
+    "*.pyo",
+    "**/*.pyo",
     ".pytest_cache/**",
     "**/.pytest_cache/**",
     ".mypy_cache/**",
@@ -139,8 +186,10 @@ def _git_path_hash(cwd: Path, git_rel: str) -> str | None:
     return _sha256_file(p if p.is_absolute() else cwd / p)
 
 
-def _git_config_hash(cwd: Path) -> str | None:
+def _git_config_hash(cwd: Path, *, shared_only: bool = False) -> str | None:
     cfg = _git_path_hash(cwd, "config")
+    if shared_only:
+        return cfg
     wt_cfg = _git_path_hash(cwd, "config.worktree")
     if cfg is None and wt_cfg is None:
         return None
@@ -215,11 +264,11 @@ def capture_snapshot(
     )
 
 
-def find_nonfile_drift(cwd: Path, baseline: dict[str, Any]) -> list[str]:
+def find_nonfile_drift(cwd: Path, baseline: dict[str, Any], *, shared_only: bool = False) -> list[str]:
     """Return remaining git metadata and protected audit-log drift from a stored baseline."""
     drift: list[str] = []
     if _is_git_repo(cwd):
-        if "index_flags" in baseline:
+        if not shared_only and "index_flags" in baseline:
             before_flags = dict(baseline.get("index_flags") or {})
             after_flags = _git_index_flags(cwd)
             hidden = sorted(k for k in set(before_flags) | set(after_flags) if before_flags.get(k) != after_flags.get(k))
@@ -227,11 +276,16 @@ def find_nonfile_drift(cwd: Path, baseline: dict[str, Any]) -> list[str]:
                 drift.append(f"Git index assume-unchanged/skip-worktree flags still differ from baseline: {', '.join(hidden[:10])}")
         if "exclude_hash" in baseline and baseline.get("exclude_hash") != _git_path_hash(cwd, "info/exclude"):
             drift.append("Git exclude file (.git/info/exclude) still differs from baseline")
-        if baseline.get("config_hash") is not None and baseline.get("config_hash") != _git_config_hash(cwd):
-            drift.append("Git config file (.git/config/config.worktree) still differs from baseline")
-    for rel, before_hash in (baseline.get("audit_logs") or {}).items():
-        if before_hash != _sha256_file(cwd / rel):
-            drift.append(f"Protected audit log still differs from baseline: {rel}")
+        before_config = baseline.get("config_hash")
+        if shared_only and before_config is not None:
+            before_config = before_config.split(":", 1)[0]
+        if before_config is not None and before_config != _git_config_hash(cwd, shared_only=shared_only):
+            name = ".git/config" if shared_only else ".git/config/config.worktree"
+            drift.append(f"Git config file ({name}) still differs from baseline")
+    if not shared_only:
+        for rel, before_hash in (baseline.get("audit_logs") or {}).items():
+            if before_hash != _sha256_file(cwd / rel):
+                drift.append(f"Protected audit log still differs from baseline: {rel}")
     return drift
 
 
@@ -454,13 +508,15 @@ def evaluate_gate(
     )
 
 
-def git_diff_excerpt(cwd: Path, touched_files: list[str], *, max_chars: int = 16000) -> str:
+def git_diff_excerpt(
+    cwd: Path, touched_files: list[str], *, max_chars: int = 16000, base_head: str | None = None
+) -> str:
     """Build a compact diff covering both staged and unstaged tracked changes plus new untracked files."""
     if not _is_git_repo(cwd) or not touched_files:
         return ""
     parts: list[str] = []
-    has_head = _git_head(cwd) is not None
-    diff_args = ("diff", "HEAD", "--", *touched_files) if has_head else ("diff", "--", *touched_files)
+    base = base_head or _git_head(cwd)
+    diff_args = ("diff", base, "--", *touched_files) if base else ("diff", "--", *touched_files)
     r = _git(cwd, "--literal-pathspecs", *diff_args)
     if r.returncode == 0 and r.stdout.strip():
         parts.append(r.stdout.strip())
@@ -633,7 +689,9 @@ def _empty_tree_hash(cwd: Path) -> str | None:
     return r.stdout.decode("ascii", errors="replace").strip() if r.returncode == 0 else None
 
 
-def export_worktree_patch(cwd: Path, touched_files: list[str], patch_path: Path) -> str | None:
+def export_worktree_patch(
+    cwd: Path, touched_files: list[str], patch_path: Path, *, base_head: str | None = None
+) -> str | None:
     """Write a complete, untruncated, `git apply`-valid patch covering tracked and new untracked touched files."""
     if not touched_files or not _is_git_repo(cwd):
         return None
@@ -642,26 +700,56 @@ def export_worktree_patch(cwd: Path, touched_files: list[str], patch_path: Path)
         return None
     parts: list[bytes] = []
     # Without HEAD, diff against the empty tree so staged files are not silently omitted.
-    base = _git_head(cwd) or _empty_tree_hash(cwd)
+    base = base_head or _git_head(cwd) or _empty_tree_hash(cwd)
     tracked_args = ("diff", "--binary", "--no-color") + ((base,) if base else ()) + ("--", *touched)
     r = _git_raw(cwd, "--literal-pathspecs", *tracked_args)
-    if r.returncode == 0 and r.stdout.strip():
+    if r.returncode != 0:
+        error = r.stderr.decode("utf-8", errors="replace").strip()
+        raise RelayError("worktree_patch_failed", f"git tracked diff failed: {error}")
+    if r.stdout.strip():
         parts.append(r.stdout)
     r_un = _git_raw(cwd, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", *touched)
-    if r_un.returncode == 0:
-        for raw_rel in [x for x in r_un.stdout.split(b"\0") if x]:
-            rel = raw_rel.decode("utf-8", errors="replace")
-            if not (cwd / rel).is_file():
-                continue
-            # git diff --no-index exits 1 when differences exist, which is expected here.
-            r_new = _git_raw(cwd, "--literal-pathspecs", "diff", "--no-index", "--binary", "--no-color", "--", "/dev/null", rel)
-            if r_new.stdout.strip():
-                parts.append(_normalize_new_file_header(r_new.stdout))
+    if r_un.returncode != 0:
+        error = r_un.stderr.decode("utf-8", errors="replace").strip()
+        raise RelayError("worktree_patch_failed", f"git untracked-file listing failed: {error}")
+    for raw_rel in [x for x in r_un.stdout.split(b"\0") if x]:
+        rel = raw_rel.decode("utf-8", errors="replace")
+        if not (cwd / rel).is_file():
+            continue
+        # git diff --no-index exits 1 when differences exist, which is expected here.
+        r_new = _git_raw(cwd, "--literal-pathspecs", "diff", "--no-index", "--binary", "--no-color", "--", "/dev/null", rel)
+        if r_new.returncode not in (0, 1):
+            error = r_new.stderr.decode("utf-8", errors="replace").strip()
+            raise RelayError("worktree_patch_failed", f"git untracked diff failed for {rel}: {error}")
+        if r_new.stdout.strip():
+            parts.append(_normalize_new_file_header(r_new.stdout))
     if not parts:
         return None
     patch_path.parent.mkdir(parents=True, exist_ok=True)
-    patch_path.write_bytes(b"".join(p if p.endswith(b"\n") else p + b"\n" for p in parts))
+    payload = b"".join(p if p.endswith(b"\n") else p + b"\n" for p in parts)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{patch_path.name}.", dir=patch_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+        os.replace(tmp_path, patch_path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
     return str(patch_path)
+
+
+def _git_index_entries(cwd: Path, rel: str) -> list[dict[str, str]]:
+    r = _git(cwd, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel)
+    if r.returncode != 0:
+        raise RelayError("git_status_failed", f"git index inspection failed for {rel}: {r.stderr.strip()}")
+    entries: list[dict[str, str]] = []
+    for token in r.stdout.split("\0"):
+        metadata, sep, _ = token.partition("\t")
+        parts = metadata.split()
+        if sep and len(parts) == 3:
+            entries.append({"mode": parts[0], "oid": parts[1], "stage": parts[2]})
+    return entries
 
 
 def backup_pre_dirty_files(cwd: Path, snapshot: WorkspaceSnapshot, backup_dir: Path, *, max_bytes: int = 2 * 1024 * 1024) -> dict[str, Any]:
@@ -672,19 +760,20 @@ def backup_pre_dirty_files(cwd: Path, snapshot: WorkspaceSnapshot, backup_dir: P
     backup_dir.mkdir(parents=True, exist_ok=True)
     for idx, (rel, meta) in enumerate(sorted(snapshot.files.items())):
         fp = cwd / rel
+        index_entries = _git_index_entries(cwd, rel) if snapshot.is_git else []
         if fp.is_symlink():
-            manifest[rel] = {"existed": True, "backup": None, "symlink": True}
+            manifest[rel] = {"existed": True, "backup": None, "symlink": True, "index": index_entries}
             continue
         if not fp.is_file():
-            manifest[rel] = {"existed": False, "backup": None}
+            manifest[rel] = {"existed": False, "backup": None, "index": index_entries}
             continue
         size = fp.stat().st_size
         if size > max_bytes:
-            manifest[rel] = {"existed": True, "backup": None, "too_large": True}
+            manifest[rel] = {"existed": True, "backup": None, "too_large": True, "index": index_entries}
             continue
         bname = f"b{idx:04d}.bin"
         shutil.copy2(fp, backup_dir / bname)
-        manifest[rel] = {"existed": True, "backup": bname}
+        manifest[rel] = {"existed": True, "backup": bname, "index": index_entries}
     (backup_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return manifest
 
@@ -702,6 +791,37 @@ def _parent_within_cwd(cwd: Path, target: Path) -> bool:
             return False
         anc = anc.parent
     return anc.resolve().is_relative_to(root)
+
+
+def _restore_index_entries(cwd: Path, rel: str, entries: list[dict[str, str]]) -> None:
+    cleared = _git(cwd, "--literal-pathspecs", "update-index", "--force-remove", "--", rel)
+    if cleared.returncode != 0:
+        raise RelayError("git_index_restore_failed", f"git index clear failed for {rel}: {cleared.stderr.strip()}")
+    if not entries:
+        return
+    payload = "".join(f"{entry['mode']} {entry['oid']} {entry['stage']}\t{rel}\n" for entry in entries)
+    restored = _git_raw(
+        cwd,
+        "--literal-pathspecs",
+        "update-index",
+        "--index-info",
+        input=payload.encode("utf-8", errors="surrogateescape"),
+    )
+    if restored.returncode != 0:
+        error = restored.stderr.decode("utf-8", errors="replace").strip()
+        raise RelayError("git_index_restore_failed", f"git index restore failed for {rel}: {error}")
+
+
+def _restore_pre_dirty_index(cwd: Path, rel: str, binfo: dict[str, Any], initial_meta: dict[str, Any]) -> None:
+    if "index" in binfo:
+        _restore_index_entries(cwd, rel, list(binfo.get("index") or []))
+        return
+    initially_unstaged = str((initial_meta or {}).get("status") or "  ")[:1] in (" ", "?")
+    if initially_unstaged:
+        _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
+    elif _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode != 0:
+        if _in_git_head(cwd, rel):
+            _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
 
 
 def revert_touched_files(
@@ -757,6 +877,12 @@ def revert_touched_files(
                     deleted.append(rel)
                 else:
                     skipped.append(f"{rel} (replaced by non-file)")
+                    continue
+                if is_git:
+                    try:
+                        _restore_pre_dirty_index(cwd, rel, binfo, init_files[rel] or {})
+                    except RelayError as exc:
+                        skipped.append(f"{rel} ({exc.message})")
             elif binfo and binfo.get("backup") and backup_dir and (backup_dir / binfo["backup"]).is_file():
                 try:
                     if target.is_symlink():
@@ -771,13 +897,11 @@ def revert_touched_files(
                     skipped.append(f"{rel} ({exc})")
                     continue
                 restored.append(rel)
-                initially_unstaged = str((init_files[rel] or {}).get("status") or "  ")[:1] in (" ", "?")
-                if is_git and initially_unstaged:
-                    _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
-                elif is_git and _git(cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode != 0:
-                    # A rename dropped the index entry; put it back so status shows the pre-job dirty state.
-                    if _in_git_head(cwd, rel):
-                        _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
+                if is_git:
+                    try:
+                        _restore_pre_dirty_index(cwd, rel, binfo, init_files[rel] or {})
+                    except RelayError as exc:
+                        skipped.append(f"{rel} ({exc.message})")
             else:
                 skipped.append(f"{rel} (pre-existing dirty file without backup)")
             continue

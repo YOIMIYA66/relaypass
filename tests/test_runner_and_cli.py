@@ -2240,3 +2240,282 @@ def test_windows_cmd_launcher_ignores_cwd_stdlib_shadow(tmp_path: Path):
     )
     assert r.returncode == 0, r.stderr
     assert __version__ in r.stdout
+
+
+def test_allow_commit_worktree_tracks_reviews_and_exports_committed_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    committed = "def add(a, b):\n    return a + b  # committed worker change\n"
+    script = tmp_path / "allow_commit_worktree.json"
+    script.write_text(
+        json.dumps([
+            {
+                "session_id": "sess-commit-wt",
+                "response": "Question?\nRELAY_STATUS: NEED_INPUT\nRELAY_QUESTION: proceed?",
+            },
+            {
+                "expect_role": "worker",
+                "expect_resume": True,
+                "writes": {"src/calc.py": committed},
+                "git_commit": "allowed worker commit",
+                "response": "Committed.\nRELAY_STATUS: DONE",
+            },
+            {
+                "expect_role": "reviewer",
+                "expect_resume": False,
+                "expect_prompt_contains": ["src/calc.py", "+    return a + b  # committed worker change"],
+                "response": "Clean.\nREVIEW_VERDICT: PASS",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    started = runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix add",
+        backend="fake",
+        job_id="j-commit-wt",
+        allow_globs=["src/calc.py"],
+        forbid_commit=False,
+        use_worktree=True,
+        quiet=True,
+    )
+    assert started["state"] == "need_input"
+
+    replied = runner_mod.reply_job(store, job_id="j-commit-wt", message="Proceed", quiet=True)
+    assert replied["state"] == "awaiting_review"
+    assert replied["touched_files"] == ["src/calc.py"]
+    patch = Path(replied["patch_path"])
+    assert patch.is_file()
+    assert "+    return a + b  # committed worker change" in patch.read_text(encoding="utf-8")
+
+    reviewed = runner_mod.review_job(store, job_id="j-commit-wt", quiet=True)
+    assert reviewed["state"] == "ready_for_final_review"
+    worktree = Path(reviewed["worktree_path"])
+    assert worktree.is_dir()
+    runner_mod.accept_job(store, job_id="j-commit-wt")
+    assert not worktree.exists()
+    assert patch.is_file()
+
+    denied_script = tmp_path / "denied_commit.json"
+    denied_script.write_text(
+        json.dumps({
+            "writes": {"src/calc.py": committed},
+            "git_commit": "denied worker commit",
+            "response": "Committed.\nRELAY_STATUS: DONE",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(denied_script))
+    denied = runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix add",
+        backend="fake",
+        job_id="j-commit-denied",
+        deny_globs=["src/calc.py"],
+        forbid_commit=False,
+        use_worktree=True,
+        quiet=True,
+    )
+    assert denied["state"] == "gate_failed"
+    assert denied["touched_files"] == ["src/calc.py"]
+    assert any("forbidden path: src/calc.py" in item for item in denied["last_round"]["gate"]["violations"])
+    runner_mod.cancel_job(store, job_id="j-commit-denied")
+
+
+def test_review_rejects_worker_error_but_allows_reviewer_error_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"raise_error": ["adapter_crashed", "worker crashed"]}),
+    )
+    with pytest.raises(RelayError):
+        runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-worker-error", quiet=True)
+    with pytest.raises(RelayError) as exc:
+        runner_mod.review_job(store, job_id="j-worker-error", quiet=True)
+    assert exc.value.code == "job_worker_error_ungated"
+    assert store.load_job("j-worker-error")["last_error_phase"] == "worker"
+
+    script = tmp_path / "reviewer_retry.json"
+    script.write_text(
+        json.dumps([
+            {"session_id": "sess-reviewer-retry", "response": "Done.\nRELAY_STATUS: DONE"},
+            {"expect_role": "reviewer", "raise_error": ["adapter_crashed", "reviewer crashed"]},
+            {"expect_role": "reviewer", "response": "Clean.\nREVIEW_VERDICT: PASS"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-reviewer-error", quiet=True)
+    with pytest.raises(RelayError):
+        runner_mod.review_job(store, job_id="j-reviewer-error", quiet=True)
+    assert store.load_job("j-reviewer-error")["last_error_phase"] == "reviewer"
+
+    retried = runner_mod.review_job(store, job_id="j-reviewer-error", quiet=True)
+    assert retried["state"] == "ready_for_final_review"
+
+
+def test_reply_uses_native_session_reloaded_under_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from relaypass.adapters.fake import FakeAdapter
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "stale-session", "response": "Done.\nRELAY_STATUS: DONE"}),
+    )
+    runner_mod.start_job(store, cwd=repo, brief="Fix", backend="fake", job_id="j-reload-sid", quiet=True)
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"expect_resume": True, "response": "Continued.\nRELAY_STATUS: DONE"}),
+    )
+    seen: dict[str, str | None] = {}
+    original_run_round = FakeAdapter.run_round
+
+    def spy_run_round(self, **kwargs):
+        seen["sid"] = kwargs["resume_session_id"]
+        return original_run_round(self, **kwargs)
+
+    original_acquire = store.acquire_slot
+
+    def update_before_acquire(job_id, **kwargs):
+        job = store.load_job(job_id)
+        job["native_session_id"] = "fresh-session"
+        store.save_job(job)
+        return original_acquire(job_id, **kwargs)
+
+    monkeypatch.setattr(FakeAdapter, "run_round", spy_run_round)
+    monkeypatch.setattr(store, "acquire_slot", update_before_acquire)
+    result = runner_mod.reply_job(store, job_id="j-reload-sid", message="continue", quiet=True)
+
+    assert seen["sid"] == "fresh-session"
+    assert result["native_session_id"] == "fresh-session"
+
+
+def test_reviewer_gate_recompute_preserves_committed_worker_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    committed = "def add(a, b):\n    return a + b  # committed worker change\n"
+    script = tmp_path / "review_recompute_commit.json"
+    script.write_text(
+        json.dumps([
+            {
+                "session_id": "sess-review-recompute",
+                "writes": {"src/calc.py": committed},
+                "git_commit": "allowed worker commit",
+                "response": "Committed.\nRELAY_STATUS: DONE",
+            },
+            {
+                "expect_role": "reviewer",
+                "writes": {"rogue.txt": "reviewer write\n"},
+                "response": "Invalid review.\nREVIEW_VERDICT: PASS",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="Fix add",
+        backend="fake",
+        job_id="j-review-recompute",
+        allow_globs=["src/calc.py"],
+        forbid_commit=False,
+        use_worktree=True,
+        quiet=True,
+    )
+
+    reviewed = runner_mod.review_job(store, job_id="j-review-recompute", quiet=True)
+    assert reviewed["state"] == "gate_failed"
+    assert reviewed["touched_files"] == ["rogue.txt", "src/calc.py"]
+    patch = Path(reviewed["patch_path"])
+    assert "+    return a + b  # committed worker change" in patch.read_text(encoding="utf-8")
+    runner_mod.cancel_job(store, job_id="j-review-recompute")
+
+
+def test_worktree_revert_reports_shared_git_config_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from relaypass.adapters.fake import FakeAdapter
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "sess-wt-config", "response": "Done.\nRELAY_STATUS: DONE"}),
+    )
+    original_run_round = FakeAdapter.run_round
+
+    def tamper_shared_config(self, **kwargs):
+        subprocess.run(
+            ["git", "-C", str(kwargs["cwd"]), "config", "core.excludesFile", str(tmp_path / "hidden-ignore")],
+            check=True,
+            capture_output=True,
+        )
+        return original_run_round(self, **kwargs)
+
+    monkeypatch.setattr(FakeAdapter, "run_round", tamper_shared_config)
+    started = runner_mod.start_job(
+        store, cwd=repo, brief="Fix", backend="fake", job_id="j-wt-config", use_worktree=True, quiet=True
+    )
+    assert started["state"] == "gate_failed"
+
+    reverted = runner_mod.revert_job(store, job_id="j-wt-config", reason="cleanup")
+    assert reverted["state"] == "revert_incomplete"
+    assert any(".git/config" in item for item in reverted["revert"]["skipped"])
+
+
+def test_worktree_revert_ignores_source_local_index_audit_and_worktree_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    subprocess.run(
+        ["git", "-C", str(repo), "update-index", "--assume-unchanged", "src/calc.py"],
+        check=True,
+        capture_output=True,
+    )
+    (repo / "runs" / "test_access.log").write_text("source-local audit state\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "extensions.worktreeConfig", "true"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "--worktree", "relaypass.sourceOnly", "true"],
+        check=True,
+        capture_output=True,
+    )
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setenv(
+        "RELAYPASS_FAKE_SCRIPT",
+        json.dumps({"session_id": "sess-wt-local", "raise_error": ["adapter_crashed", "stop round"]}),
+    )
+    with pytest.raises(RelayError):
+        runner_mod.start_job(
+            store,
+            cwd=repo,
+            brief="Fix",
+            backend="fake",
+            job_id="j-wt-local",
+            audit_logs=["runs/test_access.log"],
+            use_worktree=True,
+            quiet=True,
+        )
+
+    reverted = runner_mod.revert_job(store, job_id="j-wt-local", reason="cleanup")
+    assert reverted["state"] == "reverted"
+    assert reverted["revert"]["skipped"] == []

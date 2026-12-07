@@ -68,10 +68,11 @@ class RoundResult:
 
 
 _FIELD_RE = re.compile(
-    r"^\s*(?:[-*]\s*)?(?:\*\*|`)?(RELAY_STATUS|REVIEW_VERDICT|RELAY_SUMMARY|REVIEW_SUMMARY|RELAY_QUESTION|RELAY_REASON)(?:\*\*|`)?\s*[:：]\s*(.+?)\s*$",
+    r"^\s*(?:[-*]\s*)?(?:\*\*|`)?(RELAY_STATUS|REVIEW_VERDICT|RELAY_SUMMARY|REVIEW_SUMMARY|RELAY_QUESTION|RELAY_REASON)(?:\*\*|`)?\s*[:：]\s*(.*?)\s*$",
     re.IGNORECASE,
 )
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_HORIZONTAL_RULE_RE = re.compile(r"^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$")
 
 
 def _clean_token(val: str) -> str:
@@ -87,13 +88,12 @@ def _clean_token(val: str) -> str:
 
 
 def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
-    """Parse structured RELAY_STATUS / REVIEW_VERDICT trailers from the end of an agent reply.
+    """Parse structured fields only from the final contiguous, unfenced trailer block.
 
     Reviewer verdicts fail closed: if no explicit PASS/FAIL/NEED_INPUT/BLOCKED trailer is found,
     the verdict defaults to FAIL with `inferred=True` so missing review evidence never auto-passes.
-    Trailers quoted inside markdown code fences are ignored so examples cannot spoof a verdict.
     """
-    found: dict[str, str] = {}
+    visible_lines: list[str | None] = []
     fence_char = ""
     fence_len = 0
     for line in (text or "").splitlines():
@@ -102,26 +102,50 @@ def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
             run = fm.group(1)
             if not fence_char:
                 fence_char, fence_len = run[0], len(run)
+                visible_lines.append(None)
                 continue
             if run[0] == fence_char and len(run) >= fence_len and not line.strip().strip(run[0]):
                 fence_char, fence_len = "", 0
+                visible_lines.append(None)
                 continue
         if fence_char:
-            continue
-        m = _FIELD_RE.match(line)
-        if m:
-            found[m.group(1).upper()] = m.group(2).strip().strip("`")
+            visible_lines.append(None)
+        else:
+            visible_lines.append(line)
 
+    end = len(visible_lines)
+    while end and visible_lines[end - 1] is not None and (
+        not visible_lines[end - 1].strip() or _HORIZONTAL_RULE_RE.match(visible_lines[end - 1])
+    ):
+        end -= 1
+    trailer: list[tuple[str, str]] = []
+    for i in range(end - 1, -1, -1):
+        line = visible_lines[i]
+        m = _FIELD_RE.match(line) if line is not None else None
+        if not m:
+            break
+        trailer.append((m.group(1).upper(), m.group(2).strip().strip("`")))
+    trailer.reverse()
+
+    found = {key: raw for key, raw in trailer}
     summary = found.get("REVIEW_SUMMARY") or found.get("RELAY_SUMMARY") or ""
     question = found.get("RELAY_QUESTION") or ""
     reason = found.get("RELAY_REASON") or ""
 
     if role == "reviewer":
-        raw_v = found.get("REVIEW_VERDICT") or found.get("RELAY_STATUS")
-        if raw_v:
-            tok = _clean_token(raw_v)
-            if tok in REVIEW_VERDICTS:
-                return ParsedTurn(status=tok, summary=summary, question=question, reason=reason, inferred=False)
+        verdicts = [(key, _clean_token(raw)) for key, raw in trailer if key in ("REVIEW_VERDICT", "RELAY_STATUS")]
+        if len({token for _, token in verdicts}) > 1:
+            return ParsedTurn(
+                status="FAIL",
+                summary=summary,
+                question=question,
+                reason="conflicting_review_verdict_trailer",
+                inferred=True,
+            )
+        if verdicts and verdicts[-1][1] in REVIEW_VERDICTS:
+            return ParsedTurn(
+                status=verdicts[-1][1], summary=summary, question=question, reason=reason, inferred=False
+            )
         return ParsedTurn(
             status="FAIL",
             summary=summary or "Reviewer omitted an explicit REVIEW_VERDICT trailer (fail-closed).",
@@ -160,7 +184,7 @@ def build_worker_prompt(
             f"[relaypass round {round_index} — coordinator reply]\n\n"
             f"{brief.strip()}\n\n"
             "---\n"
-            "Keep all previous file-scope and no-commit rules. End your response with:\n"
+            "Keep all previous file-scope and no-commit rules. Do NOT run `git push`. End your response with:\n"
             "RELAY_STATUS: DONE | NEED_INPUT | BLOCKED\n"
             "RELAY_SUMMARY: <concise 1-3 line summary>\n"
             "(Add RELAY_QUESTION: <question> only when NEED_INPUT; add RELAY_REASON: <reason> only when BLOCKED.)\n"
@@ -177,7 +201,8 @@ def build_worker_prompt(
     if audit_logs:
         rules.append(f"- Protected audit logs that must remain untouched: {', '.join(audit_logs)}.")
     if forbid_commit:
-        rules.append("- Do NOT run `git commit`, `git push`, `git reset --hard`, or rewrite git history. Leave changes in the working tree for review.")
+        rules.append("- Do NOT run `git commit`, `git reset --hard`, or rewrite git history. Leave changes in the working tree for review.")
+    rules.append("- Do NOT run `git push`; remote mutations are unobservable by local HEAD gates.")
     rules.append(
         "- If you hit genuine ambiguity or need coordinator guidance mid-task, do NOT guess: stop cleanly with "
         "`RELAY_STATUS: NEED_INPUT` and ask a concise question in `RELAY_QUESTION:` so the coordinator can reply in this same session."
