@@ -23,6 +23,7 @@ from .policy import (
     WorkspaceSnapshot,
     backup_pre_dirty_files,
     capture_snapshot,
+    committed_files_between,
     compute_delta,
     create_worktree,
     evaluate_gate,
@@ -59,7 +60,7 @@ def _progress(quiet: bool, msg: str) -> None:
 
 
 def _mark_error(
-    store: JobStore, job: dict[str, Any], exc: BaseException, *, update_session: bool = True
+    store: JobStore, job: dict[str, Any], exc: BaseException, *, phase: str, update_session: bool = True
 ) -> None:
     job["last_error"] = (
         exc.to_dict()
@@ -77,8 +78,18 @@ def _mark_error(
         if isinstance(sid, str) and sid:
             job["native_session_id"] = sid
     job["state"] = "error"
+    job["last_error_phase"] = phase
     with contextlib.suppress(Exception):
         store.save_job(job)
+
+
+def _reject_ungated_worker_error(job: dict[str, Any]) -> None:
+    if job.get("state") == "error" and job.get("last_error_phase") != "reviewer":
+        raise RelayError(
+            "job_worker_error_ungated",
+            f"Job {job['job_id']!r} has an ungated worker-phase error; resume via `reply` to re-gate "
+            "cumulatively or clean up via `revert` before reviewing",
+        )
 
 
 def _sync_worktree_patch(store: JobStore, job: dict[str, Any], exec_cwd: Path) -> None:
@@ -87,7 +98,9 @@ def _sync_worktree_patch(store: JobStore, job: dict[str, Any], exec_cwd: Path) -
         return
     patch_file = store.job_dir(job["job_id"]) / "changes.patch"
     touched = list(job.get("touched_files") or [])
-    exported = export_worktree_patch(exec_cwd, touched, patch_file) if touched else None
+    initial = job.get("initial_snapshot") or {}
+    base_head = initial.get("head") if not job.get("forbid_commit", True) else None
+    exported = export_worktree_patch(exec_cwd, touched, patch_file, base_head=base_head) if touched else None
     if exported is None:
         with contextlib.suppress(OSError):
             patch_file.unlink(missing_ok=True)
@@ -114,9 +127,23 @@ def _record_partial_edits(
             deny_globs=deny_list,
             ignore_peer_globs=peer_globs,
         )
-        init_files = (job.get("initial_snapshot") or {}).get("files") or {}
-        candidates = set(job.get("touched_files") or []) | set(delta)
-        job["touched_files"] = sorted(f for f in candidates if init_files.get(f) != after.files.get(f))
+        initial = job.get("initial_snapshot") or {}
+        init_files = initial.get("files") or {}
+        committed: set[str] = set()
+        if not job.get("forbid_commit", True) and initial.get("head") and after.head and initial["head"] != after.head:
+            committed = set(
+                filter_peer_delta(
+                    committed_files_between(exec_cwd, initial["head"], after.head),
+                    role=str(job.get("role") or "worker"),
+                    allow_globs=list(job.get("allow_globs") or []),
+                    deny_globs=deny_list,
+                    ignore_peer_globs=peer_globs,
+                )
+            )
+        candidates = set(job.get("touched_files") or []) | set(delta) | committed
+        job["touched_files"] = sorted(
+            f for f in candidates if f in committed or init_files.get(f) != after.files.get(f)
+        )
         _sync_worktree_patch(store, job, exec_cwd)
 
 
@@ -404,6 +431,7 @@ def start_job(
             "last_verify": None,
             "last_review": None,
             "last_error": None,
+            "last_error_phase": None,
         }
         store.create_job(job)
         job_created = True
@@ -437,6 +465,27 @@ def start_job(
 
             after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
             peer_after = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
+            peer_globs = sorted(set(peer_before) | set(peer_after))
+            touched = filter_peer_delta(
+                compute_delta(before, after),
+                role=role,
+                allow_globs=allow_list,
+                deny_globs=deny_list,
+                ignore_peer_globs=peer_globs,
+            )
+            if not forbid_commit and before.head and after.head and before.head != after.head:
+                touched = sorted(
+                    set(touched)
+                    | set(
+                        filter_peer_delta(
+                            committed_files_between(exec_cwd, before.head, after.head),
+                            role=role,
+                            allow_globs=allow_list,
+                            deny_globs=deny_list,
+                            ignore_peer_globs=peer_globs,
+                        )
+                    )
+                )
             gate = evaluate_gate(
                 before,
                 after,
@@ -445,7 +494,7 @@ def start_job(
                 deny_globs=deny_list,
                 forbid_commit=forbid_commit,
                 allow_non_git=allow_non_git,
-                ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
+                touched_override=touched,
             )
             parsed = parse_turn_response(result.response_text, role=role)
             rec = _save_round_artifacts(
@@ -460,16 +509,16 @@ def start_job(
 
             job["native_session_id"] = result.native_session_id
             job["touched_files"] = list(gate.touched_files)
-            if worktree_info and gate.touched_files:
-                job["patch_path"] = export_worktree_patch(exec_cwd, gate.touched_files, store.job_dir(jid) / "changes.patch")
+            _sync_worktree_patch(store, job, exec_cwd)
             job["rounds"].append(rec)
             job["credits_summary"] = _recompute_credits(job["rounds"])
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
             job["last_error"] = None
+            job["last_error_phase"] = None
             store.save_job(job)
         except BaseException as exc:
             _record_partial_edits(store, job, exec_cwd=exec_cwd, before=before, audit_list=audit_list)
-            _mark_error(store, job, exc)
+            _mark_error(store, job, exc, phase=role)
             raise
 
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
@@ -524,6 +573,21 @@ def reply_job(
     store.acquire_slot(job_id, cwd=resolved_cwd, role=role, allow_globs=allow_list)
     try:
         job = _reload_under_slot(store, job_id)
+        sid = job.get("native_session_id")
+        if not sid:
+            raise RelayError(
+                "session_unresumable",
+                f"Job {job_id!r} has no recorded native_session_id; cannot resume",
+            )
+        resolved_cwd = Path(job["cwd"]).resolve()
+        role = job["role"]
+        adapter = get_adapter(job["backend"])
+        allow_list = list(job.get("allow_globs") or [])
+        deny_list = list(job.get("deny_globs") or [])
+        audit_list = list(job.get("audit_logs") or [])
+        forbid_commit = bool(job.get("forbid_commit", True))
+        allow_non_git = bool(job.get("allow_non_git", False))
+        use_binary = binary or job.get("binary")
         peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
         raw_init = job.get("initial_snapshot")
@@ -573,8 +637,21 @@ def reply_job(
                 ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
             init_snap = WorkspaceSnapshot.from_dict(raw_init) if isinstance(raw_init, dict) and raw_init else before
-            candidates = set(job.get("touched_files") or []) | set(round_delta)
-            cumulative = sorted(f for f in candidates if init_snap.files.get(f) != after.files.get(f))
+            committed: set[str] = set()
+            if not forbid_commit and init_snap.head and after.head and init_snap.head != after.head:
+                committed = set(
+                    filter_peer_delta(
+                        committed_files_between(resolved_cwd, init_snap.head, after.head),
+                        role=role,
+                        allow_globs=allow_list,
+                        deny_globs=deny_list,
+                        ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
+                    )
+                )
+            candidates = set(job.get("touched_files") or []) | set(round_delta) | committed
+            cumulative = sorted(
+                f for f in candidates if f in committed or init_snap.files.get(f) != after.files.get(f)
+            )
             # Keep cumulative file scope against initial_snapshot; non-file state uses the pinned
             # gate_baseline so clean-turn human git operations pass without laundering failures.
             gate = evaluate_gate(
@@ -605,10 +682,11 @@ def reply_job(
             job["credits_summary"] = _recompute_credits(job["rounds"])
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
             job["last_error"] = None
+            job["last_error_phase"] = None
             store.save_job(job)
         except BaseException as exc:
             _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
-            _mark_error(store, job, exc)
+            _mark_error(store, job, exc, phase=role)
             raise
 
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
@@ -654,6 +732,7 @@ def review_job(
             "job_gate_failed",
             f"Job {job_id!r} failed mechanical safety gates; fix via `reply` or clean up with `revert` before reviewing",
         )
+    _reject_ungated_worker_error(job)
 
     resolved_cwd = Path(job["cwd"]).resolve()
     stored_rev_backend = job.get("reviewer_backend") or job["backend"]
@@ -693,10 +772,13 @@ def review_job(
                 "job_gate_failed",
                 f"Job {job_id!r} failed mechanical safety gates; fix via `reply` or clean up with `revert` before reviewing",
             )
+        _reject_ungated_worker_error(job)
         peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         before = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
         touched = list(job.get("touched_files") or [])
-        diff_excerpt = git_diff_excerpt(resolved_cwd, touched)
+        initial_head = (job.get("initial_snapshot") or {}).get("head")
+        base_head = initial_head if not job.get("forbid_commit", True) else None
+        diff_excerpt = git_diff_excerpt(resolved_cwd, touched, base_head=base_head)
         worker_report = _latest_worker_response(job)
 
         round_index = len(job.get("rounds") or []) + 1
@@ -738,10 +820,14 @@ def review_job(
                 ignore_peer_globs=sorted(set(peer_before) | set(peer_after)),
             )
             if gate.touched_files:
-                init_files = (job.get("initial_snapshot") or {}).get("files") or {}
+                initial = job.get("initial_snapshot") or {}
+                init_files = initial.get("files") or {}
+                committed: set[str] = set()
+                if not job.get("forbid_commit", True) and initial.get("head") and after.head and initial["head"] != after.head:
+                    committed = set(committed_files_between(resolved_cwd, initial["head"], after.head))
                 candidates = set(job.get("touched_files") or []) | set(gate.touched_files)
                 job["touched_files"] = sorted(
-                    f for f in candidates if init_files.get(f) != after.files.get(f)
+                    f for f in candidates if f in committed or init_files.get(f) != after.files.get(f)
                 )
                 _sync_worktree_patch(store, job, resolved_cwd)
             parsed = parse_turn_response(result.response_text, role="reviewer")
@@ -785,11 +871,12 @@ def review_job(
             }
             job["state"] = new_state
             job["last_error"] = None
+            job["last_error_phase"] = None
             store.save_job(job)
         except BaseException as exc:
             # A fresh reviewer session must never replace the worker's resumable session.
             _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
-            _mark_error(store, job, exc, update_session=False)
+            _mark_error(store, job, exc, phase="reviewer", update_session=False)
             raise
 
         cred_s = f", {result.credits:.3f} credits" if isinstance(result.credits, (int, float)) else ""
@@ -1053,6 +1140,11 @@ def revert_job(store: JobStore, *, job_id: str, reason: str = "") -> dict[str, A
                 "deleted": [],
                 "skipped": [],
             }
+            if prev_state in ("gate_failed", "revert_incomplete", "error"):
+                baseline = job.get("gate_baseline") or job.get("initial_snapshot") or {}
+                revert_info["skipped"].extend(
+                    find_nonfile_drift(Path(job["source_cwd"]), baseline, shared_only=True)
+                )
         else:
             backup_dir = Path(job["backup_dir"]) if job.get("backup_dir") else None
             outcome = revert_touched_files(
