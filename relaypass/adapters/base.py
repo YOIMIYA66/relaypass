@@ -3,10 +3,60 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import os
 from pathlib import Path
-from typing import Any
+import re
+from typing import Any, Mapping
 
 from ..core import RoundResult
+
+
+SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+
+
+def scrub_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    names: Any = (),
+    prefixes: Any = (),
+) -> dict[str, str]:
+    source = os.environ if env is None else env
+    normalized_names = {name.upper() for name in names}
+    normalized_prefixes = tuple(prefix.upper() for prefix in prefixes)
+    return {
+        key: value
+        for key, value in source.items()
+        if key.upper() not in normalized_names
+        and not key.upper().startswith(normalized_prefixes)
+    }
+
+
+def validate_session_id(raw_sid: Any, *, pattern: re.Pattern[str] = SAFE_SESSION_ID_RE) -> str | None:
+    if not isinstance(raw_sid, str):
+        return None
+    sid = raw_sid.strip()
+    if not sid or ".." in sid or not pattern.fullmatch(sid):
+        return None
+    return sid
+
+
+def resolve_resumable_sid(
+    raw_sid: Any,
+    *,
+    initialized: bool,
+    resume_session_id: str | None = None,
+    pattern: re.Pattern[str] = SAFE_SESSION_ID_RE,
+) -> str | None:
+    valid_sid = validate_session_id(raw_sid, pattern=pattern)
+    if not initialized or valid_sid is None:
+        return None
+    if resume_session_id is not None and valid_sid != resume_session_id:
+        return None
+    return valid_sid
+
+
+def is_real_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 class BackendAdapter(ABC):

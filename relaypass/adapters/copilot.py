@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,13 +10,33 @@ from typing import Any
 
 from ..core import RelayError, RoundResult
 from ..process import run_cli
-from .base import BackendAdapter
+from .base import BackendAdapter, resolve_resumable_sid, scrub_env, validate_session_id
 
 STRIP_ENV_VARS = frozenset({"COPILOT_SESSION_ID"})
+GIT_MUTATIONS = ("commit", "push", "reset")
+GIT_GLOBAL_OPTIONS = (
+    "-C *",
+    "-c *",
+    "--git-dir *",
+    "--git-dir=*",
+    "--work-tree *",
+    "--work-tree=*",
+    "--no-pager",
+    "--no-pager *",
+)
+GIT_MUTATION_DENIALS = [
+    *(f"shell(git {mutation})" for mutation in GIT_MUTATIONS),
+    *(
+        f"shell(git {option} {mutation})"
+        for option in GIT_GLOBAL_OPTIONS
+        for mutation in GIT_MUTATIONS
+    ),
+]
+GIT_MUTATION_ARGV = [arg for rule in GIT_MUTATION_DENIALS for arg in ("--deny-tool", rule)]
 
 
 def _clean_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in STRIP_ENV_VARS}
+    return scrub_env(names=STRIP_ENV_VARS)
 
 
 def _resolve_binary(explicit: str | None = None) -> str:
@@ -29,10 +48,11 @@ def _resolve_binary(explicit: str | None = None) -> str:
 
 def parse_copilot_jsonl(stdout_text: str) -> dict[str, Any]:
     """Parse `copilot --output-format json` JSONL lines into session_id and final text."""
-    session_id: str | None = None
-    chunks: list[str] = []
+    session_id: Any = None
+    chunks: list[tuple[str, bool]] = []
     final_result: str | None = None
     errors: list[str] = []
+    initialized = False
 
     for raw in (stdout_text or "").splitlines():
         ln = raw.strip()
@@ -52,34 +72,48 @@ def parse_copilot_jsonl(stdout_text: str) -> dict[str, Any]:
                 break
 
         ev_type = str(ev.get("type") or "").lower()
+        if ev_type in ("session.start", "session.started"):
+            initialized = True
         if ev_type in ("error", "session.error"):
             msg = ev.get("message") or ev.get("error") or str(ev)
             errors.append(str(msg))
-        elif ev_type == "result" and isinstance(ev.get("result"), str):
-            final_result = ev["result"]
+        elif ev_type == "result":
+            initialized = True
+            if isinstance(ev.get("result"), str):
+                final_result = ev["result"]
         else:
-            # Handle assistant.message / message / content shapes defensively.
             data = ev.get("data") if isinstance(ev.get("data"), dict) else ev
-            content = data.get("content") if isinstance(data, dict) else None
-            if isinstance(content, str) and content.strip() and ev_type in (
-                "assistant.message",
-                "assistant",
-                "message",
-                "response",
-            ):
-                chunks.append(content)
-            elif isinstance(data, dict) and isinstance(data.get("text"), str) and ev_type in (
-                "assistant.message",
-                "assistant",
-                "message",
-            ):
-                chunks.append(data["text"])
+            is_delta = ev_type in (
+                "assistant.message_delta",
+                "assistant.delta",
+                "message.delta",
+                "response.delta",
+                "content.delta",
+            )
+            is_message = ev_type in ("assistant.message", "assistant", "message", "response")
+            if not isinstance(data, dict) or not (is_delta or is_message):
+                continue
+            delta = data.get("delta")
+            if isinstance(delta, dict):
+                content = delta.get("content") if isinstance(delta.get("content"), str) else delta.get("text")
+            elif isinstance(delta, str):
+                content = delta
+            else:
+                content = data.get("content") if isinstance(data.get("content"), str) else data.get("text")
+            if isinstance(content, str) and content:
+                chunks.append((content, is_delta))
 
-    response_text = final_result if final_result is not None else (chunks[-1] if chunks else "")
+    response_chunks: list[str] = []
+    for content, is_delta in chunks:
+        if response_chunks and not is_delta:
+            response_chunks.append("\n")
+        response_chunks.append(content)
+    response_text = final_result if final_result is not None else "".join(response_chunks)
     return {
         "session_id": session_id,
         "response_text": response_text,
         "errors": errors,
+        "initialized": initialized,
     }
 
 
@@ -136,30 +170,20 @@ class CopilotAdapter(BackendAdapter):
         effort: str | None,
         resume_session_id: str | None,
     ) -> list[str]:
+        if resume_session_id:
+            valid_resume = validate_session_id(resume_session_id)
+            if valid_resume is None:
+                raise RelayError(
+                    "copilot_session_invalid",
+                    f"Invalid Copilot resume session ID: {resume_session_id!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            resume_session_id = valid_resume
         argv = [binary, "--output-format", "json", "--silent"]
         if role == "worker":
-            argv += [
-                "--allow-all-tools",
-                "--deny-tool",
-                "shell(git commit)",
-                "--deny-tool",
-                "shell(git push)",
-                "--deny-tool",
-                "shell(git reset)",
-            ]
+            argv += ["--allow-all-tools", *GIT_MUTATION_ARGV]
         elif role == "reviewer":
-            argv += [
-                "--allow-tool",
-                "shell",
-                "--deny-tool",
-                "write",
-                "--deny-tool",
-                "shell(git commit)",
-                "--deny-tool",
-                "shell(git push)",
-                "--deny-tool",
-                "shell(git reset)",
-            ]
+            argv += ["--allow-tool", "shell", "--deny-tool", "write", *GIT_MUTATION_ARGV]
         else:
             argv += ["--deny-tool", "write", "--deny-tool", "shell"]
 
@@ -204,16 +228,19 @@ class CopilotAdapter(BackendAdapter):
             stdout_path=round_dir / "stdout.jsonl",
             stderr_path=round_dir / "stderr.log",
         )
+        parsed = parse_copilot_jsonl(out.stdout)
+        resumable_sid = resolve_resumable_sid(
+            parsed["session_id"],
+            initialized=parsed["initialized"],
+            resume_session_id=resume_session_id,
+        )
         if out.timed_out:
-            parsed = parse_copilot_jsonl(out.stdout)
-            sid = parsed["session_id"]
             raise RelayError(
                 "copilot_timeout",
                 f"copilot timed out after {timeout}s",
-                details={"native_session_id": sid, "resumable": bool(sid)},
+                details={"native_session_id": resumable_sid, "resumable": bool(resumable_sid)},
             )
 
-        parsed = parse_copilot_jsonl(out.stdout)
         if out.exit_code != 0:
             detail = "; ".join(parsed["errors"]) or out.stderr or parsed["response_text"]
             raise RelayError(
@@ -222,23 +249,38 @@ class CopilotAdapter(BackendAdapter):
                 details={
                     "exit_code": out.exit_code,
                     "errors": parsed["errors"],
-                    "native_session_id": parsed["session_id"],
-                    "resumable": bool(parsed["session_id"]),
+                    "native_session_id": resumable_sid,
+                    "resumable": bool(resumable_sid),
                 },
             )
         if parsed["errors"]:
             raise RelayError(
                 "copilot_error",
                 f"copilot reported errors: {'; '.join(parsed['errors'])[:400]}",
-                details={"errors": parsed["errors"], "native_session_id": parsed["session_id"]},
-            )
-        if resume_session_id and parsed["session_id"] and parsed["session_id"] != resume_session_id:
-            raise RelayError(
-                "copilot_session_mismatch",
-                f"Expected resumed session {resume_session_id}, got {parsed['session_id']}",
+                details={
+                    "errors": parsed["errors"],
+                    "native_session_id": resumable_sid,
+                    "resumable": bool(resumable_sid),
+                },
             )
 
-        sid = parsed["session_id"] or resume_session_id
+        raw_sid = parsed["session_id"]
+        valid_sid = validate_session_id(raw_sid)
+        if raw_sid:
+            if valid_sid is None:
+                raise RelayError(
+                    "copilot_session_invalid",
+                    f"Copilot returned an invalid session ID: {raw_sid!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            if resume_session_id and valid_sid != resume_session_id:
+                raise RelayError(
+                    "copilot_session_mismatch",
+                    f"Expected resumed session {resume_session_id}, got {valid_sid}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+
+        sid = valid_sid or resume_session_id
         warnings: list[str] = []
         if not sid:
             warnings.append("Copilot JSONL output did not expose a session_id; resume unavailable.")

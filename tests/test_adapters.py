@@ -14,6 +14,7 @@ import pytest
 
 from relaypass.adapters import get_adapter
 from relaypass.adapters import agy as agy_mod
+from relaypass.adapters import base as base_mod
 from relaypass.adapters import claude as claude_mod
 from relaypass.adapters import codex as codex_mod
 from relaypass.adapters import copilot as copilot_mod
@@ -207,7 +208,8 @@ def test_codex_claude_copilot_argv_and_parsers(tmp_path: Path):
         resume_session_id="sess-abc",
     )
     assert "--permission-mode" in cl_argv and "dontAsk" in cl_argv
-    assert "--disallowed-tools" in cl_argv and "Edit,Write" in cl_argv
+    denied = cl_argv[cl_argv.index("--disallowed-tools") + 1].split(",")
+    assert {"Edit", "Write", *claude_mod.GIT_PUSH_DENIALS}.issubset(denied)
     assert cl_argv[cl_argv.index("--setting-sources") + 1] == ""
     assert "--strict-mcp-config" in cl_argv
     assert "--resume" in cl_argv and "sess-abc" in cl_argv
@@ -646,7 +648,11 @@ def test_codex_copilot_errors_preserve_session_and_fail_closed(
 
     explicit = invoke(error_stdout)
     assert explicit.code == f"{prefix}_error"
-    assert explicit.details == {"errors": ["upstream failed"], "native_session_id": sid}
+    assert explicit.details == {
+        "errors": ["upstream failed"],
+        "native_session_id": sid,
+        "resumable": True,
+    }
 
     mismatch = invoke(clean_stdout, resume_session_id="expected-session")
     assert mismatch.code == f"{prefix}_session_mismatch"
@@ -679,7 +685,7 @@ def test_qoder_malformed_session_skips_transcript_lookup(tmp_path: Path, monkeyp
         timeout=1,
     )
 
-    assert result.native_session_id == "../not-a-uuid"
+    assert result.native_session_id is None
     assert lookups == []
     assert any("Unexpected or missing Qoder session_id" in warning for warning in result.warnings)
 
@@ -1665,3 +1671,450 @@ def test_agy_run_round_real_fake_cli_reads_large_stdin_and_clean_env(
     assert result.native_session_id == "agy-subprocess"
     assert result.response_text == "offline subprocess"
     assert result.raw_meta["usage"]["input_tokens"] == 40_000
+
+
+def _adapter_session_stdout(backend: str, sid: str, *, initialized: bool, failed: bool) -> str:
+    events: list[dict] = []
+    if backend == "agy":
+        if initialized:
+            events.append({"event": "init", "conversation_id": sid, "init": {"conversation_id": sid}})
+        events.append({"event": "result", "result": {
+            "conversation_id": sid,
+            "status": "ERROR" if failed else "SUCCESS",
+            "response": "boom" if failed else "done",
+            "num_turns": 1 if initialized else 0,
+        }})
+    elif backend == "qoder":
+        if initialized:
+            events.append({"type": "system", "subtype": "init", "session_id": sid})
+        events.append({
+            "type": "result",
+            "subtype": "error_during_execution" if failed else "success",
+            "is_error": failed,
+            "session_id": sid,
+            "result": "boom" if failed else "done",
+            "num_turns": 1 if initialized else 0,
+        })
+    elif backend == "codex":
+        if initialized:
+            events.append({"type": "thread.started", "thread_id": sid})
+        if failed:
+            events.append({"type": "error", "session_id": sid, "message": "boom"})
+        else:
+            events.append({"type": "turn.completed", "session_id": sid})
+    elif backend == "claude":
+        if initialized:
+            events.append({"type": "system", "subtype": "init", "session_id": sid})
+        events.append({
+            "type": "result",
+            "subtype": "error_during_execution" if failed else "success",
+            "is_error": failed,
+            "session_id": sid,
+            "result": "boom" if failed else "done",
+        })
+    else:
+        if initialized:
+            events.append({"type": "session.start", "sessionId": sid})
+        if failed:
+            events.append({"type": "error", "sessionId": sid, "message": "boom"})
+        else:
+            events.append({"type": "result", "sessionId": sid, "result": "done"})
+    return "\n".join(json.dumps(event) for event in events)
+
+
+_REAL_SESSION_CASES = [
+    (agy_mod, AgyAdapter(), "agy", "expected-session", "wrong-session"),
+    (claude_mod, ClaudeAdapter(), "claude", "expected-session", "wrong-session"),
+    (codex_mod, CodexAdapter(), "codex", "expected-session", "wrong-session"),
+    (copilot_mod, CopilotAdapter(), "copilot", "expected-session", "wrong-session"),
+    (
+        qoder_mod,
+        qoder_mod.QoderAdapter(),
+        "qoder",
+        "11111111-2222-3333-4444-555555555555",
+        "55555555-4444-3333-2222-111111111111",
+    ),
+]
+
+
+@pytest.mark.parametrize("timed_out", [True, False])
+@pytest.mark.parametrize("module,adapter,backend,resume_sid,actual_sid", _REAL_SESSION_CASES)
+def test_resumed_failure_never_exposes_mismatched_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module,
+    adapter,
+    backend: str,
+    resume_sid: str,
+    actual_sid: str,
+    timed_out: bool,
+):
+    monkeypatch.setattr(module, "_resolve_binary", lambda explicit=None: "backend.CMD")
+    monkeypatch.setattr(module, "run_cli", lambda *a, **kw: RunOutput(
+        exit_code=0 if timed_out else 1,
+        stdout=_adapter_session_stdout(backend, actual_sid, initialized=True, failed=True),
+        stderr="boom",
+        duration_ms=5,
+        timed_out=timed_out,
+    ))
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="continue",
+            cwd=tmp_path,
+            role="worker",
+            model="default",
+            effort=None,
+            resume_session_id=resume_sid,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    expected_code = f"{backend}_timeout" if timed_out else {
+        "agy": "agy_nonzero_exit",
+        "claude": "claude_failed",
+        "codex": "codex_nonzero_exit",
+        "copilot": "copilot_nonzero_exit",
+        "qoder": "qoder_nonzero_exit",
+    }[backend]
+    assert exc.value.code == expected_code
+    assert exc.value.details["native_session_id"] is None
+    assert exc.value.details["resumable"] is False
+
+
+@pytest.mark.parametrize("timed_out", [True, False])
+@pytest.mark.parametrize("module,adapter,backend,resume_sid,actual_sid", _REAL_SESSION_CASES)
+def test_uninitialized_failure_never_exposes_raw_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module,
+    adapter,
+    backend: str,
+    resume_sid: str,
+    actual_sid: str,
+    timed_out: bool,
+):
+    monkeypatch.setattr(module, "_resolve_binary", lambda explicit=None: "backend.CMD")
+    monkeypatch.setattr(module, "run_cli", lambda *a, **kw: RunOutput(
+        exit_code=0 if timed_out else 1,
+        stdout=_adapter_session_stdout(backend, actual_sid, initialized=False, failed=True),
+        stderr="boom",
+        duration_ms=5,
+        timed_out=timed_out,
+    ))
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="default",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.details["native_session_id"] is None
+    assert exc.value.details["resumable"] is False
+
+
+@pytest.mark.parametrize(
+    "module,stripped",
+    [
+        (agy_mod, ["antigravity_x", "agy_require_authenticated_ui_bootstrap"]),
+        (claude_mod, ["claudecode", "Claude_Code_Entrypoint"]),
+        (codex_mod, ["codex_thread_id", "Codex_Session_Id"]),
+        (copilot_mod, ["copilot_session_id"]),
+        (qoder_mod, ["qoder_session_id", "Qoder_Model", "qoder_working_dir"]),
+    ],
+    ids=["agy", "claude", "codex", "copilot", "qoder"],
+)
+def test_clean_env_scrubs_mixed_case_session_variables(
+    monkeypatch: pytest.MonkeyPatch, module, stripped: list[str]
+):
+    for key in stripped:
+        monkeypatch.setenv(key, "inherited")
+    monkeypatch.setenv("RELAYPASS_TEST_ENV", "preserved")
+
+    env = module._clean_env()
+    normalized = {key.upper() for key in env}
+
+    assert all(key.upper() not in normalized for key in stripped)
+    assert env["RELAYPASS_TEST_ENV"] == "preserved"
+
+
+@pytest.mark.parametrize("bad_sid", ["abc&calc", "../bad"])
+@pytest.mark.parametrize("module,adapter,backend,resume_sid,actual_sid", _REAL_SESSION_CASES)
+def test_build_argv_rejects_unsafe_resume_session_ids(
+    tmp_path: Path,
+    module,
+    adapter,
+    backend: str,
+    resume_sid: str,
+    actual_sid: str,
+    bad_sid: str,
+):
+    kwargs = {
+        "binary": "backend.CMD",
+        "role": "worker",
+        "model": "default",
+        "effort": None,
+        "resume_session_id": bad_sid,
+    }
+    if backend in ("codex", "qoder"):
+        kwargs["cwd"] = tmp_path
+
+    with pytest.raises(RelayError) as exc:
+        adapter.build_argv(**kwargs)
+
+    assert exc.value.code == f"{backend}_session_invalid"
+    assert exc.value.details == {"native_session_id": None, "resumable": False}
+
+
+@pytest.mark.parametrize("raw_sid", [None, "", 12345, True, {"id": "bad"}, "../bad", "abc&calc"])
+def test_validate_session_id_rejects_non_strings_and_unsafe_tokens(raw_sid):
+    assert base_mod.validate_session_id(raw_sid) is None
+
+
+def test_qoder_non_string_session_id_is_not_resumable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(qoder_mod, "_find_transcript", lambda sid: pytest.fail("transcript lookup must be skipped"))
+    monkeypatch.setattr(qoder_mod, "run_cli", lambda *a, **kw: RunOutput(
+        exit_code=0,
+        stdout=_worker_success_stdout(12345),
+        stderr="",
+        duration_ms=5,
+    ))
+
+    result = qoder_mod.QoderAdapter().run_round(
+        prompt="work",
+        cwd=tmp_path,
+        role="worker",
+        model="GLM-5.4",
+        effort=None,
+        resume_session_id=None,
+        round_dir=tmp_path,
+        timeout=1,
+    )
+
+    assert result.native_session_id is None
+    assert any("12345" in warning for warning in result.warnings)
+
+
+def test_qoder_malformed_resumed_session_is_structured_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(qoder_mod, "run_cli", lambda *a, **kw: RunOutput(
+        exit_code=0,
+        stdout=_worker_success_stdout("../not-a-uuid"),
+        stderr="",
+        duration_ms=5,
+    ))
+
+    with pytest.raises(RelayError) as exc:
+        qoder_mod.QoderAdapter().run_round(
+            prompt="continue",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort=None,
+            resume_session_id="11111111-2222-3333-4444-555555555555",
+            round_dir=tmp_path,
+            timeout=1,
+        )
+
+    assert exc.value.code == "qoder_session_mismatch"
+    assert exc.value.details == {"native_session_id": None, "resumable": False}
+
+
+def test_qoder_probe_requires_cwd_flag():
+    assert "cwd" in qoder_mod.REQUIRED_FLAGS
+
+
+def test_claude_ignores_boolean_cost():
+    parsed = parse_claude_json(json.dumps({
+        "session_id": "sess-cost",
+        "result": "done",
+        "is_error": False,
+        "total_cost_usd": True,
+    }))
+
+    assert parsed["cost_usd"] is None
+
+
+def test_copilot_assembles_deltas_and_complete_messages():
+    delta_stdout = "\n".join([
+        json.dumps({"type": "session.start", "sessionId": "cop-deltas"}),
+        json.dumps({"type": "assistant.message_delta", "data": {"content": "Done.\nRELAY_"}}),
+        json.dumps({"type": "assistant.message_delta", "data": {"delta": "STATUS: DONE"}}),
+    ])
+    assert parse_copilot_jsonl(delta_stdout)["response_text"] == "Done.\nRELAY_STATUS: DONE"
+
+    complete_stdout = "\n".join([
+        json.dumps({"type": "assistant.message", "data": {"content": "First message"}}),
+        json.dumps({"type": "assistant.message", "data": {"content": "Second message"}}),
+    ])
+    assert parse_copilot_jsonl(complete_stdout)["response_text"] == "First message\nSecond message"
+
+
+def test_copilot_final_result_takes_precedence_over_chunks():
+    stdout = "\n".join([
+        json.dumps({"type": "assistant.message_delta", "data": {"content": "partial "}}),
+        json.dumps({"type": "assistant.message_delta", "data": {"content": "chunks"}}),
+        json.dumps({"type": "result", "result": "Final\nRELAY_STATUS: DONE"}),
+    ])
+
+    assert parse_copilot_jsonl(stdout)["response_text"] == "Final\nRELAY_STATUS: DONE"
+
+
+def test_codex_resume_preserves_all_message_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sid = "thr-resume"
+    stdout = "\n".join([
+        json.dumps({"type": "thread.started", "thread_id": sid}),
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Earlier analysis"}}),
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Final\nRELAY_STATUS: DONE"}}),
+    ])
+    monkeypatch.setattr(codex_mod, "_resolve_binary", lambda explicit=None: "codex.CMD")
+    monkeypatch.setattr(codex_mod, "run_cli", lambda *a, **kw: RunOutput(
+        exit_code=0, stdout=stdout, stderr="", duration_ms=5
+    ))
+
+    result = CodexAdapter().run_round(
+        prompt="continue",
+        cwd=tmp_path,
+        role="worker",
+        model="default",
+        effort=None,
+        resume_session_id=sid,
+        round_dir=tmp_path,
+        timeout=1,
+    )
+
+    assert result.response_text == "Earlier analysis\nFinal\nRELAY_STATUS: DONE"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git -C repo push",
+        "git -Crepo push",
+        "git -C \"my repo\" push",
+        "git -C 'my repo' push",
+        "git -cuser.name=x push",
+        "git --git-dir=.git commit",
+        "git --git-dir .git commit",
+        "git --git-dir=\".git dir\" commit",
+        "git --work-tree=. reset --hard",
+        "git -c user.name=x push",
+        "git --no-pager -C repo push origin main",
+        "git reset --hard",
+    ],
+)
+def test_agy_git_deny_re2_matches_global_option_bypasses(command: str):
+    rule = next(rule for rule in agy_mod.DENIED_GIT_MUTATIONS if rule.startswith("command(regex:"))
+    pattern = rule.removeprefix("command(regex:").removesuffix(")")
+
+    assert " " not in pattern
+    assert re.fullmatch(pattern, command)
+
+
+@pytest.mark.parametrize("command", ["git status", "git diff --cached", "git log --grep=push"])
+def test_agy_git_deny_re2_allows_benign_commands(command: str):
+    rule = next(rule for rule in agy_mod.DENIED_GIT_MUTATIONS if rule.startswith("command(regex:"))
+    pattern = rule.removeprefix("command(regex:").removesuffix(")")
+
+    assert re.fullmatch(pattern, command) is None
+
+
+def test_copilot_git_denies_cover_global_options(tmp_path: Path):
+    argv = CopilotAdapter().build_argv(
+        binary="copilot.CMD",
+        role="worker",
+        model="default",
+        effort=None,
+        resume_session_id=None,
+    )
+
+    for option in copilot_mod.GIT_GLOBAL_OPTIONS:
+        assert f"shell(git {option} push)" in argv
+    assert "shell(git --no-pager push)" in argv
+    assert "shell(git --no-pager * commit)" in argv
+
+
+@pytest.mark.parametrize("role", ["worker", "reviewer"])
+def test_claude_git_push_denies_are_unconditional(tmp_path: Path, role: str):
+    argv = ClaudeAdapter().build_argv(
+        binary="claude.CMD",
+        role=role,
+        model="default",
+        effort=None,
+        resume_session_id=None,
+    )
+
+    denied = argv[argv.index("--disallowed-tools") + 1].split(",")
+    expected = claude_mod.GIT_PUSH_DENIALS if role == "worker" else ["Edit", "Write", *claude_mod.GIT_PUSH_DENIALS]
+    assert denied == expected
+    assert "Bash(git -* push:*)" not in denied
+
+    commands = [
+        "git push origin main",
+        "git -C repo push",
+        "git -c user.name=x push",
+        "git --git-dir=.git push",
+        "git --work-tree=. push",
+        "git --no-pager -C repo push",
+    ]
+    for command in commands:
+        assert any(command.startswith(rule[5:-3]) for rule in claude_mod.GIT_PUSH_DENIALS)
+
+
+@pytest.mark.parametrize(
+    "module,adapter,backend",
+    [
+        (claude_mod, ClaudeAdapter(), "claude"),
+        (codex_mod, CodexAdapter(), "codex"),
+        (copilot_mod, CopilotAdapter(), "copilot"),
+    ],
+)
+@pytest.mark.parametrize(
+    "raw_sid,resume_sid,error_suffix",
+    [
+        ("../bad", None, "session_invalid"),
+        ("wrong-session", "expected-session", "session_mismatch"),
+    ],
+)
+def test_success_rejects_invalid_or_mismatched_session_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module,
+    adapter,
+    backend: str,
+    raw_sid: str,
+    resume_sid: str | None,
+    error_suffix: str,
+):
+    monkeypatch.setattr(module, "_resolve_binary", lambda explicit=None: "backend.CMD")
+    monkeypatch.setattr(module, "run_cli", lambda *a, **kw: RunOutput(
+        exit_code=0,
+        stdout=_adapter_session_stdout(backend, raw_sid, initialized=True, failed=False),
+        stderr="",
+        duration_ms=5,
+    ))
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="default",
+            effort=None,
+            resume_session_id=resume_sid,
+            round_dir=tmp_path,
+            timeout=1,
+        )
+
+    assert exc.value.code == f"{backend}_{error_suffix}"
+    assert exc.value.details == {"native_session_id": None, "resumable": False}

@@ -13,7 +13,13 @@ from typing import Any
 
 from ..core import RelayError, RoundResult
 from ..process import run_cli
-from .base import BackendAdapter
+from .base import (
+    BackendAdapter,
+    is_real_number,
+    resolve_resumable_sid,
+    scrub_env,
+    validate_session_id,
+)
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
@@ -75,6 +81,7 @@ REQUIRED_FLAGS = (
     "setting-sources",
     "strict-mcp-config",
     "settings",
+    "cwd",
 )
 
 
@@ -90,7 +97,7 @@ def _resolve_binary(explicit: str | None = None) -> str:
 
 
 def _clean_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in STRIP_ENV_VARS}
+    return scrub_env(names=STRIP_ENV_VARS)
 
 
 def _quick_call(binary: str, *args: str) -> str:
@@ -196,11 +203,7 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
     model_usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
     credits_val = res.get("total_credits")
     fallback_credits = res.get("credits")
-    if (
-        credits_val is None
-        and isinstance(fallback_credits, (int, float))
-        and not isinstance(fallback_credits, bool)
-    ):
+    if credits_val is None and is_real_number(fallback_credits):
         credits_val = fallback_credits
     cost_usd = res.get("total_cost_usd")
     errors = [str(x) for x in res["errors"]] if isinstance(res.get("errors"), list) else []
@@ -216,16 +219,8 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
         "is_error": res.get("is_error"),
         "response_text": text or "",
         "model_usage_keys": sorted(model_usage.keys()),
-        "credits": (
-            float(credits_val)
-            if isinstance(credits_val, (int, float)) and not isinstance(credits_val, bool)
-            else None
-        ),
-        "cost_usd": (
-            float(cost_usd)
-            if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool)
-            else None
-        ),
+        "credits": float(credits_val) if is_real_number(credits_val) else None,
+        "cost_usd": float(cost_usd) if is_real_number(cost_usd) else None,
         "num_turns": res.get("num_turns"),
         "duration_api_ms": res.get("duration_api_ms"),
         "permission_denials": res.get("permission_denials") or [],
@@ -306,6 +301,15 @@ class QoderAdapter(BackendAdapter):
         max_output_tokens: int | None = None,
         max_model_request_retries: int | None = None,
     ) -> list[str]:
+        if resume_session_id:
+            valid_resume = validate_session_id(resume_session_id, pattern=UUID_RE)
+            if valid_resume is None:
+                raise RelayError(
+                    "qoder_session_invalid",
+                    f"Invalid Qoder resume session ID: {resume_session_id!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            resume_session_id = valid_resume
         allow_t, deny_t = ROLE_TOOLS.get(role, ROLE_TOOLS["readonly"])
         allow_list = list(extra_tools) if extra_tools else list(allow_t)
         argv = [
@@ -382,8 +386,17 @@ class QoderAdapter(BackendAdapter):
         )
         if out.timed_out:
             parsed = parse_stream_json(out.stdout)
-            raw_sid = parsed.get("session_id")
-            sid = raw_sid if isinstance(raw_sid, str) and UUID_RE.fullmatch(raw_sid) else None
+            initialized = (
+                parsed["init_count"] > 0
+                or bool(parsed.get("num_turns"))
+                or (parsed["result_count"] > 0 and parsed["is_error"] is False)
+            )
+            sid = resolve_resumable_sid(
+                parsed.get("session_id"),
+                initialized=initialized,
+                resume_session_id=resume_session_id,
+                pattern=UUID_RE,
+            )
             raise RelayError(
                 "qoder_timeout",
                 f"qodercli timed out after {timeout}s",
@@ -394,18 +407,22 @@ class QoderAdapter(BackendAdapter):
         warnings: list[str] = []
 
         if out.exit_code != 0 or parsed["result_count"] == 0 or parsed["is_error"] is not False or parsed["subtype"] != "success":
-            raw_sid = parsed.get("session_id")
-            initialized = parsed["init_count"] > 0 or bool(parsed.get("num_turns"))
-            sid_ok = (
-                raw_sid
-                if initialized and isinstance(raw_sid, str) and UUID_RE.fullmatch(raw_sid)
-                else None
+            initialized = (
+                parsed["init_count"] > 0
+                or bool(parsed.get("num_turns"))
+                or (parsed["result_count"] > 0 and parsed["is_error"] is False)
+            )
+            sid = resolve_resumable_sid(
+                parsed.get("session_id"),
+                initialized=initialized,
+                resume_session_id=resume_session_id,
+                pattern=UUID_RE,
             )
             details = {
                 "exit_code": out.exit_code,
                 "parsed": parsed,
-                "native_session_id": sid_ok,
-                "resumable": bool(sid_ok),
+                "native_session_id": sid,
+                "resumable": bool(sid),
             }
             upstream_errors = "; ".join(parsed["errors"][:3])
             error_detail = out.stderr or parsed["response_text"]
@@ -433,14 +450,19 @@ class QoderAdapter(BackendAdapter):
                 details=details,
             )
 
-        sid = parsed["session_id"]
-        if not sid or not UUID_RE.fullmatch(sid):
-            warnings.append(f"Unexpected or missing Qoder session_id: {sid!r}")
-        elif resume_session_id and sid != resume_session_id:
+        raw_sid = parsed["session_id"]
+        valid_sid = validate_session_id(raw_sid, pattern=UUID_RE)
+        if resume_session_id and raw_sid not in (None, "") and raw_sid != resume_session_id:
             raise RelayError(
                 "qoder_session_mismatch",
-                f"Expected resumed session {resume_session_id}, got {sid}",
+                f"Expected resumed session {resume_session_id}, got {raw_sid!r}",
+                details={"native_session_id": None, "resumable": False},
             )
+        if raw_sid and valid_sid is None:
+            warnings.append(f"Unexpected or missing Qoder session_id: {raw_sid!r}")
+        sid = valid_sid or resume_session_id
+        if not sid and not (raw_sid and valid_sid is None):
+            warnings.append(f"Unexpected or missing Qoder session_id: {raw_sid!r}")
 
         # Verify tool isolation (no disallowed tools leaked into offered tools)
         _, deny_t = ROLE_TOOLS.get(role, ROLE_TOOLS["readonly"])
@@ -449,6 +471,7 @@ class QoderAdapter(BackendAdapter):
             raise RelayError(
                 "qoder_tool_leak",
                 f"Disallowed tools offered by qodercli in role={role}: {leaked}",
+                details={"native_session_id": sid, "resumable": bool(sid)},
             )
         if deny_t and not parsed["offered_tools"]:
             warnings.append("Qoder init event omitted tools list; could not verify disallowed proxy tools")

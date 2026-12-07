@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,12 +10,26 @@ from typing import Any
 
 from ..core import RelayError, RoundResult
 from ..process import run_cli
-from .base import BackendAdapter
+from .base import (
+    BackendAdapter,
+    is_real_number,
+    resolve_resumable_sid,
+    scrub_env,
+    validate_session_id,
+)
 
+GIT_PUSH_DENIALS = [
+    "Bash(git push:*)",
+    "Bash(git -C:*)",
+    "Bash(git -c:*)",
+    "Bash(git --git-dir:*)",
+    "Bash(git --work-tree:*)",
+    "Bash(git --no-pager:*)",
+]
 ROLE_POLICY: dict[str, tuple[str, list[str], list[str]]] = {
     # (permission_mode, allowed_tools, disallowed_tools)
-    "worker": ("acceptEdits", ["Read", "Glob", "Grep", "Edit", "Write", "Bash"], []),
-    "reviewer": ("dontAsk", ["Read", "Glob", "Grep", "Bash"], ["Edit", "Write"]),
+    "worker": ("acceptEdits", ["Read", "Glob", "Grep", "Edit", "Write", "Bash"], GIT_PUSH_DENIALS),
+    "reviewer": ("dontAsk", ["Read", "Glob", "Grep", "Bash"], ["Edit", "Write", *GIT_PUSH_DENIALS]),
     "readonly": ("dontAsk", ["Read", "Glob", "Grep"], ["Edit", "Write", "Bash"]),
 }
 
@@ -31,33 +44,43 @@ def _resolve_binary(explicit: str | None = None) -> str:
 
 
 def _clean_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in STRIP_ENV_VARS}
+    return scrub_env(names=STRIP_ENV_VARS)
 
 
 def parse_claude_json(stdout_text: str) -> dict[str, Any]:
     """Parse `claude -p --output-format json` (single JSON) or stream-json JSONL output."""
     text = (stdout_text or "").strip()
     if not text:
-        return {"session_id": None, "response_text": "", "is_error": True, "cost_usd": None, "num_turns": None}
+        return {
+            "session_id": None,
+            "response_text": "",
+            "is_error": True,
+            "cost_usd": None,
+            "num_turns": None,
+            "initialized": False,
+        }
 
     # Try single JSON object first (standard `--output-format json`).
     try:
         obj = json.loads(text)
         if isinstance(obj, dict):
+            is_error = bool(obj.get("is_error", False))
             return {
                 "session_id": obj.get("session_id"),
                 "response_text": str(obj.get("result") or ""),
-                "is_error": bool(obj.get("is_error", False)),
+                "is_error": is_error,
                 "subtype": obj.get("subtype"),
-                "cost_usd": float(obj["total_cost_usd"]) if isinstance(obj.get("total_cost_usd"), (int, float)) else None,
+                "cost_usd": float(obj["total_cost_usd"]) if is_real_number(obj.get("total_cost_usd")) else None,
                 "num_turns": obj.get("num_turns"),
+                "initialized": obj.get("type") in ("system", "init") or ("result" in obj and not is_error),
             }
     except ValueError:
         pass
 
     # Fallback: JSONL lines (stream-json).
-    session_id: str | None = None
+    session_id: Any = None
     result_ev: dict[str, Any] = {}
+    initialized = False
     for raw in text.splitlines():
         ln = raw.strip()
         if not ln:
@@ -69,9 +92,14 @@ def parse_claude_json(stdout_text: str) -> dict[str, Any]:
         if not isinstance(ev, dict):
             continue
         if ev.get("session_id"):
-            session_id = str(ev["session_id"])
-        if ev.get("type") == "result":
+            session_id = ev["session_id"]
+        ev_type = ev.get("type")
+        if ev_type in ("system", "init"):
+            initialized = True
+        if ev_type == "result":
             result_ev = ev
+            if not ev.get("is_error", False):
+                initialized = True
 
     cost = result_ev.get("total_cost_usd")
     return {
@@ -79,8 +107,9 @@ def parse_claude_json(stdout_text: str) -> dict[str, Any]:
         "response_text": str(result_ev.get("result") or ""),
         "is_error": bool(result_ev.get("is_error", not bool(result_ev))),
         "subtype": result_ev.get("subtype"),
-        "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
+        "cost_usd": float(cost) if is_real_number(cost) else None,
         "num_turns": result_ev.get("num_turns"),
+        "initialized": initialized,
     }
 
 
@@ -137,6 +166,15 @@ class ClaudeAdapter(BackendAdapter):
         resume_session_id: str | None,
         extra_tools: list[str] | None = None,
     ) -> list[str]:
+        if resume_session_id:
+            valid_resume = validate_session_id(resume_session_id)
+            if valid_resume is None:
+                raise RelayError(
+                    "claude_session_invalid",
+                    f"Invalid Claude resume session ID: {resume_session_id!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            resume_session_id = valid_resume
         perm_mode, allow_t, deny_t = ROLE_POLICY.get(role, ROLE_POLICY["readonly"])
         tools = list(extra_tools) if extra_tools else list(allow_t)
         argv = [
@@ -197,7 +235,11 @@ class ClaudeAdapter(BackendAdapter):
         )
         if out.timed_out:
             parsed = parse_claude_json(out.stdout)
-            sid = parsed["session_id"]
+            sid = resolve_resumable_sid(
+                parsed["session_id"],
+                initialized=parsed["initialized"],
+                resume_session_id=resume_session_id,
+            )
             raise RelayError(
                 "claude_timeout",
                 f"claude timed out after {timeout}s",
@@ -206,18 +248,38 @@ class ClaudeAdapter(BackendAdapter):
 
         parsed = parse_claude_json(out.stdout)
         if out.exit_code != 0 or parsed["is_error"]:
+            sid = resolve_resumable_sid(
+                parsed["session_id"],
+                initialized=parsed["initialized"],
+                resume_session_id=resume_session_id,
+            )
             raise RelayError(
                 "claude_failed",
                 f"claude exited {out.exit_code}: {(out.stderr or parsed['response_text'])[:400]}",
-                details={"exit_code": out.exit_code, "parsed": parsed},
+                details={
+                    "exit_code": out.exit_code,
+                    "parsed": parsed,
+                    "native_session_id": sid,
+                    "resumable": bool(sid),
+                },
             )
 
-        sid = parsed["session_id"] or resume_session_id
-        if resume_session_id and sid and sid != resume_session_id:
-            raise RelayError(
-                "claude_session_mismatch",
-                f"Expected resumed session {resume_session_id}, got {sid}",
-            )
+        raw_sid = parsed["session_id"]
+        valid_sid = validate_session_id(raw_sid)
+        if raw_sid:
+            if valid_sid is None:
+                raise RelayError(
+                    "claude_session_invalid",
+                    f"Claude returned an invalid session ID: {raw_sid!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            if resume_session_id and valid_sid != resume_session_id:
+                raise RelayError(
+                    "claude_session_mismatch",
+                    f"Expected resumed session {resume_session_id}, got {valid_sid}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+        sid = valid_sid or resume_session_id
         warnings: list[str] = []
         if not sid:
             warnings.append("Claude JSON output did not contain a session_id; resume unavailable.")
