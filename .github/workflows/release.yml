@@ -16,15 +16,15 @@ on:
         type: string
         default: ""
       draft:
-        description: "Save as draft release"
-        required: false
-        type: boolean
-        default: false
+        description: "Draft state: 'auto' keeps an existing release's draft flag when editing (false when creating)"
+        type: choice
+        options: ["auto", "true", "false"]
+        default: "auto"
       prerelease:
-        description: "Mark as pre-release"
-        required: false
-        type: boolean
-        default: false
+        description: "Pre-release state: 'auto' keeps an existing release's flag when editing (detected from tag when creating)"
+        type: choice
+        options: ["auto", "true", "false"]
+        default: "auto"
       edit_existing:
         description: "Update an existing release's title/notes instead of failing"
         required: false
@@ -39,7 +39,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.event_name == 'push' || inputs.edit_existing != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+      - name: Run unit and integration test suite
+        run: python -B -X utf8 -m pytest -q
+      - name: Non-editable wheel install smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/relaypass-release-smoke"
+          VENV="$RUNNER_TEMP/relaypass-release-smoke"
+          "$VENV/bin/python" -m pip install --no-deps .
+          "$VENV/bin/relaypass" --version
+
   release:
+    needs: verify
+    if: ${{ !cancelled() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -69,24 +94,55 @@ jobs:
           import subprocess
           import sys
 
-          SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+          CORE = r"(?:0|[1-9]\d*)"
+          IDENT = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+          SEMVER_TAG_RE = re.compile(rf"^v{CORE}\.{CORE}\.{CORE}(?:-{IDENT}(?:\.{IDENT})*)?$")
           LINK_REF_RE = re.compile(r"^\[[^\]]+\]:\s+https?://")
 
           event = os.environ["EVENT_NAME"]
+          is_dispatch = event == "workflow_dispatch"
           tag = (os.environ["REF_NAME"] if event == "push" else os.environ["INPUT_TAG"]).strip()
           if not SEMVER_TAG_RE.fullmatch(tag):
-              sys.exit(f"Invalid SemVer tag {tag!r} (expected e.g. v0.6.0 or v0.6.0-rc.1).")
+              sys.exit(f"Invalid SemVer 2.0.0 tag {tag!r} (expected e.g. v0.6.0 or v0.6.0-rc.1).")
 
           version = tag[1:]
-          edit_existing = event == "workflow_dispatch" and os.environ.get("INPUT_EDIT_EXISTING") == "true"
-          title = os.environ.get("INPUT_TITLE", "").strip() if event == "workflow_dispatch" else ""
+          edit_existing = is_dispatch and os.environ.get("INPUT_EDIT_EXISTING") == "true"
+          title = os.environ.get("INPUT_TITLE", "").strip() if is_dispatch else ""
           title = title or tag
-          draft = event == "workflow_dispatch" and os.environ.get("INPUT_DRAFT") == "true"
-          prerelease = (
-              os.environ.get("INPUT_PRERELEASE") == "true"
-              if event == "workflow_dispatch"
-              else ("-" in version)
-          )
+
+          def tri_state(name: str) -> str | None:
+              value = os.environ.get(name, "").strip().lower()
+              return None if value in ("", "auto") else value
+
+          if edit_existing:
+              # None (auto) omits the flag so an existing draft/prerelease is never flipped.
+              draft = tri_state("INPUT_DRAFT")
+              prerelease = tri_state("INPUT_PRERELEASE")
+          else:
+              draft_choice = tri_state("INPUT_DRAFT") if is_dispatch else "false"
+              prerelease_choice = tri_state("INPUT_PRERELEASE") if is_dispatch else None
+              draft = draft_choice == "true"
+              prerelease = ("-" in version) if prerelease_choice is None else prerelease_choice == "true"
+
+          def ref_exists(ref: str) -> bool:
+              return subprocess.run(
+                  ["git", "rev-parse", "-q", "--verify", ref],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode == 0
+
+          def git_output(*args: str) -> str:
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          if is_dispatch and not edit_existing and ref_exists(f"refs/tags/{tag}"):
+              tag_commit = git_output("rev-list", "-n", "1", f"refs/tags/{tag}")
+              head_commit = git_output("rev-parse", "HEAD")
+              if tag_commit != head_commit:
+                  sys.exit(
+                      f"Tag {tag} points to commit {tag_commit} but HEAD is {head_commit}; "
+                      "refusing to create the release from a different commit. "
+                      "Check out the tagged commit, or use edit_existing=true to update notes only."
+                  )
 
           init_file = pathlib.Path("relaypass/__init__.py")
           if not edit_existing and init_file.is_file():
@@ -114,16 +170,20 @@ jobs:
                   body.append(ln)
               return "\n".join(body).strip()
 
+          def semver_key(t: str) -> tuple:
+              core, _, pre = t[1:].partition("-")
+              major, minor, patch = (int(x) for x in core.split("."))
+              if not pre:
+                  pre_key = (1,)
+              else:
+                  pre_key = (0, tuple((0, int(i)) if i.isdigit() else (1, i) for i in pre.split(".")))
+              return (major, minor, patch, pre_key)
+
           def previous_tag(cur: str) -> str | None:
-              out = subprocess.check_output(
-                  ["git", "-c", "versionsort.suffix=-", "tag", "--list", "v*", "--sort=-version:refname"],
-                  text=True,
-              )
+              out = subprocess.check_output(["git", "tag", "--list", "v*"], text=True)
               tags = [t.strip() for t in out.splitlines() if SEMVER_TAG_RE.fullmatch(t.strip())]
-              if cur in tags:
-                  idx = tags.index(cur)
-                  return tags[idx + 1] if idx + 1 < len(tags) else None
-              return tags[0] if tags else None
+              older = [t for t in tags if semver_key(t) < semver_key(cur)]
+              return max(older, key=semver_key) if older else None
 
           notes = extract_changelog(version)
           notes_path: pathlib.Path | None = None
@@ -147,21 +207,16 @@ jobs:
           if exists:
               if not edit_existing:
                   sys.exit(f"Release {tag} already exists; re-run with edit_existing=true to update it.")
-              cmd = [
-                  "gh", "release", "edit", tag,
-                  "--title", title,
-                  f"--draft={str(draft).lower()}",
-                  f"--prerelease={str(prerelease).lower()}",
-              ]
+              cmd = ["gh", "release", "edit", tag, "--title", title]
+              if draft is not None:
+                  cmd.append(f"--draft={str(draft).lower()}")
+              if prerelease is not None:
+                  cmd.append(f"--prerelease={str(prerelease).lower()}")
               if notes_path is not None:
                   cmd += ["--notes-file", str(notes_path)]
               subprocess.run(cmd, check=True)
           else:
-              tag_exists = subprocess.run(
-                  ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
-                  stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL,
-              ).returncode == 0
+              tag_exists = ref_exists(f"refs/tags/{tag}")
               cmd = ["gh", "release", "create", tag, "--title", title]
               if not tag_exists:
                   cmd += ["--target", os.environ["TARGET_SHA"]]

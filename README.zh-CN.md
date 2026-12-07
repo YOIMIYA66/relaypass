@@ -120,7 +120,7 @@ reviewer_backend = "qoder"
 reviewer_model = "<model>"
 ```
 
-在任意档位设置 `review = false`，或传入 `--no-review`，即可跳过独立复核。由于 `--cwd` 下的项目 `.relaypass.toml` 会自动加载（且 `enforce_verify = true` 时会在本机执行 `verify_cmds`），对不可信外部仓库请显式传 `--config` 覆盖。
+在任意档位设置 `review = false`，或传入 `--no-review`，即可跳过独立复核。安全限制列表（`deny`、`audit_logs`）在全局、项目与 CLI 三层之间取**并集**（union），因此更窄的档位也绝不会丢掉项目级的保护。由于 `--cwd` 下的项目 `.relaypass.toml` 会自动加载（且 `enforce_verify = true` 时会在本机执行 `verify_cmds`），对不可信外部仓库请显式传 `--config` 覆盖。
 
 ```bash
 # 查看合并后的生效配置
