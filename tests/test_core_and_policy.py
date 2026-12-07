@@ -1054,8 +1054,10 @@ def test_run_cli_preserves_partial_output_after_secondary_timeout(
 
     proc = FakeProcess()
     job = FakeJob()
+    tree_killed: list[int] = []
     monkeypatch.setattr(process_mod.subprocess, "Popen", lambda *args, **kwargs: proc)
     monkeypatch.setattr(process_mod, "_WinJobObject", lambda: job)
+    monkeypatch.setattr(process_mod, "terminate_tree", lambda p: tree_killed.append(p.pid))
 
     result = process_mod.run_cli(["child"], cwd=tmp_path, timeout=1)
 
@@ -1063,6 +1065,8 @@ def test_run_cli_preserves_partial_output_after_secondary_timeout(
     assert result.stdout == "partial out"
     assert result.stderr == "partial err"
     assert job.terminated is True
+    if os.name == "nt":
+        assert tree_killed == [1234]
 
 
 def test_run_verify_commands_terminates_job_on_keyboard_interrupt(

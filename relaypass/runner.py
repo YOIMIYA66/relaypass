@@ -19,6 +19,7 @@ from .core import (
     parse_turn_response,
     utc_now,
 )
+from .process import cancel_file_scope, file_lock
 from .policy import (
     WorkspaceSnapshot,
     backup_pre_dirty_files,
@@ -59,6 +60,14 @@ def _progress(quiet: bool, msg: str) -> None:
         sys.stderr.flush()
 
 
+def _save_round_job(store: JobStore, job: dict[str, Any]) -> None:
+    with file_lock(store.lock_path):
+        with contextlib.suppress(Exception):
+            persisted = store.load_job(job["job_id"]).get("cancellation")
+            if persisted: job["cancellation"] = persisted
+        store.save_job(job)
+
+
 def _mark_error(
     store: JobStore, job: dict[str, Any], exc: BaseException, *, phase: str, update_session: bool = True
 ) -> None:
@@ -80,7 +89,7 @@ def _mark_error(
     job["state"] = "error"
     job["last_error_phase"] = phase
     with contextlib.suppress(Exception):
-        store.save_job(job)
+        _save_round_job(store, job)
 
 
 def _reject_ungated_worker_error(job: dict[str, Any]) -> None:
@@ -156,12 +165,56 @@ def _set_cycle_state(store: JobStore, job_id: str, new_state: str) -> dict[str, 
     return _compact_payload(job)
 
 
+def _reject_cancelling(job: dict[str, Any]) -> None:
+    if job["state"] == "cancelling":
+        raise RelayError("job_cancelling", f"Job {job['job_id']!r} is cancelling; run `cancel` to finish teardown")
+
+
 def _reload_under_slot(store: JobStore, job_id: str) -> dict[str, Any]:
     # Re-read once this process owns the slot: a concurrent cancel/revert may have finalized the job in between.
-    job = store.load_job(job_id)
+    job = store.load_job(job_id); _reject_cancelling(job)
     if job["state"] in TERMINAL_STATES:
         raise RelayError("job_terminal", f"Job {job_id!r} is already {job['state']!r}")
     return job
+
+
+def _run_adapter_round(store: JobStore, job_id: str, adapter: Any, **kwargs: Any) -> RoundResult:
+    marker = store.cancel_marker_path(job_id)
+    with cancel_file_scope(marker):
+        result = adapter.run_round(**kwargs)
+    if marker.exists():
+        raise RelayError("job_cancelled", f"Job {job_id!r} was cancelled")
+    return result
+
+
+def _finish_cancellation(store: JobStore, job_id: str) -> dict[str, Any]:
+    job = store.load_job(job_id)
+    cancellation = dict(job.get("cancellation") or {}); removed = None
+    if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not cancellation.get("keep_worktree"):
+        removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))
+    with file_lock(store.lock_path):
+        job = store.load_job(job_id)
+        cancellation.update(job.get("cancellation") or {})
+        if removed is not None: cancellation["worktree_removed"] = removed
+        cancellation["cancelled_at"] = utc_now()
+        cancellation.pop("status", None); cancellation.pop("keep_worktree", None)
+        job["state"] = "cancelled"; job["cancellation"] = cancellation
+        job["last_error"] = None; job["last_error_phase"] = None
+        store.save_job(job)
+        with contextlib.suppress(OSError): store.cancel_marker_path(job_id).unlink(missing_ok=True)
+    return _compact_payload(job, extra={"cancellation": cancellation})
+
+
+def _finalize_cancel_if_requested(store: JobStore, job_id: str) -> dict[str, Any] | None:
+    """Consume a pending cancel marker under the store lock; cancel_job writes it under the same lock."""
+    marker = store.cancel_marker_path(job_id)
+    with file_lock(store.lock_path):
+        if not marker.exists():
+            return None
+        job = store.load_job(job_id)
+        if job.get("state") in TERMINAL_STATES:
+            with contextlib.suppress(OSError): marker.unlink(missing_ok=True); return None
+    return _finish_cancellation(store, job_id)
 
 
 def probe_backends(names: list[str] | None = None, *, binaries: dict[str, str] | None = None) -> dict[str, Any]:
@@ -368,6 +421,9 @@ def start_job(
     jid = store.validate_job_id(job_id) if job_id else store.make_job_id(f"{backend}-{role}")
     if store.job_file(jid).exists():
         raise RelayError("job_exists", f"Job {jid!r} already exists in {store.jobs_dir}")
+    marker = store.cancel_marker_path(jid)
+    with contextlib.suppress(OSError):
+        marker.unlink(missing_ok=True)
     worktree_info: dict[str, str] | None = None
     exec_cwd = source_cwd
     if use_worktree:
@@ -449,7 +505,10 @@ def start_job(
         )
         _progress(quiet, f"{role} round {round_index} ({adapter.name}/{resolved_model}) starting job={jid}...")
         try:
-            result = adapter.run_round(
+            result = _run_adapter_round(
+                store,
+                jid,
+                adapter,
                 prompt=wrapped_prompt,
                 cwd=exec_cwd,
                 role=role,
@@ -515,8 +574,11 @@ def start_job(
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
             job["last_error"] = None
             job["last_error_phase"] = None
-            store.save_job(job)
+            _save_round_job(store, job)
         except BaseException as exc:
+            finalized = _finalize_cancel_if_requested(store, jid)
+            if finalized is not None:
+                return finalized
             _record_partial_edits(store, job, exec_cwd=exec_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc, phase=role)
             raise
@@ -527,7 +589,7 @@ def start_job(
             f"{role} round {round_index} done ({result.duration_ms / 1000:.1f}s{cred_s}) -> "
             f"status={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'} ({len(gate.touched_files)} files)",
         )
-        return _compact_payload(job)
+        return _finalize_cancel_if_requested(store, jid) or _compact_payload(job)
     except BaseException:
         # The worktree only belongs to the job once its record exists; never orphan a half-created one.
         if worktree_info and not job_created:
@@ -536,6 +598,7 @@ def start_job(
         raise
     finally:
         store.release_slot(jid, pid=os.getpid())
+        _finalize_cancel_if_requested(store, jid)
 
 
 def reply_job(
@@ -550,7 +613,7 @@ def reply_job(
     """Continue an existing delegated job in its exact native session (bidirectional multi-turn)."""
     if not (message or "").strip():
         raise RelayError("empty_message", "Reply message cannot be empty")
-    job = store.load_job(job_id)
+    job = store.load_job(job_id); _reject_cancelling(job)
     if job["state"] in TERMINAL_STATES:
         raise RelayError("job_terminal", f"Job {job_id!r} is already {job['state']!r} and cannot be resumed")
     sid = job.get("native_session_id")
@@ -598,7 +661,7 @@ def reply_job(
             job["gate_baseline"] = raw_init or _nonfile_baseline(before)
         nonfile_snap = WorkspaceSnapshot.from_dict(job["gate_baseline"])
         job["state"] = "running"
-        store.save_job(job)
+        _save_round_job(store, job)
 
         round_index = len(job.get("rounds") or []) + 1
         rdir = store.round_dir(job_id, round_index)
@@ -613,7 +676,10 @@ def reply_job(
         )
         _progress(quiet, f"{role} round {round_index} ({adapter.name}/{job['model']}) resuming session={sid[:8]}...")
         try:
-            result = adapter.run_round(
+            result = _run_adapter_round(
+                store,
+                job_id,
+                adapter,
                 prompt=wrapped_prompt,
                 cwd=resolved_cwd,
                 role=role,
@@ -683,8 +749,11 @@ def reply_job(
             job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
             job["last_error"] = None
             job["last_error_phase"] = None
-            store.save_job(job)
+            _save_round_job(store, job)
         except BaseException as exc:
+            finalized = _finalize_cancel_if_requested(store, job_id)
+            if finalized is not None:
+                return finalized
             _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc, phase=role)
             raise
@@ -695,9 +764,10 @@ def reply_job(
             f"{role} round {round_index} done ({result.duration_ms / 1000:.1f}s{cred_s}) -> "
             f"status={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'} ({len(gate.touched_files)} files)",
         )
-        return _compact_payload(job)
+        return _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
     finally:
         store.release_slot(job_id, pid=os.getpid())
+        _finalize_cancel_if_requested(store, job_id)
 
 
 def _latest_worker_response(job: dict[str, Any]) -> str:
@@ -724,7 +794,7 @@ def review_job(
     binary: str | None = None,
 ) -> dict[str, Any]:
     """Run a fresh, zero-context, read-only independent reviewer over a job's current diff."""
-    job = store.load_job(job_id)
+    job = store.load_job(job_id); _reject_cancelling(job)
     if job["state"] in TERMINAL_STATES:
         raise RelayError("job_terminal", f"Job {job_id!r} is already {job['state']!r}")
     if job["state"] == "gate_failed":
@@ -795,7 +865,10 @@ def review_job(
 
         _progress(quiet, f"reviewer round {round_index} ({adapter.name}/{resolved_model}) starting zero-context review...")
         try:
-            result = adapter.run_round(
+            result = _run_adapter_round(
+                store,
+                job_id,
+                adapter,
                 prompt=review_prompt,
                 cwd=resolved_cwd,
                 role="reviewer",
@@ -872,8 +945,11 @@ def review_job(
             job["state"] = new_state
             job["last_error"] = None
             job["last_error_phase"] = None
-            store.save_job(job)
+            _save_round_job(store, job)
         except BaseException as exc:
+            finalized = _finalize_cancel_if_requested(store, job_id)
+            if finalized is not None:
+                return finalized
             # A fresh reviewer session must never replace the worker's resumable session.
             _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
             _mark_error(store, job, exc, phase="reviewer", update_session=False)
@@ -885,9 +961,10 @@ def review_job(
             f"reviewer round {round_index} done ({result.duration_ms / 1000:.1f}s{cred_s}) -> "
             f"verdict={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'}",
         )
-        return _compact_payload(job)
+        return _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
     finally:
         store.release_slot(job_id, pid=os.getpid())
+        _finalize_cancel_if_requested(store, job_id)
 
 
 def run_cycle(
@@ -984,7 +1061,7 @@ def run_cycle(
             max_fix_rounds=max_fixes,
         )
         active_job_id = step["job_id"]
-    if resume_job_id:
+    if resume_job_id and step["state"] not in TERMINAL_STATES:
         with store.hold_job(active_job_id, op="update_cycle"):
             job = _reload_under_slot(store, active_job_id)
             job["reviewer_backend"] = reviewer_backend
@@ -1113,7 +1190,27 @@ def accept_job(store: JobStore, *, job_id: str, note: str = "", keep_worktree: b
 
 
 def cancel_job(store: JobStore, *, job_id: str, reason: str = "", keep_worktree: bool = False) -> dict[str, Any]:
+    marker = store.cancel_marker_path(job_id)
+    # Marker write + state save are atomic against the owning runner's final marker check.
+    with file_lock(store.lock_path):
+        slot = store._read_active_unlocked().get(job_id)
+        if slot is not None and slot.get("role") != "admin":
+            job = store.load_job(job_id)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(reason.strip() + "\n", encoding="utf-8", newline="\n")
+            job["state"] = "cancelling"
+            job["cancellation"] = {
+                "status": "cancelling",
+                "requested_at": utc_now(),
+                "reason": reason.strip(),
+                "worktree_removed": False,
+                "keep_worktree": keep_worktree,
+            }
+            store.save_job(job)
+            return _compact_payload(job, extra={"cancellation": job["cancellation"]})
     with store.hold_job(job_id, op="cancel"):
+        with contextlib.suppress(OSError):
+            marker.unlink(missing_ok=True)
         job = store.load_job(job_id)
         wt_removed = False
         if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:

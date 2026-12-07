@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
+import relaypass.process as process_mod
+import relaypass.runner as runner_mod
 import relaypass.store as store_mod
 from relaypass.core import RelayError
-from relaypass.process import _try_evict_stale, file_lock, pid_alive
+from relaypass.process import _try_evict_stale, active_cancel_file, cancel_file_scope, file_lock, pid_alive, run_cli
 from relaypass.runner import accept_job, cancel_job, revert_job
 from relaypass.store import JobStore
 
@@ -245,6 +249,345 @@ def test_release_slot_is_pid_scoped_and_get_active_slot_reports_live_slot(tmp_pa
     assert store.get_active_slot("dead") is None
 
 
+def test_slot_pid_reuse_born_mismatch_and_optional_ttl_are_evicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    monkeypatch.setattr(store_mod, "get_process_born", lambda pid: 100)
+    store.acquire_slot("reused", cwd=repo, role="worker", allow_globs=[])
+    assert store.get_active_slot("reused")["born"] == 100
+
+    monkeypatch.setattr(store_mod, "get_process_born", lambda pid: 200)
+    assert store.get_active_slot("reused") is None
+    assert store.active_slots() == {}
+
+    store.acquire_slot("expired", cwd=repo, role="worker", allow_globs=[], stale_after=-1)
+    assert store.get_active_slot("expired") is None
+
+
+def test_list_jobs_retries_transient_sharing_violation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = JobStore(tmp_path / "state")
+    store.create_job({"job_id": "job-1", "state": "running"})
+    original = Path.read_text
+    attempts = 0
+
+    def flaky_read(path: Path, *args, **kwargs):
+        nonlocal attempts
+        if path == store.job_file("job-1") and attempts < 2:
+            attempts += 1
+            raise PermissionError("transient sharing violation")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read)
+    assert [job["job_id"] for job in store.list_jobs()] == ["job-1"]
+    assert attempts == 2
+
+
+@pytest.mark.parametrize("use_context", [False, True])
+def test_run_cli_cooperative_cancel_file_and_contextvar(tmp_path: Path, use_context: bool):
+    marker = tmp_path / ".cancel"
+    timer = threading.Timer(0.2, lambda: marker.write_text("stop\n", encoding="utf-8"))
+    timer.start()
+    try:
+        if use_context:
+            with cancel_file_scope(marker):
+                output = run_cli(
+                    [sys.executable, "-c", "import time; time.sleep(30)"], cwd=tmp_path, timeout=10
+                )
+        else:
+            output = run_cli(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                cwd=tmp_path,
+                timeout=10,
+                cancel_file=marker,
+            )
+    finally:
+        timer.join()
+    assert output.canceled is True
+    assert output.timed_out is False
+    assert output.duration_ms < 10_000
+
+
+def test_run_cli_stdin_survives_multiple_poll_slices(tmp_path: Path):
+    code = "import sys,time; print(sys.stdin.read().upper(), end='', flush=True); time.sleep(0.5)"
+    output = run_cli([sys.executable, "-c", code], cwd=tmp_path, stdin_text="hello", timeout=10)
+    assert output.stdout == "HELLO"
+    assert output.timed_out is False and output.canceled is False
+    assert output.exit_code == 0
+
+
+def test_run_cli_cancel_poll_writes_large_stdin_completely(tmp_path: Path):
+    payload = "x" * (256 * 1024 + 17)
+    code = "import sys; print(len(sys.stdin.buffer.read()))"
+    output = run_cli(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        stdin_text=payload,
+        timeout=10,
+        cancel_file=tmp_path / ".cancel",
+    )
+    assert output.stdout.strip() == str(len(payload.encode("utf-8")))
+    assert output.timed_out is False and output.canceled is False
+    assert output.exit_code == 0
+
+
+def test_run_cli_windows_timeout_terminates_job_and_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    events = []
+
+    class FakeJob:
+        def assign(self, pid):
+            return True
+
+        def terminate(self):
+            events.append("job")
+
+        def close(self):
+            events.append("close")
+
+    class FakeProcess:
+        pid = 1234
+        returncode = -1
+        stdout = io.BytesIO()
+        stderr = io.BytesIO()
+        stdin = None
+
+    proc = FakeProcess()
+    monkeypatch.setattr(process_mod.os, "name", "nt")
+    monkeypatch.setattr(process_mod.subprocess, "Popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(process_mod, "_WinJobObject", lambda: FakeJob())
+    monkeypatch.setattr(process_mod, "terminate_tree", lambda child: events.append(child))
+    output = process_mod.run_cli(["child"], cwd=tmp_path, timeout=0, cancel_file=tmp_path / ".cancel")
+    assert output.timed_out is True
+    assert events == ["job", proc, "close"]
+
+
+def test_cancel_request_during_round_ends_in_cancelled_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    real = runner_mod.get_adapter("fake")
+
+    class CancelRequestedAdapter:
+        name = real.name
+
+        def resolve_model(self, *args, **kwargs):
+            return real.resolve_model(*args, **kwargs)
+
+        def run_round(self, **kwargs):
+            # Simulates cancel_job() from another process while the backend is still running.
+            active_cancel_file().write_text("stop\n", encoding="utf-8")
+            return real.run_round(**kwargs)
+
+    monkeypatch.setattr(runner_mod, "get_adapter", lambda name: CancelRequestedAdapter())
+    payload = runner_mod.start_job(
+        store, cwd=repo, brief="do work", backend="fake", allow_globs=[], allow_non_git=True, quiet=True
+    )
+
+    assert payload["state"] == "cancelled"
+    assert payload["cancellation"]["cancelled_at"]
+    assert not store.cancel_marker_path(payload["job_id"]).exists()
+    assert store.active_slots() == {}
+
+
+@pytest.mark.parametrize("arrival", ["before_final_check", "after_final_check"])
+def test_cancel_arriving_after_round_marker_check_is_not_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arrival: str
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    original_save, original_compact = runner_mod._save_round_job, runner_mod._compact_payload
+    requested: list[dict] = []
+    latched = False
+
+    def save_round(store_arg, job_data):
+        nonlocal latched
+        original_save(store_arg, job_data)
+        if arrival == "before_final_check" and job_data.get("rounds") and not latched:
+            latched = True
+            requested.append(cancel_job(store, job_id=job_data["job_id"], reason="late"))
+
+    def compact(job, **kwargs):
+        nonlocal latched
+        # The finalizer and cancel_job pass extra=; only the plain success-path call is hooked.
+        if arrival == "after_final_check" and not kwargs and not latched:
+            latched = True
+            requested.append(cancel_job(store, job_id=job["job_id"], reason="late"))
+        return original_compact(job, **kwargs)
+
+    monkeypatch.setattr(runner_mod, "_save_round_job", save_round)
+    monkeypatch.setattr(runner_mod, "_compact_payload", compact)
+    payload = runner_mod.start_job(
+        store, cwd=repo, brief="do work", backend="fake", allow_globs=[], allow_non_git=True, quiet=True
+    )
+
+    assert requested[0]["state"] == "cancelling"
+    assert store.load_job(payload["job_id"])["state"] == "cancelled"
+    assert not store.cancel_marker_path(payload["job_id"]).exists()
+    assert store.active_slots() == {}
+    if arrival == "before_final_check":
+        assert payload["state"] == "cancelled"
+
+
+def test_cancel_keep_worktree_survives_round_end_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    worktree = tmp_path / "state" / "worktrees" / "keep-wt"
+    store = JobStore(tmp_path / "state")
+    requested = []
+    removed = []
+    real_sync = runner_mod._sync_worktree_patch
+
+    def fake_create_worktree(source_cwd, wt_path):
+        wt_path.mkdir(parents=True)
+        return {"worktree_path": str(wt_path)}
+
+    def sync_after_cancel(store_arg, job, exec_cwd):
+        if not requested:
+            requested.append(cancel_job(store, job_id=job["job_id"], reason="keep it", keep_worktree=True))
+            with pytest.raises(RelayError) as exc:
+                runner_mod.start_job(store, cwd=repo, brief="retry", backend="fake", job_id="keep-wt", quiet=True)
+            assert exc.value.code == "job_exists"
+            assert store.cancel_marker_path("keep-wt").is_file()
+        return real_sync(store_arg, job, exec_cwd)
+
+    monkeypatch.setattr(runner_mod, "create_worktree", fake_create_worktree)
+    monkeypatch.setattr(runner_mod, "remove_worktree", lambda *args: removed.append(args) or True)
+    monkeypatch.setattr(runner_mod, "_sync_worktree_patch", sync_after_cancel)
+    payload = runner_mod.start_job(
+        store,
+        cwd=repo,
+        brief="do work",
+        backend="fake",
+        job_id="keep-wt",
+        allow_globs=[],
+        allow_non_git=True,
+        use_worktree=True,
+        quiet=True,
+    )
+
+    assert requested[0]["state"] == "cancelling"
+    assert payload["state"] == "cancelled"
+    assert payload["cancellation"]["worktree_removed"] is False
+    assert payload["cancellation"]["reason"] == "keep it"
+    assert payload["cancellation"]["requested_at"]
+    assert worktree.is_dir()
+    assert removed == []
+
+
+def test_cancel_waits_for_round_save_and_preserves_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "save-race", "state": "running", "cwd": str(repo), "role": "worker",
+        "backend": "fake", "model": "fake-worker", "effort": "high",
+    })
+    store.acquire_slot("save-race", cwd=repo, role="worker", allow_globs=[])
+    stale = store.load_job("save-race")
+    stale["state"] = "awaiting_review"
+    real_save = store.save_job
+    save_started, cancel_started, release_save = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+
+    def delayed_save(job_data):
+        if job_data is stale:
+            save_started.set()
+            assert release_save.wait(2)
+        return real_save(job_data)
+
+    def run_save():
+        try:
+            runner_mod._save_round_job(store, stale)
+        except BaseException as exc:
+            errors.append(exc)
+
+    def run_cancel():
+        try:
+            cancel_started.set()
+            cancel_job(store, job_id="save-race", reason="stop", keep_worktree=True)
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(store, "save_job", delayed_save)
+    save_thread = threading.Thread(target=run_save)
+    cancel_thread = threading.Thread(target=run_cancel)
+    save_thread.start()
+    assert save_started.wait(2)
+    cancel_thread.start()
+    assert cancel_started.wait(2)
+    time.sleep(0.05)
+    release_save.set()
+    save_thread.join(2)
+    cancel_thread.join(2)
+
+    assert not save_thread.is_alive() and not cancel_thread.is_alive()
+    assert errors == []
+    persisted = store.load_job("save-race")
+    assert persisted["state"] == "cancelling"
+    assert persisted["cancellation"]["keep_worktree"] is True
+    assert persisted["cancellation"]["reason"] == "stop"
+    store.release_slot("save-race", pid=os.getpid())
+
+
+def test_cancel_releases_store_lock_during_worktree_removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    worktree = tmp_path / "worktree"
+    repo.mkdir()
+    worktree.mkdir()
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "slow-remove", "state": "cancelling", "cwd": str(worktree), "role": "worker",
+        "backend": "fake", "model": "fake-worker", "effort": "high", "use_worktree": True,
+        "source_cwd": str(repo), "worktree_path": str(worktree),
+        "cancellation": {"status": "cancelling", "reason": "stop", "worktree_removed": False},
+    })
+    store.cancel_marker_path("slow-remove").write_text("stop\n", encoding="utf-8")
+    acquired = []
+
+    def remove_with_lock_probe(*args):
+        with file_lock(store.lock_path, timeout=0.2):
+            acquired.append(True)
+        return True
+
+    monkeypatch.setattr(runner_mod, "remove_worktree", remove_with_lock_probe)
+    payload = runner_mod._finalize_cancel_if_requested(store, "slow-remove")
+    assert acquired == [True]
+    assert payload["state"] == "cancelled"
+    assert payload["cancellation"]["worktree_removed"] is True
+    assert not store.cancel_marker_path("slow-remove").exists()
+
+
+def test_reply_and_review_reject_cancelling_job_without_removing_marker(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "stopping",
+        "state": "cancelling",
+        "cwd": str(repo),
+        "role": "worker",
+        "backend": "fake",
+        "model": "fake-worker",
+        "effort": "high",
+        "native_session_id": "session-1",
+    })
+    marker = store.cancel_marker_path("stopping")
+    marker.write_text("stop\n", encoding="utf-8")
+
+    for call in (
+        lambda: runner_mod.reply_job(store, job_id="stopping", message="continue", quiet=True),
+        lambda: runner_mod.review_job(store, job_id="stopping", quiet=True),
+    ):
+        with pytest.raises(RelayError) as exc:
+            call()
+        assert exc.value.code == "job_cancelling"
+        assert marker.read_text(encoding="utf-8") == "stop\n"
+        assert store.load_job("stopping")["state"] == "cancelling"
+
+
 def test_accept_cancel_revert_refuse_to_clobber_a_live_running_job(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -262,7 +605,6 @@ def test_accept_cancel_revert_refuse_to_clobber_a_live_running_job(tmp_path: Pat
 
     for call in (
         lambda: accept_job(store, job_id="live-1"),
-        lambda: cancel_job(store, job_id="live-1"),
         lambda: revert_job(store, job_id="live-1"),
     ):
         with pytest.raises(RelayError) as exc:
@@ -272,9 +614,16 @@ def test_accept_cancel_revert_refuse_to_clobber_a_live_running_job(tmp_path: Pat
         assert store.load_job("live-1")["state"] == "awaiting_review"
         assert set(store.active_slots()) == {"live-1"}
 
-    # Once the owning process releases its slot the same operations succeed.
+    cancelling = cancel_job(store, job_id="live-1", reason="stop now")
+    assert cancelling["state"] == "cancelling"
+    assert cancelling["cancellation"]["status"] == "cancelling"
+    assert store.cancel_marker_path("live-1").read_text(encoding="utf-8") == "stop now\n"
+    assert set(store.active_slots()) == {"live-1"}
+
     store.release_slot("live-1", pid=os.getpid())
-    assert accept_job(store, job_id="live-1")["state"] == "accepted"
+    cancelled = cancel_job(store, job_id="live-1", reason="finish cleanup")
+    assert cancelled["state"] == "cancelled"
+    assert not store.cancel_marker_path("live-1").exists()
 
 
 def test_hold_job_claims_atomically_and_blocks_rounds_without_counting_toward_limit(

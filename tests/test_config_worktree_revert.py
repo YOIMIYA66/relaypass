@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from relaypass.cli import main as cli_main
 from relaypass.config import merge_cli_overrides, resolve_config
 from relaypass.core import RelayError
+from relaypass import policy as policy_mod
 
 
 def _init_repo(repo: Path) -> None:
@@ -316,6 +318,10 @@ def test_duplicate_job_id_with_worktree_fails_and_preserves_existing_worktree(
         ('[defaults]\nmax_model_request_retries = "3"\n', "config_invalid_type"),
         ("[defaults]\nmax_model_request_retries = true\n", "config_invalid_type"),
         ("[defaults]\nbackend = 42\n", "config_invalid_type"),
+        ("[defaults]\nallow = [123]\n", "config_invalid_type"),
+        ("[defaults]\ndeny = [true]\n", "config_invalid_type"),
+        ("[defaults]\ndeny = ['a']\ndeny_globs = ['b']\n", "config_duplicate_key"),
+        ("[defaults]\nforbid_commit = true\nallow_commit = false\n", "config_duplicate_key"),
         ("[defaults]\nenforce_verify = 0\n", "config_invalid_type"),
         ("[defaults]\nreview = 0\n", "config_invalid_type"),
         ("[default]\nbackend = \"fake\"\n", "config_unknown_key"),
@@ -392,3 +398,38 @@ def test_missing_default_global_config_remains_optional(tmp_path: Path, monkeypa
 
     assert bundle["loaded_files"] == []
     assert bundle["resolved"]["deny"] == []
+
+
+@pytest.mark.parametrize("backends", [[], ["claude", "qoder"]])
+def test_probe_binary_requires_exactly_one_backend(
+    backends: list[str], capsys: pytest.CaptureFixture[str]
+):
+    argv = ["probe", "--binary", "custom-cli"]
+    for backend in backends:
+        argv.extend(["--backend", backend])
+    rc, output = _run_cli(argv, capsys)
+    assert rc == 1
+    assert output["error"]["code"] == "conflicting_args"
+
+
+@pytest.mark.parametrize("git_helper", [policy_mod._git, policy_mod._git_raw])
+def test_git_timeout_is_structured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_helper):
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="git", timeout=30)
+
+    monkeypatch.setattr(policy_mod.subprocess, "run", timeout)
+    with pytest.raises(RelayError) as exc:
+        git_helper(tmp_path, "status")
+    assert exc.value.code == "git_timeout"
+
+
+def test_check_limits_gate_passes():
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(root / "scripts" / "check_limits.py")],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

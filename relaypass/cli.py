@@ -266,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_acc.add_argument("--keep-worktree", action="store_true", help="Keep isolated worktree directory on accept")
 
     # cancel
-    p_can = sub.add_parser("cancel", help="Cancel a job and release any active slot")
+    p_can = sub.add_parser("cancel", help="Request cancellation of a running job or cancel an inactive job")
     _add_common_store_args(p_can)
     p_can.add_argument("job_id")
     p_can.add_argument("--reason", default="")
@@ -318,7 +318,9 @@ def main(argv: list[str] | None = None) -> int:
         pretty = bool(getattr(args, "pretty", False))
 
         if args.command == "probe":
-            bins = {args.backend[0]: args.binary} if (args.binary and len(args.backend) == 1) else None
+            if args.binary is not None and len(args.backend) != 1:
+                raise RelayError("conflicting_args", "--binary requires exactly one --backend")
+            bins = {args.backend[0]: args.binary} if args.binary is not None else None
             out = probe_backends(args.backend or None, binaries=bins)
             _emit(out, pretty=pretty)
             return 0
