@@ -189,10 +189,10 @@ relaypass accept <job_id> --note "Inspected and accepted"
 | Backend | Official CLI | Native Session Resume | Read-Only Isolation | Live Status |
 | :--- | :--- | :--- | :--- | :--- |
 | `agy` | `agy` (`1.5.25+`) | `--conversation <conversation_id>` | Per-round `--settings` `agy_settings.json` (`write_file(*)` / `command(*)` / `mcp(*)` / URL deny rules) + `--sandbox` + stdin `stream-json` | Verified end-to-end |
-| `claude` | `claude` | `--resume <session_id>` | `--permission-mode dontAsk` + `--disallowed-tools Edit,Write` | Probed + unit-tested |
+| `claude` | `claude` | `--resume <session_id>` | `--permission-mode dontAsk` + `--tools Read,Glob,Grep` + `--disallowed-tools Edit,Write,Bash` | Probed + unit-tested |
 | `codex` | `codex` | `codex exec resume <thread_id>` | `-s read-only` / `-c sandbox_mode="read-only"` | Probed + unit-tested |
-| `copilot` | `copilot` | `--resume=<session_id>` | `--deny-tool write` + stdin piping | Probed + unit-tested |
-| `qoder` | `qodercli` (`1.1.103+`) | `--resume <uuid>` | `--tools` + `--disallowed-tools Edit,Write,mcp_call,mcp_get,mcp_list` + native transcript cross-check | Verified end-to-end |
+| `copilot` | `copilot` | `--resume=<session_id>` | `--deny-tool write` + `--deny-tool shell` + stdin piping | Probed + unit-tested |
+| `qoder` | `qodercli` (`1.1.103+`) | `--resume <uuid>` | `--tools` + `--disallowed-tools Edit,Write,Bash,mcp_call,mcp_get,mcp_list` + native transcript cross-check | Verified end-to-end |
 | `fake` | Built-in test stub | Deterministic scripted turns | Full offline CLI & gate testing | Verified in CI |
 
 ---

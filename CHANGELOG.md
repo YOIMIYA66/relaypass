@@ -64,7 +64,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Qoder `permission_denials` transparency**: surfaces `dont_ask` tool denials in round `warnings`.
 - **Linux `.pyc` mtime flake**: stabilized `test_runner_and_cli.py` via `python -B`.
 
-## [0.1.0] - 2026-12-02
+## 0.1.0 - 2026-12-02
 
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.

@@ -1,10 +1,14 @@
 # Acceptance & Empirical Smoke-Test Report
 
+## Historical Baseline Snapshot: `v0.1.0`–`v0.4.x` (4-CLI, 2026-12-02)
+
+The sections in this part are the original, unmodified snapshot for the four-CLI baseline (`claude`, `codex`, `copilot`, `qoder`). These numbers are historical records and are not re-measured for later releases; later acceptance records are appended as separate sections below (see [v0.5.0 Acceptance: `agy` Adapter](#v050-acceptance-agy-adapter-2026-12-07)).
+
 **Date**: 2026-12-02  
 **Platform**: Windows 11, PowerShell 7+, Python 3.11.7 (`pytest 8.3.5`)  
 **Target CLIs detected**: `qodercli 1.1.103`, `codex-cli 0.171.0`, `claude 2.1.285`, `copilot 1.0.114`
 
-## Summary Matrix
+### Summary Matrix
 
 | ID | Scope / Verification Target | Method | Result | Key Evidence |
 | :--- | :--- | :--- | :--- | :--- |
@@ -20,15 +24,28 @@
 | **T09** | Real-world multi-file production trial (LaTeX + verification scripts, pre-existing dirty file in repo, protected audit log) | Live `relaypass cycle` (`GLM-5.4` Worker -> `Kimi-K3.1-Pro` Reviewer) | **PASS** | `rc=0`, `ready_for_final_review=True`, pre-existing unrelated dirty file isolated from `touched_files`; `GLM-5.4` Worker (`245.9s`, `74.72 credits`) + `Kimi-K3.1-Pro` Reviewer (`160.4s`, `22.83 credits`, `0` edits, surfaced 2 genuine P2 wording/line-number issues); Coordinator 2nd review verified builds and marked job `accepted` |
 | **T10** | Live end-to-end execution on `codex`, `claude`, `copilot` adapters | Probe + unit tests only | **NOT RUN (live)** | `probe` verified binary discovery/version and unit tests verified argv/JSONL parsing; live paid-turn calls on `codex`/`claude`/`copilot` deferred until used in production workflows |
 
-## Real-World Issue Found & Fixed During Smoke Testing
+### Real-World Issue Found & Fixed During Smoke Testing
 
 - **Finding**: During the first live `T03+T06` run in a bare temp repo without `.gitignore`, `python -m pytest` generated untracked `__pycache__/*.pyc` files that triggered a false-positive `gate_failed` on the worker allowlist check.
 - **Fix**: Updated `relaypass/policy.py` to exclude untracked (`??`) standard Python bytecode/test-runner cache paths (`__pycache__/**`, `*.pyc`, `.pytest_cache/**`, `.mypy_cache/**`, `.ruff_cache/**`) while continuing to track all source/data/tracked files strictly. Added regression unit test `test_untracked_python_caches_do_not_fail_reviewer_or_worker_gates` and verified the re-run passed end-to-end (`T03+T06`, `rc=0`) even with no `.gitignore` in the sandbox repo.
 
-## Observed Live Qoder Credit Benchmarks (qodercli 1.1.103)
+### Observed Live Qoder Credit Benchmarks (qodercli 1.1.103)
 
 | Model | Verified Native Key | Verified Effort | Task Type | Wall Time | Real Credits |
 | :--- | :--- | :--- | :--- | ---: | ---: |
 | `DeepSeek-Flash` | `dfmodel` | `high` | Short read-only / multi-turn reply | `6.6s–8.0s` | `0.047–0.113` |
 | `GLM-5.4` | `gmodel_latest` | `high` | Scoped bugfix + unit test + pytest | `26.4s` | `1.681` |
 | `Kimi-K3.1-Pro` | `kmodel_latest` | `high` | Independent zero-context diff review + pytest | `28.9s` | `1.630` |
+
+---
+
+## v0.5.0 Acceptance: `agy` Adapter (2026-12-07)
+
+**Scope**: the Antigravity CLI (`agy`) backend adapter added in `0.5.0` (`--backend agy`). The historical baseline above is left unchanged, and its four CLIs were not re-measured for this release.
+
+**Date**: 2026-12-07 — **Platform**: Windows 11, Python 3.11.7 (`pytest 8.3.5`) — **Target CLI detected**: `agy 1.5.25`
+
+| ID | Scope / Verification Target | Method | Result | Key Evidence |
+| :--- | :--- | :--- | :--- | :--- |
+| **A01** | Full offline suite (all adapters, mechanical gates, CLI lifecycle), including the 78 new `agy` unit/fake-CLI tests | `python -B -X utf8 -m pytest -q` (no live CLI calls) | **PASS** | `227 passed, 2 skipped in 85.75s` |
+| **A02** | Live end-to-end on `agy 1.5.25`: headless `stream-json` stdin transport, native `--conversation` resume, per-round `--settings` isolation (global `agy` settings untouched), model-neutral model resolution, and fail-closed output parsing | Live `relaypass` run with `--backend agy` | **PASS** | Verified end-to-end as recorded in `CHANGELOG.md` (`0.5.0`) |
