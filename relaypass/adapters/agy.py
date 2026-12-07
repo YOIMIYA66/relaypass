@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -12,7 +11,13 @@ from typing import Any
 
 from ..core import RelayError, RoundResult
 from ..process import run_cli
-from .base import BackendAdapter
+from .base import (
+    BackendAdapter,
+    is_real_number,
+    resolve_resumable_sid,
+    scrub_env,
+    validate_session_id,
+)
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -78,7 +83,7 @@ DENIED_GIT_MUTATIONS: tuple[str, ...] = (
     "command(git commit)",
     "command(git push)",
     "command(git reset)",
-    r"command(regex:git\s+(commit|push|reset)(\s.*)?)",
+    r"command(regex:git\s+(?:(?:(?:-C|-c)\s*(?:\"[^\"]*\"|'[^']*'|\S+)|--git-dir(?:=|\s+)(?:\"[^\"]*\"|'[^']*'|\S+)|--work-tree(?:=|\s+)(?:\"[^\"]*\"|'[^']*'|\S+)|--no-pager)\s+)*(commit|push|reset)(\s.*)?)",
 )
 
 # Precedence in agy's unified permission engine is Deny > Ask > Allow across all scopes.
@@ -133,11 +138,7 @@ def _resolve_binary(explicit: str | None = None) -> str:
 
 def _clean_env() -> dict[str, str]:
     """Return process environment stripped of nested ANTIGRAVITY_* host session variables."""
-    return {
-        k: v
-        for k, v in os.environ.items()
-        if k.upper() not in STRIP_ENV_VARS and not k.upper().startswith(STRIP_ENV_PREFIXES)
-    }
+    return scrub_env(names=STRIP_ENV_VARS, prefixes=STRIP_ENV_PREFIXES)
 
 
 def _quick_call(binary: str, *args: str, fallback_stderr: bool = False) -> str:
@@ -196,18 +197,11 @@ def _parse_models_tsv(stdout_text: str) -> tuple[list[str], dict[str, str]]:
 
 
 def _valid_conversation_id(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    s = raw.strip()
-    if not s or ".." in s or not CONVERSATION_ID_RE.fullmatch(s):
-        return None
-    return s
+    return validate_session_id(raw, pattern=CONVERSATION_ID_RE)
 
 
 def _non_bool_float(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return None
+    return float(value) if is_real_number(value) else None
 
 
 def _non_bool_int(value: Any) -> int | None:
@@ -518,6 +512,15 @@ class AgyAdapter(BackendAdapter):
         timeout: int | None = None,
         sandbox: bool = True,
     ) -> list[str]:
+        if resume_session_id:
+            valid_resume = _valid_conversation_id(resume_session_id)
+            if valid_resume is None:
+                raise RelayError(
+                    "agy_session_invalid",
+                    f"Invalid Antigravity resume conversation ID: {resume_session_id!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            resume_session_id = valid_resume
         policy = ROLE_POLICY.get(role, ROLE_POLICY["readonly"])
         # Omit `-p`/`--print`: `--input-format stream-json` reads NDJSON prompts exclusively from stdin.
         argv = [
@@ -588,9 +591,12 @@ class AgyAdapter(BackendAdapter):
             or bool(parsed.get("num_turns"))
         )
         valid_cid = _valid_conversation_id(parsed.get("conversation_id"))
-        resumable_sid = valid_cid if initialized else None
-        if resume_session_id and resumable_sid and resumable_sid != resume_session_id:
-            resumable_sid = None
+        resumable_sid = resolve_resumable_sid(
+            parsed.get("conversation_id"),
+            initialized=initialized,
+            resume_session_id=resume_session_id,
+            pattern=CONVERSATION_ID_RE,
+        )
 
         if out.timed_out:
             raise RelayError(
@@ -642,6 +648,7 @@ class AgyAdapter(BackendAdapter):
             raise RelayError(
                 "agy_session_mismatch",
                 f"Expected resumed conversation {resume_session_id}, got {raw_cid}",
+                details={"native_session_id": None, "resumable": False},
             )
 
         warnings: list[str] = []

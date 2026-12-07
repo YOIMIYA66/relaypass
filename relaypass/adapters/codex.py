@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,7 +10,7 @@ from typing import Any
 
 from ..core import RelayError, RoundResult
 from ..process import run_cli
-from .base import BackendAdapter
+from .base import BackendAdapter, resolve_resumable_sid, scrub_env, validate_session_id
 
 ROLE_SANDBOX: dict[str, str] = {
     "worker": "workspace-write",
@@ -30,15 +29,16 @@ def _resolve_binary(explicit: str | None = None) -> str:
 
 
 def _clean_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in STRIP_ENV_VARS}
+    return scrub_env(names=STRIP_ENV_VARS)
 
 
 def parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
     """Parse `codex exec --json` JSONL events into session_id, response text, and error info."""
-    session_id: str | None = None
+    session_id: Any = None
     messages: list[str] = []
     errors: list[str] = []
     num_turns = 0
+    initialized = False
 
     for raw in stdout_text.splitlines():
         ln = raw.strip()
@@ -51,10 +51,13 @@ def parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
         if not isinstance(ev, dict):
             continue
         ev_type = str(ev.get("type") or "")
-        if ev_type == "thread.started":
+        if ev_type in ("thread.started", "session.started"):
+            initialized = True
             session_id = ev.get("thread_id") or ev.get("session_id") or session_id
-        elif ev_type == "turn.completed":
-            num_turns += 1
+        elif ev_type in ("turn.completed", "result"):
+            initialized = True
+            if ev_type == "turn.completed":
+                num_turns += 1
         elif ev_type in ("turn.failed", "error"):
             err = ev.get("error")
             if isinstance(err, dict):
@@ -75,16 +78,17 @@ def parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
                         for blk in content:
                             if isinstance(blk, dict) and isinstance(blk.get("text"), str):
                                 messages.append(blk["text"])
-        if not session_id and isinstance(ev.get("thread_id"), str):
+        if not session_id and ev.get("thread_id"):
             session_id = ev["thread_id"]
-        if not session_id and isinstance(ev.get("session_id"), str):
+        if not session_id and ev.get("session_id"):
             session_id = ev["session_id"]
 
     return {
         "session_id": session_id,
-        "response_text": messages[-1] if messages else "",
+        "response_text": "\n".join(messages),
         "errors": errors,
         "num_turns": num_turns or (1 if messages else 0),
+        "initialized": initialized,
     }
 
 
@@ -143,6 +147,15 @@ class CodexAdapter(BackendAdapter):
         resume_session_id: str | None,
         last_message_path: Path | None = None,
     ) -> list[str]:
+        if resume_session_id:
+            valid_resume = validate_session_id(resume_session_id)
+            if valid_resume is None:
+                raise RelayError(
+                    "codex_session_invalid",
+                    f"Invalid Codex resume session ID: {resume_session_id!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            resume_session_id = valid_resume
         sandbox = ROLE_SANDBOX.get(role, "read-only")
         if resume_session_id:
             argv = [
@@ -215,16 +228,19 @@ class CodexAdapter(BackendAdapter):
             stdout_path=round_dir / "stdout.jsonl",
             stderr_path=round_dir / "stderr.log",
         )
+        parsed = parse_codex_jsonl(out.stdout)
+        resumable_sid = resolve_resumable_sid(
+            parsed["session_id"],
+            initialized=parsed["initialized"],
+            resume_session_id=resume_session_id,
+        )
         if out.timed_out:
-            parsed = parse_codex_jsonl(out.stdout)
-            sid = parsed["session_id"]
             raise RelayError(
                 "codex_timeout",
                 f"codex exec timed out after {timeout}s",
-                details={"native_session_id": sid, "resumable": bool(sid)},
+                details={"native_session_id": resumable_sid, "resumable": bool(resumable_sid)},
             )
 
-        parsed = parse_codex_jsonl(out.stdout)
         response_text = parsed["response_text"]
         if not response_text and last_msg_path and last_msg_path.is_file():
             response_text = last_msg_path.read_text(encoding="utf-8", errors="replace").strip()
@@ -237,23 +253,38 @@ class CodexAdapter(BackendAdapter):
                 details={
                     "exit_code": out.exit_code,
                     "errors": parsed["errors"],
-                    "native_session_id": parsed["session_id"],
-                    "resumable": bool(parsed["session_id"]),
+                    "native_session_id": resumable_sid,
+                    "resumable": bool(resumable_sid),
                 },
             )
         if parsed["errors"]:
             raise RelayError(
                 "codex_error",
                 f"codex reported errors: {'; '.join(parsed['errors'])[:400]}",
-                details={"errors": parsed["errors"], "native_session_id": parsed["session_id"]},
-            )
-        if resume_session_id and parsed["session_id"] and parsed["session_id"] != resume_session_id:
-            raise RelayError(
-                "codex_session_mismatch",
-                f"Expected resumed session {resume_session_id}, got {parsed['session_id']}",
+                details={
+                    "errors": parsed["errors"],
+                    "native_session_id": resumable_sid,
+                    "resumable": bool(resumable_sid),
+                },
             )
 
-        sid = parsed["session_id"] or resume_session_id
+        raw_sid = parsed["session_id"]
+        valid_sid = validate_session_id(raw_sid)
+        if raw_sid:
+            if valid_sid is None:
+                raise RelayError(
+                    "codex_session_invalid",
+                    f"Codex returned an invalid session ID: {raw_sid!r}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+            if resume_session_id and valid_sid != resume_session_id:
+                raise RelayError(
+                    "codex_session_mismatch",
+                    f"Expected resumed session {resume_session_id}, got {valid_sid}",
+                    details={"native_session_id": None, "resumable": False},
+                )
+
+        sid = valid_sid or resume_session_id
         warnings: list[str] = []
         if not sid:
             warnings.append("Codex JSONL output did not contain a thread_id/session_id; multi-turn resume unavailable.")
