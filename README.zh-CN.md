@@ -6,7 +6,7 @@
 
 **厂商中立的多 CLI 委派、双向交棒与机械安全门禁工具（原生 Windows + macOS/Linux）。**
 
-通过可组合原语使用本机已登录的官方编程 CLI（`claude`、`codex`、`copilot`、`qoder`）——**零反代、零抓 Token**，原生支持**多轮会话续接**、**`.relaypass.toml` 档位配置**、**`--worktree` 隔离写**、**一键安全 `revert`**，以及可选本地验证与可选独立复核。
+通过可组合原语使用本机已登录的官方编程 CLI（`agy`、`claude`、`codex`、`copilot`、`qoder`）——**零反代、零抓 Token**，原生支持**多轮会话续接**、**`.relaypass.toml` 档位配置**、**`--worktree` 隔离写**、**一键安全 `revert`**，以及可选本地验证与可选独立复核。
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -26,7 +26,7 @@
 
 `relaypass` 是面向本机官方 CLI 的独立委派与机械安全门禁工具。你可以只委派单个 Agent，也可按需组合只读探索、本地验证、同后端或跨后端独立复核；它不预设宿主 Agent、模型家族或工作流：
 
-- **只调官方原生 CLI**：直接复用 `claude`、`codex`、`copilot`、`qodercli` 的本机官方登录态；零反代、零提取 Token、零伪造协议。
+- **只调官方原生 CLI**：直接复用 `agy`、`claude`、`codex`、`copilot`、`qodercli` 的本机官方登录态；零反代、零提取 Token、零伪造协议。
 - **真正的双向多轮交棒**：Agent 遇到歧义可用 `NEED_INPUT` 暂停发问，用 `reply` 或 `cycle --resume-job` 续接**同一原生会话 ID**，上下文零丢失。
 - **可组合自动循环（`cycle`）**：按需组合 `Worker 执行 → 机械门禁 → 可选本地验证门禁 → 可选独立 Reviewer → 自动复修`。使用 `--no-review` 可仅运行执行与验证，也可用独立 `review` 命令显式复核。
 - **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
@@ -72,7 +72,7 @@
 2. 将 `https://github.com/YOIMIYA66/relaypass.git` 克隆到合适的本地目录（如目录不明确请先向我确认）。
 3. 执行 `pip install -e .` 安装（纯 Python 标准库、零第三方依赖）；或在 Windows 上将 `<clone-dir>\bin` 加入用户 `PATH`（直接调用 `bin\relaypass.cmd`，必要时用 `RELAYPASS_PYTHON` 指定解释器）。
 4. 复制 `skills/relaypass/SKILL.md` 到 `~/.agents/skills/relaypass/SKILL.md`，完成跨工具通用 Agent Skill 注册。
-5. 运行只读校验：`relaypass --version` 与 `relaypass probe`，并向我汇报本机已就绪的官方 CLI（`claude` / `codex` / `copilot` / `qodercli`）。
+5. 运行只读校验：`relaypass --version` 与 `relaypass probe`，并向我汇报本机已就绪的官方 CLI（`agy` / `claude` / `codex` / `copilot` / `qodercli`）。
 6. 安全边界：不要消耗任何模型额度，不要改动现有官方 CLI 的登录态或 Token；如需新建 `~/.config/relaypass/config.toml` 或项目 `.relaypass.toml`，请先征得我确认。
 ```
 

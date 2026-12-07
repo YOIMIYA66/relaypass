@@ -1,11 +1,11 @@
 ---
 name: relaypass
-description: Vendor-neutral multi-CLI delegation, bidirectional session handoff, and mechanical safety gates for official local CLI agents (Claude Code, Codex CLI, GitHub Copilot CLI, Qoder CLI). Supports composable start/reply delegation, read-only exploration, optional independent review, cycle or cycle --no-review automation, native session resume, profiles, worktrees, and safe revert. Use for single-agent coding, parallel read-only audits, verify-only loops, or optional same-/cross-backend review.
+description: Vendor-neutral multi-CLI delegation, bidirectional session handoff, and mechanical safety gates for official local CLI agents (Antigravity CLI, Claude Code, Codex CLI, GitHub Copilot CLI, Qoder CLI). Supports composable start/reply delegation, read-only exploration, optional independent review, cycle or cycle --no-review automation, native session resume, profiles, worktrees, and safe revert. Use for single-agent coding, parallel read-only audits, verify-only loops, or optional same-/cross-backend review.
 ---
 
 # relaypass — Vendor-Neutral CLI Delegation & Mechanical Gates
 
-Use `relaypass` with official local coding CLIs (`claude`, `codex`, `copilot`, `qoder`) from any host tool. It is standalone and workflow-agnostic: no vendor, model, effort tier, or review topology is preferred or required.
+Use `relaypass` with official local coding CLIs (`agy`, `claude`, `codex`, `copilot`, `qoder`) from any host tool. It is standalone and workflow-agnostic: no vendor, model, effort tier, or review topology is preferred or required.
 
 ## Composable Operating Model
 

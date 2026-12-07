@@ -6,7 +6,7 @@
 
 **Vendor-Neutral Multi-CLI Delegation, Bidirectional Handoff & Mechanical Safety Gates.**
 
-Use your local official coding agents (`claude`, `codex`, `copilot`, `qoder`) through composable primitives—with **zero reverse proxies**, **native multi-turn session resume**, **`.relaypass.toml` profiles**, **isolated `--worktree` execution**, **one-click safe `revert`**, optional verification, and optional independent review.
+Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `qoder`) through composable primitives—with **zero reverse proxies**, **native multi-turn session resume**, **`.relaypass.toml` profiles**, **isolated `--worktree` execution**, **one-click safe `revert`**, optional verification, and optional independent review.
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -26,7 +26,7 @@ Use your local official coding agents (`claude`, `codex`, `copilot`, `qoder`) th
 
 `relaypass` is a standalone delegation and safety-gate tool for installed official CLIs. Delegate to one agent, run read-only exploration, add local verification, or compose same- or cross-backend review—without a prescribed host agent, model family, or workflow:
 
-- **Official CLIs Only** — Invokes native local CLIs (`claude`, `codex`, `copilot`, `qodercli`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
+- **Official CLIs Only** — Invokes native local CLIs (`agy`, `claude`, `codex`, `copilot`, `qodercli`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
 - **True Bidirectional Multi-Turn Handoff** — Agents can pause with `NEED_INPUT`; `reply` or `cycle --resume-job` resumes the **exact native backend session** without losing context.
 - **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
@@ -72,7 +72,7 @@ Please install and verify YOIMIYA66/relaypass on my machine:
 2. Clone `https://github.com/YOIMIYA66/relaypass.git` into a suitable local directory (ask me first if the destination is unclear).
 3. Install with `pip install -e .` (zero third-party dependencies — stdlib only), OR on Windows add `<clone-dir>\bin` to User `PATH` (`bin\relaypass.cmd`; optionally pin Python via `RELAYPASS_PYTHON`).
 4. Register the vendor-neutral Agent Skill by copying `skills/relaypass/SKILL.md` to `~/.agents/skills/relaypass/SKILL.md`.
-5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`claude`, `codex`, `copilot`, `qodercli`) are available.
+5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`agy`, `claude`, `codex`, `copilot`, `qodercli`) are available.
 6. Guardrails: do NOT spend model credits, do NOT modify existing CLI login tokens, and ask me before creating `~/.config/relaypass/config.toml` or `.relaypass.toml`.
 ```
 
@@ -188,6 +188,7 @@ relaypass accept <job_id> --note "Inspected and accepted"
 
 | Backend | Official CLI | Native Session Resume | Read-Only Isolation | Live Status |
 | :--- | :--- | :--- | :--- | :--- |
+| `agy` | `agy` (`1.5.25+`) | `--conversation <conversation_id>` | Per-round `--settings` `agy_settings.json` (`write_file(*)` / `command(*)` / `mcp(*)` / URL deny rules) + `--sandbox` + stdin `stream-json` | Verified end-to-end |
 | `claude` | `claude` | `--resume <session_id>` | `--permission-mode dontAsk` + `--disallowed-tools Edit,Write` | Probed + unit-tested |
 | `codex` | `codex` | `codex exec resume <thread_id>` | `-s read-only` / `-c sandbox_mode="read-only"` | Probed + unit-tested |
 | `copilot` | `copilot` | `--resume=<session_id>` | `--deny-tool write` + stdin piping | Probed + unit-tested |
@@ -234,7 +235,7 @@ relaypass/
 │   ├── store.py         # Atomic job JSON store + bounded multi-open active slot registry
 │   ├── runner.py        # start / reply / review / cycle / accept / cancel / revert orchestration
 │   ├── cli.py           # Argparse CLI + semantic exit codes
-│   └── adapters/        # Provider-isolated CLI adapters (claude, codex, copilot, qoder, fake)
+│   └── adapters/        # Provider-isolated CLI adapters (agy, claude, codex, copilot, qoder, fake)
 ├── bin/
 │   └── relaypass.cmd    # Zero-install Windows launcher
 ├── docs/assets/         # Vector brand icon & Archify dual-theme workflow diagrams
