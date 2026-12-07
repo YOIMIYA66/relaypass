@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "SemVer tag to release (e.g. v0.6.0 or v0.6.0-rc.1)"
+        required: true
+        type: string
+      title:
+        description: "Optional release title (defaults to tag, e.g. 'v0.6.0 — Short Theme')"
+        required: false
+        type: string
+        default: ""
+      draft:
+        description: "Save as draft release"
+        required: false
+        type: boolean
+        default: false
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        type: boolean
+        default: false
+      edit_existing:
+        description: "Update an existing release's title/notes instead of failing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Prepare and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TITLE: ${{ inputs.title }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_EDIT_EXISTING: ${{ inputs.edit_existing }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+          LINK_REF_RE = re.compile(r"^\[[^\]]+\]:\s+https?://")
+
+          event = os.environ["EVENT_NAME"]
+          tag = (os.environ["REF_NAME"] if event == "push" else os.environ["INPUT_TAG"]).strip()
+          if not SEMVER_TAG_RE.fullmatch(tag):
+              sys.exit(f"Invalid SemVer tag {tag!r} (expected e.g. v0.6.0 or v0.6.0-rc.1).")
+
+          version = tag[1:]
+          edit_existing = event == "workflow_dispatch" and os.environ.get("INPUT_EDIT_EXISTING") == "true"
+          title = os.environ.get("INPUT_TITLE", "").strip() if event == "workflow_dispatch" else ""
+          title = title or tag
+          draft = event == "workflow_dispatch" and os.environ.get("INPUT_DRAFT") == "true"
+          prerelease = (
+              os.environ.get("INPUT_PRERELEASE") == "true"
+              if event == "workflow_dispatch"
+              else ("-" in version)
+          )
+
+          init_file = pathlib.Path("relaypass/__init__.py")
+          if not edit_existing and init_file.is_file():
+              m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', init_file.read_text(encoding="utf-8"), re.M)
+              if m and m.group(1) != version:
+                  sys.exit(f"Tag {tag} does not match {init_file} __version__={m.group(1)!r}.")
+
+          def extract_changelog(ver: str) -> str:
+              ch = pathlib.Path("CHANGELOG.md")
+              if not ch.is_file():
+                  return ""
+              lines = ch.read_text(encoding="utf-8").splitlines()
+              header_re = re.compile(rf"^##\s+\[?v?{re.escape(ver)}\]?(?:\s|$)")
+              start = None
+              for i, ln in enumerate(lines):
+                  if header_re.match(ln):
+                      start = i + 1
+                      break
+              if start is None:
+                  return ""
+              body: list[str] = []
+              for ln in lines[start:]:
+                  if ln.startswith("## ") or LINK_REF_RE.match(ln):
+                      break
+                  body.append(ln)
+              return "\n".join(body).strip()
+
+          def previous_tag(cur: str) -> str | None:
+              out = subprocess.check_output(
+                  ["git", "-c", "versionsort.suffix=-", "tag", "--list", "v*", "--sort=-version:refname"],
+                  text=True,
+              )
+              tags = [t.strip() for t in out.splitlines() if SEMVER_TAG_RE.fullmatch(t.strip())]
+              if cur in tags:
+                  idx = tags.index(cur)
+                  return tags[idx + 1] if idx + 1 < len(tags) else None
+              return tags[0] if tags else None
+
+          notes = extract_changelog(version)
+          notes_path: pathlib.Path | None = None
+          if notes:
+              if "**Full Changelog**:" not in notes:
+                  prev = previous_tag(tag)
+                  repo = os.environ["REPO"]
+                  if prev:
+                      notes += f"\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev}...{tag}"
+                  else:
+                      notes += f"\n\n**Full Changelog**: https://github.com/{repo}/commits/{tag}"
+              notes_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"release-notes-{tag}.md"
+              notes_path.write_text(notes + "\n", encoding="utf-8")
+
+          exists = subprocess.run(
+              ["gh", "release", "view", tag],
+              stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL,
+          ).returncode == 0
+
+          if exists:
+              if not edit_existing:
+                  sys.exit(f"Release {tag} already exists; re-run with edit_existing=true to update it.")
+              cmd = [
+                  "gh", "release", "edit", tag,
+                  "--title", title,
+                  f"--draft={str(draft).lower()}",
+                  f"--prerelease={str(prerelease).lower()}",
+              ]
+              if notes_path is not None:
+                  cmd += ["--notes-file", str(notes_path)]
+              subprocess.run(cmd, check=True)
+          else:
+              tag_exists = subprocess.run(
+                  ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode == 0
+              cmd = ["gh", "release", "create", tag, "--title", title]
+              if not tag_exists:
+                  cmd += ["--target", os.environ["TARGET_SHA"]]
+              if notes_path is not None:
+                  cmd += ["--notes-file", str(notes_path)]
+              else:
+                  cmd.append("--generate-notes")
+              if draft:
+                  cmd.append("--draft")
+              if prerelease:
+                  cmd.append("--prerelease")
+              subprocess.run(cmd, check=True)
+          PY
