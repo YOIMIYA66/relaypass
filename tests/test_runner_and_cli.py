@@ -7,11 +7,13 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from relaypass import runner as runner_mod
+from relaypass.adapters import list_backends
 from relaypass.cli import _emit, main as cli_main
 from relaypass.core import RelayError
 from relaypass.store import JobStore
@@ -36,6 +38,63 @@ def _run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, 
     return rc, json.loads(out)
 
 
+def _make_fake_agy(tmp_path: Path) -> Path:
+    body = textwrap.dedent(
+        """\
+        import json
+        import os
+        import sys
+        from pathlib import Path
+
+        args = sys.argv[1:]
+        if args == ["--version"]:
+            print("agy 7.8.9")
+            raise SystemExit(0)
+        if args == ["--help"]:
+            flags = (
+                "input-format output-format model effort conversation mode "
+                "disable-slash-commands print-timeout sandbox settings"
+            )
+            print("Usage: agy " + " ".join(f"--{flag} value" for flag in flags.split()))
+            raise SystemExit(0)
+        if args == ["models"]:
+            sys.stderr.write("Fetching available models...\\n")
+            sys.stdout.write("MODEL\\tDISPLAY NAME\\nmodel-a-high\\tModel A (High)\\nmodel-b-low\\tModel B (Low)\\n")
+            raise SystemExit(0)
+
+        raw = sys.stdin.buffer.read()
+        request = json.loads(raw.decode("utf-8"))
+        capture = Path(os.environ["AGY_TEST_CAPTURE"])
+        with capture.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"argv": args, "prompt": request["message"]["content"]}) + "\\n")
+        conversation_id = args[args.index("--conversation") + 1] if "--conversation" in args else "agy-cli-session"
+        events = [
+            {"event": "init", "conversation_id": conversation_id, "init": {"model": "model-a-high"}},
+            {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "partial"}},
+            {"event": "result", "result": {
+                "conversation_id": conversation_id,
+                "status": "SUCCESS",
+                "response": "Readonly response.\\nRELAY_STATUS: DONE\\nRELAY_SUMMARY: offline",
+                "num_turns": 1,
+                "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+            }},
+        ]
+        for event in events:
+            sys.stdout.write(json.dumps(event) + "\\n")
+        """
+    )
+    if os.name == "nt":
+        script = tmp_path / "fake_agy_cli.py"
+        script.write_text(body, encoding="utf-8")
+        executable = tmp_path / "fake_agy_cli.cmd"
+        executable.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        executable = tmp_path / "fake_agy_cli"
+        executable.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+        executable.chmod(0o755)
+    return executable
+
+
 @pytest.mark.parametrize("command", ["start", "cycle"])
 def test_cli_requires_backend_without_builtin_default(
     command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -53,7 +112,103 @@ def test_cli_requires_backend_without_builtin_default(
 
     assert rc == 1
     assert result["error"]["code"] == "backend_required"
-    assert "claude|codex|copilot|qoder" in result["error"]["message"]
+    assert "agy|claude|codex|copilot|qoder" in result["error"]["message"]
+
+
+def test_list_backends_includes_agy_alphabetically():
+    assert list_backends() == ["agy", "claude", "codex", "copilot", "qoder"]
+
+
+def test_cli_probe_agy_with_fake_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    executable = _make_fake_agy(tmp_path)
+    monkeypatch.setenv("AGY_TEST_CAPTURE", str(tmp_path / "unused.jsonl"))
+
+    rc, result = _run_cli(["probe", "--backend", "agy", "--binary", str(executable)], capsys)
+
+    assert rc == 0
+    probed = result["backends"]["agy"]
+    assert probed["available"] is True
+    assert probed["version"] == "agy 7.8.9"
+    assert probed["models"] == ["model-a-high", "model-b-low"]
+    assert probed["model_labels"] == {
+        "model-a-high": "Model A (High)",
+        "model-b-low": "Model B (Low)",
+    }
+    assert all("Fetching" not in model for model in probed["models"])
+
+
+def test_cli_agy_readonly_start_and_reply_resume_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    state = tmp_path / "state"
+    empty_cfg = tmp_path / "empty.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+    capture = tmp_path / "agy-invocations.jsonl"
+    executable = _make_fake_agy(tmp_path)
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(empty_cfg))
+    monkeypatch.setenv("AGY_TEST_CAPTURE", str(capture))
+
+    rc_start, started = _run_cli(
+        [
+            "start",
+            "--config",
+            str(empty_cfg),
+            "--state-dir",
+            str(state),
+            "--cwd",
+            str(repo),
+            "--backend",
+            "agy",
+            "--role",
+            "readonly",
+            "--model",
+            "model-a-high",
+            "--effort",
+            "high",
+            "--binary",
+            str(executable),
+            "--job-id",
+            "agy-offline",
+            "--brief",
+            "Inspect the repository",
+            "--quiet",
+        ],
+        capsys,
+    )
+
+    assert rc_start == 0
+    assert started["state"] == "completed"
+    assert started["native_session_id"] == "agy-cli-session"
+    round_one = state / "jobs" / "agy-offline" / "rounds" / "round_01"
+    assert (round_one / "agy_settings.json").is_file()
+
+    rc_reply, replied = _run_cli(
+        [
+            "reply",
+            "--state-dir",
+            str(state),
+            "agy-offline",
+            "--message",
+            "Continue offline",
+            "--quiet",
+        ],
+        capsys,
+    )
+
+    assert rc_reply == 0
+    assert replied["state"] == "completed"
+    assert replied["native_session_id"] == "agy-cli-session"
+    assert replied["rounds_count"] == 2
+    assert (state / "jobs" / "agy-offline" / "rounds" / "round_02" / "agy_settings.json").is_file()
+    invocations = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
+    assert len(invocations) == 2
+    assert "--conversation" not in invocations[0]["argv"]
+    resume_argv = invocations[1]["argv"]
+    assert resume_argv[resume_argv.index("--conversation") + 1] == "agy-cli-session"
 
 
 def test_cycle_bidirectional_need_input_autofix_and_accept(

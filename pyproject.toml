@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "relaypass"
 dynamic = ["version"]
-description = "Cross-platform multi-agent CLI delegation, bidirectional session handoff, and mechanical safety gates (Claude Code, Codex, Copilot CLI, Qoder)."
+description = "Cross-platform multi-agent CLI delegation, bidirectional session handoff, and mechanical safety gates (Antigravity CLI, Claude Code, Codex, Copilot CLI, Qoder)."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

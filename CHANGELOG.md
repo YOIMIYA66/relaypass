@@ -2,6 +2,11 @@
 
 All notable changes to `relaypass` (formerly `agent-relay`) are documented in this file.
 
+## [0.5.0] - 2026-12-07
+
+### Added
+- **Official Antigravity CLI (`agy`) backend adapter**: new `relaypass/adapters/agy.py` (`--backend agy`) drives the native `agy` CLI (`1.5.25+`) headlessly via `--input-format stream-json --output-format stream-json` (prompts are written to stdin as NDJSON, bypassing the Windows 32 KB command-line limit) with `--disable-slash-commands`, `--sandbox`, and `--print-timeout <Ns>`; resumes the exact native conversation with `--conversation <conversation_id>` (plus a session-mismatch check); applies strict v0.4.0 model neutrality (no hardcoded default model, fail-closed `agy_model_required` unless `--allow-opaque`, model slugs parsed from `agy models` TSV stdout, explicit `--effort` validated against `low|medium|high|xhigh|max`); isolates each round with a role-scoped per-round `agy_settings.json` written via `--settings` into the round artifact directory (worker `accept-edits` with workspace-only edits, reviewer and readonly in official `default` mode with `write_file(*)` / `command(*)` / `mcp(*)` / URL / git-mutation deny rules; never touches global `~/.gemini/antigravity-cli/settings.json`); strips inherited nested `ANTIGRAVITY_*` session variables while preserving proxy, CA certificate, and user opt-in auth environment variables; and parses both `--output-format json` and `stream-json` output, failing closed on any non-`SUCCESS` status, non-empty `error`, or `finished_reason` (`print_timeout` classified as `agy_timeout`). Status: verified end-to-end on Windows (`agy` `1.5.25`): read-only `probe`, offline unit/fake-CLI tests, live `readonly` `start` + `reply` (`--conversation` resume with prompt-cache hit), live `readonly` runtime denial of `write_file` and `run_command`, and full `cycle --worktree --enforce-verify` (`worker` edit + test + runtime denial of `git commit` -> zero-context `reviewer` `PASS` -> `accept`) with zero edits to global `~/.gemini/antigravity-cli/settings.json`.
+
 ## [0.4.1] - 2026-12-06
 
 ### Fixed

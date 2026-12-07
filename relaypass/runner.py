@@ -313,7 +313,7 @@ def start_job(
     if not backend:
         raise RelayError(
             "backend_required",
-            "Specify --backend (claude|codex|copilot|qoder) or configure `backend` in "
+            "Specify --backend (agy|claude|codex|copilot|qoder) or configure `backend` in "
             ".relaypass.toml / ~/.config/relaypass/config.toml",
         )
     if role not in ("worker", "readonly"):

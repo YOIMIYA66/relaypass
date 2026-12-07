@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..core import RelayError
+from .agy import AgyAdapter
 from .base import BackendAdapter
 from .claude import ClaudeAdapter
 from .codex import CodexAdapter
@@ -11,6 +12,7 @@ from .fake import FakeAdapter
 from .qoder import QoderAdapter
 
 ADAPTERS: dict[str, BackendAdapter] = {
+    "agy": AgyAdapter(),
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
     "copilot": CopilotAdapter(),
@@ -18,7 +20,7 @@ ADAPTERS: dict[str, BackendAdapter] = {
     "fake": FakeAdapter(),
 }
 
-REAL_BACKENDS = ("claude", "codex", "copilot", "qoder")
+REAL_BACKENDS = ("agy", "claude", "codex", "copilot", "qoder")
 
 
 def get_adapter(name: str) -> BackendAdapter:

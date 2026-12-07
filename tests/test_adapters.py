@@ -1,17 +1,24 @@
-"""Unit tests for Qoder, Codex, Claude, and Copilot adapters (offline, mocked subprocess)."""
+"""Unit tests for Agy, Qoder, Codex, Claude, and Copilot adapters (offline, mocked subprocess)."""
 
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from relaypass.adapters import get_adapter
+from relaypass.adapters import agy as agy_mod
 from relaypass.adapters import claude as claude_mod
 from relaypass.adapters import codex as codex_mod
 from relaypass.adapters import copilot as copilot_mod
 from relaypass.adapters import qoder as qoder_mod
+from relaypass.adapters.agy import AgyAdapter, parse_agy_output
 from relaypass.adapters.claude import ClaudeAdapter, parse_claude_json
 from relaypass.adapters.codex import CodexAdapter, parse_codex_jsonl
 from relaypass.adapters.copilot import CopilotAdapter, parse_copilot_jsonl
@@ -492,6 +499,13 @@ def test_qoder_nonzero_exit_preserves_native_session_id_details(tmp_path: Path, 
     "module,adapter,stdout,sid,error_code",
     [
         (
+            agy_mod,
+            AgyAdapter(),
+            json.dumps({"event": "init", "conversation_id": "agy-timeout", "init": {"cwd": "."}}),
+            "agy-timeout",
+            "agy_timeout",
+        ),
+        (
             qoder_mod,
             qoder_mod.QoderAdapter(),
             json.dumps({
@@ -524,7 +538,7 @@ def test_qoder_nonzero_exit_preserves_native_session_id_details(tmp_path: Path, 
             "copilot_timeout",
         ),
     ],
-    ids=["qoder", "codex", "claude", "copilot"],
+    ids=["agy", "qoder", "codex", "claude", "copilot"],
 )
 def test_timeout_preserves_native_session_id(
     tmp_path: Path,
@@ -772,3 +786,882 @@ def test_copilot_environment_strips_inherited_session(monkeypatch: pytest.Monkey
 
     assert "COPILOT_SESSION_ID" not in env
     assert env["RELAYPASS_TEST_ENV"] == "preserved"
+
+
+def test_agy_parse_models_tsv_handles_noise_fallback_and_duplicates():
+    raw = (
+        "\x1b[32mmodel-a-high\x1b[0m\tModel A (High)\n"
+        "\nMODEL\tDISPLAY NAME\nSLUG  NAME\n"
+        "model-b-low  Model B (Low)\n"
+        "Fetching available models...\n"
+        "model-a-high\tDuplicate ignored\n"
+        "model-c\n"
+    )
+
+    assert agy_mod._parse_models_tsv(raw) == (
+        ["model-a-high", "model-b-low", "model-c"],
+        {"model-a-high": "Model A (High)", "model-b-low": "Model B (Low)"},
+    )
+
+
+def test_agy_probe_missing_binary(monkeypatch: pytest.MonkeyPatch):
+    def missing(explicit=None):
+        raise RelayError("agy_missing", "agy CLI not found")
+
+    monkeypatch.setattr(agy_mod, "_resolve_binary", missing)
+    result = AgyAdapter().probe()
+
+    assert result["backend"] == "agy"
+    assert result["available"] is False
+    assert "not found" in result["error"]
+
+
+def test_agy_probe_reports_missing_flags_and_uses_go_usage_stderr(monkeypatch: pytest.MonkeyPatch):
+    help_flags = [flag for flag in agy_mod.REQUIRED_FLAGS if flag != "settings"]
+
+    def fake_run(argv, **kwargs):
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="agy 1.2.3\n", stderr="")
+        if argv[1:] == ["--help"]:
+            usage = "Usage of agy:\n" + "\n".join(f"  --{flag} value" for flag in help_flags)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr=usage)
+        assert argv[1:] == ["models"]
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout="model-a-high\tModel A (High)\n",
+            stderr="Fetching available models...\nmodel-from-stderr\tWrong\n",
+        )
+
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(agy_mod.subprocess, "run", fake_run)
+    result = AgyAdapter().probe(binary="agy.exe")
+
+    assert result["available"] is False
+    assert result["missing_flags"] == ["settings"]
+    assert result["models"] == ["model-a-high"]
+    assert result["model_labels"] == {"model-a-high": "Model A (High)"}
+    assert "model-from-stderr" not in result["models"]
+
+
+def test_agy_probe_isolates_quick_call_failures(monkeypatch: pytest.MonkeyPatch):
+    from relaypass.runner import probe_backends
+
+    adapter = AgyAdapter()
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    help_txt = " ".join(f"--{flag}" for flag in agy_mod.REQUIRED_FLAGS)
+
+    for failing_arg in ("--version", "--help", "models"):
+        def flaky(exe, *args, fallback_stderr=False, _failing=failing_arg):
+            if args == (_failing,):
+                raise RelayError("agy_probe_failed", f"agy {_failing} failed: boom")
+            if args == ("--version",):
+                return "agy 1.2.3"
+            if args == ("--help",):
+                return help_txt
+            return "model-a-high\tModel A (High)\n"
+
+        monkeypatch.setattr(agy_mod, "_quick_call", flaky)
+        result = adapter.probe()
+        assert result["available"] is False
+        assert result["binary"] == "agy.exe"
+        assert "boom" in result["error"]
+
+        probed = probe_backends(["agy", "fake"])
+        assert probed["backends"]["agy"]["available"] is False
+        assert probed["backends"]["fake"]["available"] is True
+
+
+def test_agy_probe_success_is_model_neutral(monkeypatch: pytest.MonkeyPatch):
+    help_txt = " ".join(f"--{flag}" for flag in agy_mod.REQUIRED_FLAGS)
+
+    def quick_call(exe, *args, fallback_stderr=False):
+        if args == ("--version",):
+            return "agy 2.0.0"
+        if args == ("--help",):
+            return help_txt
+        assert args == ("models",)
+        return "model-a-high\tModel A (High)\nmodel-b-low\tModel B (Low)\n"
+
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(agy_mod, "_quick_call", quick_call)
+    result = AgyAdapter().probe()
+
+    assert result["available"] is True
+    assert result["version"] == "agy 2.0.0"
+    assert result["supports_resume"] is True
+    assert result["missing_flags"] == []
+    assert result["models"] == ["model-a-high", "model-b-low"]
+    assert result["model_labels"] == {
+        "model-a-high": "Model A (High)",
+        "model-b-low": "Model B (Low)",
+    }
+    assert "recommended" not in result
+
+
+def _stub_agy_models(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+
+    def quick_call(exe, *args, fallback_stderr=False):
+        calls.append(args)
+        assert args == ("models",)
+        return "model-a-high\tModel A (High)\nmodel-b-low\tModel B (Low)\n"
+
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(agy_mod, "_quick_call", quick_call)
+    return calls
+
+
+@pytest.mark.parametrize("model", [None, "default"])
+def test_agy_resolve_model_requires_concrete_model_unless_opaque(
+    monkeypatch: pytest.MonkeyPatch, model: str | None
+):
+    calls = _stub_agy_models(monkeypatch)
+    adapter = AgyAdapter()
+
+    with pytest.raises(RelayError) as exc:
+        adapter.resolve_model(model, "high", role="worker")
+    assert exc.value.code == "agy_model_required"
+    assert adapter.resolve_model(model, " high ", role="worker", allow_opaque=True) == ("default", "high")
+    assert calls == []
+
+
+def test_agy_resolve_model_rejects_invalid_effort_before_listing_models(monkeypatch: pytest.MonkeyPatch):
+    calls = _stub_agy_models(monkeypatch)
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().resolve_model("model-a-high", "turbo", role="worker")
+
+    assert exc.value.code == "agy_invalid_effort"
+    assert calls == []
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max", "   "])
+def test_agy_resolve_model_accepts_valid_efforts(monkeypatch: pytest.MonkeyPatch, effort: str):
+    _stub_agy_models(monkeypatch)
+    expected = effort if effort.strip() else None
+    assert AgyAdapter().resolve_model("model-a-high", effort, role="worker") == ("model-a-high", expected)
+
+
+@pytest.mark.parametrize(
+    "model,effort,expected",
+    [
+        ("model-a-high", "xhigh", ("model-a-high", "xhigh")),
+        ("Model A (High)", "medium", ("model-a-high", "medium")),
+        ("model-a", "high", ("model-a-high", "high")),
+    ],
+)
+def test_agy_resolve_model_matches_slug_label_and_base_effort(
+    monkeypatch: pytest.MonkeyPatch, model: str, effort: str, expected: tuple[str, str]
+):
+    _stub_agy_models(monkeypatch)
+    assert AgyAdapter().resolve_model(model, effort, role="reviewer") == expected
+
+
+@pytest.mark.parametrize(
+    "model,effort,allow_opaque",
+    [("model-a", None, False), ("unknown-model", None, False), ("unknown-model", "high", True)],
+)
+def test_agy_resolve_model_rejects_unavailable_models(
+    monkeypatch: pytest.MonkeyPatch, model: str, effort: str | None, allow_opaque: bool
+):
+    _stub_agy_models(monkeypatch)
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().resolve_model(model, effort, role="worker", allow_opaque=allow_opaque)
+    assert exc.value.code == "agy_model_unavailable"
+
+
+def test_agy_clean_env_strips_nested_host_state_and_preserves_network_auth(monkeypatch: pytest.MonkeyPatch):
+    stripped = [
+        "antigravity_agent",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_CSRF_TOKEN",
+        "ANTIGRAVITY_LS_ADDRESS",
+        "AnTiGrAvItY_MiXeD",
+        "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP",
+    ]
+    preserved = [
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+        "GIT_SSL_CAINFO",
+        "AGY_ADC_AUTH",
+        "GEMINI_API_KEY",
+    ]
+    for key in stripped:
+        monkeypatch.setenv(key, f"value-{key}")
+    for key in preserved:
+        monkeypatch.setenv(key, f"value-{key.upper()}")
+
+    env = agy_mod._clean_env()
+    normalized = {key.upper(): value for key, value in env.items()}
+
+    assert not any(key.upper().startswith("ANTIGRAVITY_") for key in env)
+    assert "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP" not in normalized
+    for key in preserved:
+        assert normalized[key.upper()] == f"value-{key.upper()}"
+
+
+@pytest.mark.parametrize(
+    "role,agent_mode,tool_permission,allow,denies_writes",
+    [
+        ("worker", "accept-edits", "proceed-in-sandbox", ["command(*)"], False),
+        ("reviewer", "", "proceed-in-sandbox", ["command(*)"], True),
+        ("readonly", "", "request-review", [], True),
+        ("unknown-role", "", "request-review", [], True),
+    ],
+)
+def test_agy_role_settings_fail_closed_and_match_schema(
+    role: str,
+    agent_mode: str,
+    tool_permission: str,
+    allow: list[str],
+    denies_writes: bool,
+):
+    settings = agy_mod.build_role_settings(role)
+    permissions = settings["permissions"]
+
+    assert settings["agentMode"] == agent_mode
+    assert settings["toolPermission"] == tool_permission
+    assert settings["allowNonWorkspaceAccess"] is False
+    assert settings["disableSlashCommands"] is True
+    assert settings["enableTerminalSandbox"] is True
+    assert settings["artifactReviewPolicy"] == "always-proceed"
+    assert permissions["allow"] == allow
+    assert permissions["ask"] == []
+    assert set(agy_mod.DENIED_NETWORK_AND_MCP).issubset(permissions["deny"])
+    assert ("write_file(*)" in permissions["deny"]) is denies_writes
+    if role in ("worker", "reviewer"):
+        assert set(agy_mod.DENIED_GIT_MUTATIONS).issubset(permissions["deny"])
+    else:
+        assert "command(*)" in permissions["deny"]
+
+    pattern = re.compile(r"^(command|read_file|write_file|read_url|execute_url|mcp|unsandboxed)\(.*\)$")
+    for rules in permissions.values():
+        assert all(pattern.fullmatch(rule) for rule in rules)
+
+
+def test_agy_role_settings_return_fresh_permission_lists():
+    first = agy_mod.build_role_settings("worker")
+    first["permissions"]["allow"].append("write_file(*)")
+    first["permissions"]["deny"].clear()
+    first["permissions"]["ask"].append("command(*)")
+
+    second = agy_mod.build_role_settings("worker")
+    assert second["permissions"]["allow"] == ["command(*)"]
+    assert second["permissions"]["deny"] == list(agy_mod.DENIED_NETWORK_AND_MCP + agy_mod.DENIED_GIT_MUTATIONS)
+    assert second["permissions"]["ask"] == []
+
+
+def test_agy_write_round_settings_is_utf8_and_never_touches_global_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    home = tmp_path / "isolated-home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    round_dir = tmp_path / "round_01"
+
+    path = agy_mod.write_round_settings(round_dir, "worker")
+    payload = path.read_bytes()
+
+    assert path == round_dir / "agy_settings.json"
+    assert not payload.startswith(b"\xef\xbb\xbf")
+    assert json.loads(payload.decode("utf-8"))["agentMode"] == "accept-edits"
+    assert not (home / ".gemini" / "antigravity-cli" / "settings.json").exists()
+
+
+def test_agy_build_argv_uses_stdin_streaming_and_role_modes(tmp_path: Path):
+    adapter = AgyAdapter()
+    settings = tmp_path / "agy_settings.json"
+    worker = adapter.build_argv(
+        binary="agy.exe",
+        role="worker",
+        model="model-a-high",
+        effort="high",
+        resume_session_id="conversation-1",
+        settings_path=settings,
+        timeout=12,
+    )
+
+    assert not {"-p", "--print", "--prompt"}.intersection(worker)
+    assert worker[worker.index("--input-format") + 1] == "stream-json"
+    assert worker[worker.index("--output-format") + 1] == "stream-json"
+    assert "--disable-slash-commands" in worker
+    assert "--sandbox" in worker
+    assert worker[worker.index("--mode") + 1] == "accept-edits"
+    assert worker[worker.index("--settings") + 1] == str(settings)
+    assert worker[worker.index("--print-timeout") + 1] == "12s"
+    assert worker[worker.index("--model") + 1] == "model-a-high"
+    assert worker[worker.index("--effort") + 1] == "high"
+    assert worker[worker.index("--conversation") + 1] == "conversation-1"
+
+    for role in ("reviewer", "readonly"):
+        argv = adapter.build_argv(
+            binary="agy.exe",
+            role=role,
+            model="default",
+            effort=None,
+            resume_session_id=None,
+            settings_path=settings,
+            timeout=0,
+        )
+        assert "--mode" not in argv
+        assert "--model" not in argv
+        assert "--effort" not in argv
+        assert "--conversation" not in argv
+        assert "--print-timeout" not in argv
+
+
+@pytest.mark.parametrize("stdout", ["", " \n\t"])
+def test_agy_parse_empty_output_is_an_error(stdout: str):
+    parsed = parse_agy_output(stdout)
+    assert parsed["format"] == "empty"
+    assert parsed["is_error"] is True
+
+
+def test_agy_parse_non_json_noise_is_unknown_error():
+    parsed = parse_agy_output("Fetching models...\nnot json\n")
+    assert parsed["format"] == "unknown"
+    assert parsed["is_error"] is True
+
+
+def test_agy_parse_single_json_success_extracts_usage_and_metrics():
+    usage = {
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "thinking_tokens": 3,
+        "cache_read_tokens": 4,
+        "total_tokens": 37,
+    }
+    parsed = parse_agy_output(json.dumps({
+        "conversation_id": "agy-json",
+        "status": "SUCCESS",
+        "response": "Done",
+        "duration_seconds": 1.25,
+        "num_turns": 2,
+        "usage": usage,
+    }))
+
+    assert parsed["format"] == "json"
+    assert parsed["is_error"] is False
+    assert parsed["response_text"] == "Done"
+    assert parsed["usage"] == usage
+    assert parsed["duration_seconds"] == 1.25
+    assert parsed["num_turns"] == 2
+
+
+@pytest.mark.parametrize("status", [*sorted(agy_mod.FAILURE_STATUSES), "SOMETHING_NEW"])
+def test_agy_parse_single_json_failure_statuses(status: str):
+    parsed = parse_agy_output(json.dumps({"status": status, "response": "partial"}))
+    assert parsed["format"] == "json"
+    assert parsed["status"] == status
+    assert parsed["is_error"] is True
+
+
+@pytest.mark.parametrize("field", ["error", "finished_reason"])
+def test_agy_parse_success_with_error_metadata_fails_closed(field: str):
+    parsed = parse_agy_output(json.dumps({"status": "SUCCESS", "response": "partial", field: "problem"}))
+    assert parsed["is_error"] is True
+
+
+def test_agy_parse_single_init_line_is_stream_json_not_envelope():
+    parsed = parse_agy_output(json.dumps({
+        "event": "init",
+        "conversation_id": "agy-init-only",
+        "init": {"cwd": "."},
+    }))
+
+    assert parsed["format"] == "stream-json"
+    assert parsed["init_count"] == 1
+    assert parsed["result_count"] == 0
+    assert parsed["is_error"] is True
+    assert parsed["conversation_id"] == "agy-init-only"
+
+    unknown_ev = parse_agy_output(json.dumps({"event": "future_thing", "conversation_id": "agy-future"}))
+    assert unknown_ev["format"] == "unknown"
+    assert unknown_ev["result_count"] == 0
+    assert unknown_ev["is_error"] is True
+    assert unknown_ev["conversation_id"] == "agy-future"
+
+
+@pytest.mark.parametrize("result_response", ["result response", None])
+def test_agy_parse_stream_response_prefers_result_or_joins_deltas(result_response: str | None):
+    result = {
+        "conversation_id": "agy-stream",
+        "status": "SUCCESS",
+        "duration_seconds": 2,
+        "num_turns": 1,
+    }
+    if result_response is not None:
+        result["response"] = result_response
+    lines = [
+        {"event": "init", "conversation_id": "agy-stream", "init": {"model": "model-a-high"}},
+        {
+            "event": "step_update",
+            "step_update": {"state": "ACTIVE", "step_type": "agent_response", "text_delta": "Hello, "},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"state": "DONE", "step_type": "agent_response", "text_delta": "world!"},
+        },
+        {"event": "result", "result": result},
+    ]
+
+    parsed = parse_agy_output("\n".join(json.dumps(line) for line in lines))
+
+    assert parsed["format"] == "stream-json"
+    assert parsed["is_error"] is False
+    assert parsed["step_count"] == 2
+    assert parsed["response_text"] == (result_response or "Hello, world!")
+
+
+def test_agy_parse_excludes_booleans_from_numeric_metrics():
+    parsed = parse_agy_output(json.dumps({
+        "status": "SUCCESS",
+        "response": "Done",
+        "duration_seconds": False,
+        "num_turns": True,
+        "usage": {
+            "input_tokens": True,
+            "output_tokens": False,
+            "thinking_tokens": True,
+            "cache_read_tokens": False,
+            "total_tokens": True,
+        },
+    }))
+
+    assert parsed["usage"] == {}
+    assert parsed["num_turns"] is None
+    assert parsed["duration_seconds"] is None
+
+
+def _agy_stream(
+    *,
+    conversation_id: str | None = "agy-round",
+    status: str = "SUCCESS",
+    response: str = "Done",
+    initialized: bool = True,
+    finished_reason: str | None = None,
+) -> str:
+    events = []
+    if initialized:
+        events.append({
+            "event": "init",
+            "init": {
+                **({"conversation_id": conversation_id} if conversation_id is not None else {}),
+                "model": "model-a-high",
+                "cwd": ".",
+                "permission_mode": "accept-edits",
+                "tools": ["read_file"],
+            },
+        })
+    result = {
+        **({"conversation_id": conversation_id} if conversation_id is not None else {}),
+        "status": status,
+        "response": response,
+        "num_turns": 1 if initialized else 0,
+        "duration_seconds": 0.5,
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "thinking_tokens": 2,
+            "cache_read_tokens": 1,
+            "total_tokens": 18,
+        },
+    }
+    if finished_reason is not None:
+        result["finished_reason"] = finished_reason
+    events.append({"event": "result", "result": result})
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def test_agy_run_round_success_captures_metadata_and_stdin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = {}
+
+    def fake_run_cli(argv, **kwargs):
+        captured["argv"] = argv
+        captured.update(kwargs)
+        return RunOutput(exit_code=0, stdout=_agy_stream(), stderr="", duration_ms=25)
+
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(agy_mod, "run_cli", fake_run_cli)
+    prompt = "Inspect the repository"
+    round_dir = tmp_path / "round_01"
+    result = AgyAdapter().run_round(
+        prompt=prompt,
+        cwd=tmp_path,
+        role="worker",
+        model="model-a-high",
+        effort="high",
+        resume_session_id=None,
+        round_dir=round_dir,
+        timeout=30,
+    )
+
+    assert result.native_session_id == "agy-round"
+    assert result.response_text == "Done"
+    assert result.num_turns == 1
+    assert result.native_model_keys == ["model-a-high"]
+    assert result.raw_meta["usage"]["total_tokens"] == 18
+    assert result.raw_meta["mode"] == "accept-edits"
+    assert result.raw_meta["settings_path"] == str(round_dir / "agy_settings.json")
+    assert (round_dir / "agy_settings.json").is_file()
+    assert captured["stdin_text"] == json.dumps(
+        {"event": "user", "message": {"content": prompt}}, ensure_ascii=False
+    ) + "\n"
+    assert len(captured["stdin_text"].splitlines()) == 1
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+@pytest.mark.parametrize("initialized", [True, False])
+def test_agy_run_round_print_timeout_preserves_only_initialized_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int, initialized: bool
+):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=exit_code,
+            stdout=_agy_stream(status="ERROR", response="", initialized=initialized, finished_reason="print_timeout"),
+            stderr="",
+            duration_ms=5,
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort="high",
+            resume_session_id=None,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == "agy_timeout"
+    assert exc.value.details["exit_code"] == exit_code
+    assert exc.value.details["native_session_id"] == ("agy-round" if initialized else None)
+    assert exc.value.details["resumable"] is initialized
+
+
+@pytest.mark.parametrize("conversation_id", ["../not-safe", "-flag"])
+def test_agy_run_round_timeout_rejects_malformed_conversation_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conversation_id: str
+):
+    stdout = json.dumps({
+        "event": "init",
+        "conversation_id": conversation_id,
+        "init": {"cwd": "."},
+    })
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=0, stdout=stdout, stderr="", duration_ms=5, timed_out=True
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == "agy_timeout"
+    assert exc.value.details == {"native_session_id": None, "resumable": False}
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        json.dumps({"conversation_id": "valid-id", "status": "RUNNING", "num_turns": 0}),
+        json.dumps({"event": "future_thing", "conversation_id": "valid-id"}),
+        json.dumps({
+            "event": "result",
+            "result": {"conversation_id": "valid-id", "status": "RUNNING", "num_turns": 0},
+        }),
+    ],
+)
+def test_agy_run_round_timeout_does_not_mark_uninitialized_session_resumable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: str
+):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=0, stdout=stdout, stderr="", duration_ms=5, timed_out=True
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == "agy_timeout"
+    assert exc.value.details == {"native_session_id": None, "resumable": False}
+
+
+@pytest.mark.parametrize("status", sorted(agy_mod.FAILURE_STATUSES))
+@pytest.mark.parametrize("initialized", [True, False])
+def test_agy_run_round_rejects_failure_statuses_and_gates_resume_on_initialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str, initialized: bool
+):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=0,
+            stdout=_agy_stream(status=status, response="partial", initialized=initialized),
+            stderr="",
+            duration_ms=5,
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == "agy_result_invalid"
+    assert exc.value.details["native_session_id"] == ("agy-round" if initialized else None)
+    assert exc.value.details["resumable"] is initialized
+
+
+@pytest.mark.parametrize("initialized", [True, False])
+def test_agy_run_round_nonzero_exit_preserves_only_initialized_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initialized: bool
+):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=9,
+            stdout=_agy_stream(status="ERROR", response="failed", initialized=initialized),
+            stderr="exit failed",
+            duration_ms=5,
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == "agy_nonzero_exit"
+    assert exc.value.details["native_session_id"] == ("agy-round" if initialized else None)
+    assert exc.value.details["resumable"] is initialized
+
+
+def test_agy_run_round_resume_session_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=0, stdout=_agy_stream(conversation_id="actual-session"), stderr="", duration_ms=5
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="continue",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort=None,
+            resume_session_id="expected-session",
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == "agy_session_mismatch"
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_agy_run_round_resume_failure_does_not_overwrite_with_mismatched_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timed_out: bool
+):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=0 if timed_out else 1,
+            stdout=_agy_stream(conversation_id="wrong-session", status="ERROR", response="boom"),
+            stderr="boom",
+            duration_ms=5,
+            timed_out=timed_out,
+        ),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        AgyAdapter().run_round(
+            prompt="continue",
+            cwd=tmp_path,
+            role="worker",
+            model="model-a-high",
+            effort=None,
+            resume_session_id="expected-session",
+            round_dir=tmp_path / "round",
+            timeout=1,
+        )
+
+    assert exc.value.code == ("agy_timeout" if timed_out else "agy_nonzero_exit")
+    assert exc.value.details["native_session_id"] is None
+    assert exc.value.details["resumable"] is False
+
+
+def test_agy_run_round_resume_without_conversation_id_keeps_prior_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(agy_mod, "_resolve_binary", lambda explicit=None: "agy.exe")
+    monkeypatch.setattr(
+        agy_mod,
+        "run_cli",
+        lambda *args, **kwargs: RunOutput(
+            exit_code=0, stdout=_agy_stream(conversation_id=None), stderr="", duration_ms=5
+        ),
+    )
+
+    result = AgyAdapter().run_round(
+        prompt="continue",
+        cwd=tmp_path,
+        role="worker",
+        model="model-a-high",
+        effort=None,
+        resume_session_id="prior-session",
+        round_dir=tmp_path / "round",
+        timeout=1,
+    )
+
+    assert result.native_session_id == "prior-session"
+    assert any("omitted a valid conversation_id" in warning for warning in result.warnings)
+
+
+def test_agy_run_round_real_fake_cli_reads_large_stdin_and_clean_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    capture_path = tmp_path / "fake-agy-capture.json"
+    body = textwrap.dedent(
+        """\
+        import json
+        import os
+        import sys
+        from pathlib import Path
+
+        raw = sys.stdin.buffer.read()
+        request = json.loads(raw.decode("utf-8"))
+        args = sys.argv[1:]
+        settings_path = args[args.index("--settings") + 1]
+        conversation_id = args[args.index("--conversation") + 1] if "--conversation" in args else "agy-subprocess"
+        Path(os.environ["AGY_TEST_CAPTURE"]).write_text(json.dumps({
+            "prompt": request["message"]["content"],
+            "stdin_ends_newline": raw.endswith(b"\\n"),
+            "stdin_lines": len(raw.splitlines()),
+            "settings_path": settings_path,
+            "settings_exists": Path(settings_path).is_file(),
+            "antigravity_keys": [key for key in os.environ if key.upper().startswith("ANTIGRAVITY_")],
+            "bootstrap_present": "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP" in os.environ,
+            "https_proxy": os.environ.get("HTTPS_PROXY"),
+            "ssl_cert_file": os.environ.get("SSL_CERT_FILE"),
+        }), encoding="utf-8")
+        events = [
+            {"event": "init", "conversation_id": conversation_id, "init": {"model": "model-a-high"}},
+            {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "offline"}},
+            {"event": "result", "result": {
+                "conversation_id": conversation_id,
+                "status": "SUCCESS",
+                "response": "offline subprocess",
+                "num_turns": 1,
+                "usage": {"input_tokens": 40000, "output_tokens": 2, "total_tokens": 40002},
+            }},
+        ]
+        for event in events:
+            sys.stdout.write(json.dumps(event) + "\\n")
+        """
+    )
+    if os.name == "nt":
+        script = tmp_path / "fake_agy.py"
+        script.write_text(body, encoding="utf-8")
+        executable = tmp_path / "fake_agy.cmd"
+        executable.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        executable = tmp_path / "fake_agy"
+        executable.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+        executable.chmod(0o755)
+
+    monkeypatch.setenv("AGY_TEST_CAPTURE", str(capture_path))
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "injected-parent-session")
+    monkeypatch.setenv("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP", "1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8443")
+    monkeypatch.setenv("SSL_CERT_FILE", "test-ca-bundle.pem")
+    prompt = "x" * 40_000
+    round_dir = tmp_path / "round_01"
+
+    result = AgyAdapter().run_round(
+        prompt=prompt,
+        cwd=tmp_path,
+        role="readonly",
+        model="model-a-high",
+        effort="high",
+        resume_session_id=None,
+        round_dir=round_dir,
+        timeout=30,
+        binary=str(executable),
+    )
+    captured = json.loads(capture_path.read_text(encoding="utf-8"))
+
+    assert captured["prompt"] == prompt
+    assert captured["stdin_ends_newline"] is True
+    assert captured["stdin_lines"] == 1
+    assert captured["settings_path"] == str(round_dir / "agy_settings.json")
+    assert captured["settings_exists"] is True
+    assert captured["antigravity_keys"] == []
+    assert captured["bootstrap_present"] is False
+    assert captured["https_proxy"] == "http://proxy.invalid:8443"
+    assert captured["ssl_cert_file"] == "test-ca-bundle.pem"
+    assert result.native_session_id == "agy-subprocess"
+    assert result.response_text == "offline subprocess"
+    assert result.raw_meta["usage"]["input_tokens"] == 40_000
