@@ -131,11 +131,12 @@ python -m relaypass --version
 
 ```bash
 relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
+relaypass probe --no-cache
 relaypass doctor --pretty
-relaypass doctor --cwd "<repo>" --backend copilot --backend kiro
+relaypass doctor --no-cache --cwd "<repo>" --backend copilot --backend kiro
 ```
 
-`relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。
+`relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。成功探测结果使用二进制指纹缓存；`probe` 与 `doctor` 均可传入 `--no-cache`，跳过缓存读写并执行实时探测。
 
 注册通用 Agent Skill（适用于全部受支持官方 CLI 及各类通用 Skill 管理工具）：
 
@@ -201,7 +202,7 @@ relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
 # 也可在 start 后单独运行：relaypass review <job_id> --backend codex --model "<model>"
 ```
 
-所有流程均可选 `--worktree` 隔离执行并导出 `changes.patch`。
+所有流程均可选 `--worktree` 隔离执行并导出 `changes.patch`。`cycle --max-credits <n> --max-cost-usd <usd>` 会在累计积分或美元成本达到任一上限时，于额外复核/复修轮次前停止，并返回 `state="budget_exceeded"` 与退出码 `6`。
 
 常用后续动作：
 
@@ -214,7 +215,16 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 
 # 检查实际 diff/patch 与所需验证后验收（默认清理 worktree，可加 --keep-worktree 保留）：
 relaypass accept <job_id> --note "已检查并验收"
+
+# 预检或落地 worktree 补丁；--accept 同时验收任务并清理其 worktree：
+relaypass apply <job_id> --check
+relaypass apply <job_id> --accept
+
+# 落地并行 worktree 补丁前，检测任务间的文件改动冲突：
+relaypass apply --check-overlaps <job1> <job2>
 ```
+
+`relaypass apply` 在修改目标文件前先运行 `git apply --check`；`--no-3way` 可关闭三方应用，`--target-cwd <dir>` 可指定其他目标目录。
 
 ### 清理非活动任务状态
 
@@ -275,6 +285,15 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
 
 内置 `fake` 后端提供确定性的脚本化轮次，用于完整离线 CLI 与门禁测试。验证级别严格区分：`agy`、`copilot`（`1.0.124`）、`kiro`（`kiro-cli 3.7.1`）与 `qoder` 已在真实本机 CLI 上完成端到端验证；`claude`、`codex`、`cursor`、`dsh`、`gemini`、`grok`、`opencode` 共七个后端仅有离线契约测试覆盖，**不宣称真机 E2E**。没有已验证推理档位参数的后端会拒绝 `--effort`，绝不静默忽略。
 
+第三方 `BackendAdapter` 子类可在包元数据中通过 `entry_points("relaypass.adapters")` 注册：
+
+```toml
+[project.entry-points."relaypass.adapters"]
+my_backend = "my_package.adapters:MyAdapter"
+```
+
+插件采用懒加载发现机制，插件名称不得遮蔽内置官方适配器。
+
 ---
 
 ## 语义化退出码
@@ -287,7 +306,7 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
 | `3` | `blocked` | 命中硬关卡，立即停止并向用户汇报 |
 | `4` | `review_failed` | 自动复修预算用尽后 Reviewer 仍判 `FAIL` |
 | `5` | `gate_failed` / `revert_incomplete` | 触发机械安全门禁（可执行 `relaypass revert <job_id>` 安全撤销），或 `revert` 存在未能安全还原的项（查看 `revert.skipped`） |
-| `6` | `verify_failed` | 本地 `--enforce-verify` 验证命令在复修预算用尽后仍失败（已跳过 Reviewer 以省积分） |
+| `6` | `verify_failed` / `budget_exceeded` | 本地 `--enforce-verify` 验证命令在复修预算用尽后仍失败，或 `cycle --max-credits` / `--max-cost-usd` 达到配置的消费上限并停止后续轮次 |
 
 ---
 

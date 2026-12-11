@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import relaypass.adapters as adapters_mod
+import relaypass.cli as cli_mod
 import relaypass.policy as policy_mod
 import relaypass.probe_cache as cache_mod
 from relaypass.adapters import ADAPTERS, REAL_BACKENDS, BackendAdapter, get_adapter, list_backends
@@ -43,6 +44,53 @@ def _successful_probe(binary: Path, calls: list[list[str]], *, available: bool =
         }
 
     return probe
+
+
+def test_cli_probe_no_cache_bypasses_cached_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    state = tmp_path / "state"
+    calls: list[tuple[list[str] | None, dict[str, str] | None]] = []
+
+    def live_probe(
+        names: list[str] | None = None, *, binaries: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        calls.append((names, binaries))
+        return {"probed_at": "now", "backends": {"fake": {"backend": "fake", "available": True}}}
+
+    def unexpected_cached(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("--no-cache must not invoke probe_backends_cached")
+
+    monkeypatch.setattr(cli_mod, "probe_backends", live_probe)
+    monkeypatch.setattr(cli_mod, "probe_backends_cached", unexpected_cached)
+
+    rc = cli_mod.main(["probe", "--no-cache", "--state-dir", str(state), "--backend", "fake"])
+
+    assert rc == 0
+    assert calls == [(["fake"], None)]
+    assert json.loads(capsys.readouterr().out)["backends"]["fake"]["available"] is True
+    assert not state.exists()
+
+
+def test_cli_doctor_no_cache_disables_probe_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    state = tmp_path / "state"
+    captured: dict[str, Any] = {}
+
+    def fake_doctor(
+        store: Any, *, cwd: Path | None, backends: list[str] | None, use_cache: bool
+    ) -> dict[str, Any]:
+        captured.update(state_dir=store.root, cwd=cwd, backends=backends, use_cache=use_cache)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(cli_mod, "run_doctor", fake_doctor)
+
+    rc = cli_mod.main(["doctor", "--no-cache", "--state-dir", str(state), "--backend", "fake"])
+
+    assert rc == 0
+    assert captured == {"state_dir": state.resolve(), "cwd": None, "backends": ["fake"], "use_cache": False}
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
 
 
 def test_probe_cache_writes_then_hits_without_calling_probe(tmp_path: Path):
