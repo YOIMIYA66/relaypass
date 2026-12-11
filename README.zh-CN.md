@@ -83,10 +83,16 @@ git clone https://github.com/YOIMIYA66/relaypass.git
 cd relaypass
 pip install -e .        # 或在 Windows 上直接把 <目录>\bin 加入用户 PATH
 relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
+relaypass doctor --pretty
+relaypass doctor --cwd "<repo>" --backend copilot --backend kiro
 python -m relaypass --version
 ```
 
+`relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。
+
 `python -m relaypass` 与 `relaypass` 可执行命令等价。安装包包含 PEP 561 `relaypass/py.typed` 标记，类型检查器可直接使用 `relaypass.flow` 及其他 Python API 的内联类型注解。
+
+每个 GitHub Release 均附带已验证的 wheel、sdist 与 `SHA256SUMS.txt`；也可通过零 Token 的 PyPI OIDC Trusted Publishing 发布。配置与发布流程见 [Publishing relaypass](docs/PUBLISHING.md)。
 
 注册通用 Agent Skill（适用于全部受支持官方 CLI 及各类通用 Skill 管理工具）：
 
@@ -213,18 +219,18 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
 | 后端 | 官方 CLI 与无头传输 | 原生会话续接 | 角色隔离 | 推理档位 | 验证级别 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `agy` | `agy`（`1.5.25+`），stdin `stream-json` | `--conversation <conversation_id>` | 每轮独立 `--settings agy_settings.json`，按 worker/只读角色限制写文件、命令、MCP、URL 与 git 变更，并启用 `--sandbox` | `--effort`：`low`、`medium`、`high`、`xhigh`、`max`（严格校验） | 真机端到端验证（`1.5.25`） |
-| `claude` | `claude -p --output-format json` | `--resume <session_id>` | worker 使用 `acceptEdits`，只读角色使用 `dontAsk`；按角色配置工具白名单、`--disallowed-tools` 与 git-push 拒绝规则 | `--effort` 透传原生 CLI | 已探测 + 单元测试 |
-| `codex` | `codex exec --json`，stdin 管道输入 | `codex exec resume <thread_id>` | 按 worker/只读角色设置 `-s` 或 `-c sandbox_mode` | 透传 `model_reasoning_effort` | 已探测 + 单元测试 |
-| `copilot` | `copilot --output-format json --silent`，stdin 管道输入 | `--resume=<session_id>` | 按角色允许/拒绝工具，覆盖写文件、shell 与 git 变更控制 | 透传 `--reasoning-effort` | 已探测 + 单元测试 |
+| `claude` | `claude -p --output-format json` | `--resume <session_id>` | worker 使用 `acceptEdits`，只读角色使用 `dontAsk`；按角色配置工具白名单、`--disallowed-tools` 与 git-push 拒绝规则 | `--effort` 透传原生 CLI | **离线契约测试覆盖** |
+| `codex` | `codex exec --json`，stdin 管道输入 | `codex exec resume <thread_id>` | 按 worker/只读角色设置 `-s` 或 `-c sandbox_mode` | 透传 `model_reasoning_effort` | **离线契约测试覆盖** |
+| `copilot` | `copilot --output-format json --silent`，stdin 管道输入 | `--resume=<session_id>` | 按角色允许/拒绝工具，覆盖写文件、shell 与 git 变更控制 | 透传 `--reasoning-effort` | 端到端实测通过（`1.0.124`；两轮只读 `start` + `--resume` `reply` + 门禁） |
 | `cursor` | `cursor-agent`（回退 `agent`）`-p --output-format stream-json`，stdin 管道输入 | `--resume <session_id>` | 仅 `worker` 使用 `--force`，只读角色不使用 | 不支持；设置时立即报错 | **离线契约测试覆盖** |
 | `dsh` | `dsh --profile headless --json --approval-policy never -`，stdin 管道输入，可选每轮 `--patch <round_dir/dsh_patch.json>` | `--session-id <session_id>` | worker 使用 `--permission-mode workspace-write`，其他角色使用 `read-only` | `off`、`low`、`high`、`max`（严格校验，其余立即报错） | **离线契约测试覆盖** |
 | `gemini` | `gemini --output-format stream-json -p ""`，stdin 管道输入 | `--resume <session_id>` | worker 使用 `--approval-mode auto_edit`，其他角色使用 `plan` | 不支持；设置时立即报错 | **离线契约测试覆盖** |
 | `grok` | `grok -p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update` | `--resume <session_id>` | worker 使用 `--permission-mode acceptEdits` 并拒绝 git-push；只读角色使用 `--sandbox read-only --permission-mode dontAsk` | 不支持；设置时立即报错 | **离线契约测试覆盖** |
-| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json`，stdin 管道输入 | 精确 `--resume-id <session_id>` | worker 使用 `--trust-all-tools`；只读角色使用 `--trust-tools read,grep,glob,fs_read` | `--effort`：`low`、`medium`、`high`、`xhigh`、`max`（严格校验） | **离线契约测试覆盖** |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json`，stdin 管道输入 | 精确 `--resume-id <session_id>` | worker 使用 `--trust-all-tools`；只读角色使用 `--trust-tools read,grep,glob,fs_read` | `--effort`：`low`、`medium`、`high`、`xhigh`、`max`（严格校验） | 端到端实测通过（`kiro-cli 3.7.1`；ACP `stream-json` + credits；两轮只读 `start` + `--resume-id` `reply` + 门禁） |
 | `opencode` | `opencode run --format json`，stdin 管道输入 | `--session <session_id>` | 每轮独立 `OPENCODE_PERMISSION`：worker 控制 edit/bash，只读角色拒绝 edit/bash | 不支持；设置时立即报错 | **离线契约测试覆盖** |
 | `qoder` | `qodercli`（`1.1.103+`）`--print --output-format stream-json` | `--resume <uuid>` | 按角色设置 `--tools` / `--disallowed-tools`，并交叉核验原生 transcript | 透传 `--reasoning-effort` | 真机端到端验证（`1.1.103`） |
 
-内置 `fake` 后端提供确定性的脚本化轮次，用于完整离线 CLI 与门禁测试。验证级别严格区分：`agy` 与 `qoder` 已在真实本机 CLI 上完成端到端验证；`claude`、`codex`、`copilot` 保留现有“已探测 + 离线单元/fake-CLI 契约测试”状态；其余六个官方后端仅有离线契约测试覆盖，**不宣称真机 E2E**。没有已验证推理档位参数的后端会拒绝 `--effort`，绝不静默忽略。
+内置 `fake` 后端提供确定性的脚本化轮次，用于完整离线 CLI 与门禁测试。验证级别严格区分：`agy`、`copilot`（`1.0.124`）、`kiro`（`kiro-cli 3.7.1`）与 `qoder` 已在真实本机 CLI 上完成端到端验证；`claude`、`codex`、`cursor`、`dsh`、`gemini`、`grok`、`opencode` 共七个后端仅有离线契约测试覆盖，**不宣称真机 E2E**。没有已验证推理档位参数的后端会拒绝 `--effort`，绝不静默忽略。
 
 ---
 
