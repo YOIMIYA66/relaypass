@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .adapters import list_backends
 from .config import merge_cli_overrides, resolve_config
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
 from .runner import (
@@ -155,6 +156,7 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    backend_names = "|".join(list_backends())
     parser = _RelayArgumentParser(
         prog="relaypass",
         description="Cross-platform multi-agent CLI collaboration, handoff, and mechanical safety gate relay.",
@@ -164,7 +166,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # probe
     p_probe = sub.add_parser("probe", help="Inspect installed official CLI backends")
-    p_probe.add_argument("--backend", action="append", default=[], help="Specific backend(s) to probe")
+    p_probe.add_argument(
+        "--backend", action="append", default=[], help=f"Specific backend(s) to probe ({backend_names})"
+    )
     p_probe.add_argument("--binary", default=None, help="Explicit binary path (valid with single --backend)")
     p_probe.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
 
@@ -182,7 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_store_args(p_start)
     _add_policy_args(p_start)
     p_start.add_argument("--cwd", type=Path, required=True, help="Target workspace directory")
-    p_start.add_argument("--backend", default=None, help="Backend CLI (agy|claude|codex|copilot|qoder|fake)")
+    p_start.add_argument("--backend", default=None, help=f"Backend CLI ({backend_names})")
     p_start.add_argument("--role", choices=("worker", "readonly"), default="worker")
     p_start.add_argument("--model", default=None, help="Explicit model name")
     p_start.add_argument("--effort", default=None, help="Reasoning effort (passed through to the backend)")
@@ -204,7 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev = sub.add_parser("review", help="Run a fresh read-only independent reviewer over a job's diff")
     _add_common_store_args(p_rev)
     p_rev.add_argument("job_id", help="Job ID to review")
-    p_rev.add_argument("--backend", default=None, help="Reviewer backend (defaults to job's backend)")
+    p_rev.add_argument(
+        "--backend", default=None, help=f"Reviewer backend ({backend_names}; defaults to job's backend)"
+    )
     p_rev.add_argument("--model", default=None, help="Reviewer model")
     p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
     p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
@@ -225,10 +231,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cyc.add_argument("--resume-job", default=None, help="Resume an existing NEED_INPUT job and continue cycle")
     p_cyc.add_argument("--message", default=None, help="Inline reply message when using --resume-job")
     p_cyc.add_argument("--message-file", default=None, help="Path to UTF-8 reply file when using --resume-job")
-    p_cyc.add_argument("--backend", default=None, help="Worker backend (agy|claude|codex|copilot|qoder|fake)")
+    p_cyc.add_argument("--backend", default=None, help=f"Worker backend ({backend_names})")
     p_cyc.add_argument("--model", default=None, help="Worker model")
     p_cyc.add_argument("--effort", default=None, help="Worker reasoning effort")
-    p_cyc.add_argument("--reviewer-backend", default=None, help="Reviewer backend (defaults to worker backend)")
+    p_cyc.add_argument(
+        "--reviewer-backend",
+        default=None,
+        help=f"Reviewer backend ({backend_names}; defaults to worker backend)",
+    )
     p_cyc.add_argument("--reviewer-model", default=None, help="Reviewer model")
     p_cyc.add_argument("--reviewer-effort", default=None, help="Reviewer reasoning effort")
     p_cyc.add_argument("--job-id", default=None, help="Optional custom job ID")

@@ -4,6 +4,28 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- **Six new official headless CLI backend adapters**, bringing the total to **11** official backends (`agy`, `claude`, `codex`, `copilot`, `cursor`, `dsh`, `gemini`, `grok`, `kiro`, `opencode`, `qoder`). All use zero-dependency official non-interactive CLI protocols, fail-loud effort checks, and per-round isolation without modifying global CLI configs; the six new adapters are offline contract-tested:
+  - `dsh` (DeepSeek Harness): `--profile headless --patch <round_dir/dsh_patch.json> --json --permission-mode workspace-write|read-only --approval-policy never -`, with fail-loud `off|low|high|max` effort validation.
+  - `opencode`: `opencode run --format json` with piped stdin and per-round `OPENCODE_PERMISSION` environment isolation.
+  - `gemini` (Google Gemini CLI): `gemini --output-format stream-json --approval-mode plan|auto_edit -p ""` with piped stdin.
+  - `grok` (xAI Grok Build): `grok -p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update`, using `--sandbox read-only --permission-mode dontAsk` for read-only roles versus `acceptEdits` plus git-push denies for workers.
+  - `cursor` (Cursor CLI): `cursor-agent` (with `agent` fallback) `-p --output-format stream-json`, restricting `--force` to the `worker` role.
+  - `kiro` (AWS Kiro CLI): `kiro-cli chat --no-interactive --output-format stream-json`, using `--trust-tools read,grep,glob,fs_read` for read-only roles versus `--trust-all-tools` for workers, exact `--resume-id` session continuation, and fail-loud `low|medium|high|xhigh|max` effort validation.
+- **Zero-dependency guardrailed Python workflow API (`relaypass/flow.py`)**: added `agent()` / `AgentSpec`, `flow()` / `FlowContext`, `StepResult`, `run()`, `parallel()` (mechanically requiring `worktree=True` when more than one writer shares a workspace), `synthesize()` (enforcing `readonly`), `cycle()`, `auto_revert_on_gate_fail`, `to_mermaid()`, and `summary()`.
+- **CI size and architecture hygiene gate (`scripts/check_limits.py`)**: added a stdlib AST checker enforcing file/function line caps with ratcheted baselines and zero circular internal imports in CI, plus `ruff` development tooling configuration in `pyproject.toml`.
+- **GitHub Releases workflow (`.github/workflows/release.yml`)**: added automated tag and `workflow_dispatch` releases with strict SemVer 2.0.0 validation, existing-tag SHA parity checks, tri-state `draft`/`prerelease` controls (`auto`/`true`/`false`), and a pre-release verification gate.
+
+### Changed
+- **Dynamic backend diagnostics**: `runner.py` errors and `cli.py` `--help` now derive backend names from `list_backends()` to prevent registry drift.
+
+### Fixed
+- **Adapter session safety and environment scrubbing (`relaypass/adapters/base.py` and all adapters)**: centralized `scrub_env`, `SAFE_SESSION_ID_RE`, `validate_session_id`, `resolve_resumable_sid`, and `is_real_number`; hardened git-push/global-option denies and multi-chunk stream assembly across `agy`, `claude`, `codex`, `copilot`, and `qoder`.
+- **Core gates, trailers, snapshots, and staged revert (`core.py`, `policy.py`, `runner.py`)**: added contiguous terminal trailer parsing with conflicting-verdict fail-closed behavior, `--no-optional-locks` plus a 16 MiB stat fallback for fast snapshots, cumulative committed diffs (`base_head`) for `--allow-commit`/`--worktree`, atomic `export_worktree_patch`, index stage backup/restore in `revert`, a `shared_only` worktree `.git` drift check, blocked direct `review` after an ungated worker `error` (`last_error_phase`), and locked `sid` reload in `reply_job`.
+- **Process lifecycle, PID reuse, cooperative cancellation, and config validation (`process.py`, `store.py`, `runner.py`, `config.py`, `cli.py`)**: added OS PID birth-time verification (`GetProcessTimes` / `/proc/<pid>/stat`) with stale-slot eviction, cooperative `.cancel` handling with threaded `_poll_communicate` (safe for >64 KiB POSIX stdin pipes), Windows `job.terminate()` plus `terminate_tree` defense-in-depth, locked `_save_round_job` preserving `--keep-worktree` metadata, `_reject_cancelling` on `reply`/`review`, strict TOML string-list/duplicate-alias validation, and `probe --binary` validation.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added
@@ -69,6 +91,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[0.6.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/YOIMIYA66/relaypass/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.3.0...v0.4.0

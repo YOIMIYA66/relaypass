@@ -6,7 +6,7 @@
 
 **厂商中立的多 CLI 委派、双向交棒与机械安全门禁工具（原生 Windows + macOS/Linux）。**
 
-通过可组合原语使用本机已登录的官方编程 CLI（`agy`、`claude`、`codex`、`copilot`、`qoder`）——**零反代、零抓 Token**，原生支持**多轮会话续接**、**`.relaypass.toml` 档位配置**、**`--worktree` 隔离写**、**一键安全 `revert`**，以及可选本地验证与可选独立复核。
+通过可组合原语使用本机已登录的官方编程 CLI（`agy`、`claude`、`codex`、`copilot`、`cursor`、`dsh`、`gemini`、`grok`、`kiro`、`opencode`、`qoder`）——**零反代、零抓 Token**，原生支持**多轮会话续接**、**`.relaypass.toml` 档位配置**、**`--worktree` 隔离写**、**一键安全 `revert`**，以及可选本地验证与可选独立复核。
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -26,7 +26,7 @@
 
 `relaypass` 是面向本机官方 CLI 的独立委派与机械安全门禁工具。你可以只委派单个 Agent，也可按需组合只读探索、本地验证、同后端或跨后端独立复核；它不预设宿主 Agent、模型家族或工作流：
 
-- **只调官方原生 CLI**：直接复用 `agy`、`claude`、`codex`、`copilot`、`qodercli` 的本机官方登录态；零反代、零提取 Token、零伪造协议。
+- **只调官方原生 CLI**：直接复用 `agy`、`claude`、`codex`、`copilot`、`cursor-agent`、`dsh`、`gemini`、`grok`、`kiro-cli`、`opencode`、`qodercli` 共 11 个本机官方登录态；零反代、零提取 Token、零伪造协议。
 - **真正的双向多轮交棒**：Agent 遇到歧义可用 `NEED_INPUT` 暂停发问，用 `reply` 或 `cycle --resume-job` 续接**同一原生会话 ID**，上下文零丢失。
 - **可组合自动循环（`cycle`）**：按需组合 `Worker 执行 → 机械门禁 → 可选本地验证门禁 → 可选独立 Reviewer → 自动复修`。使用 `--no-review` 可仅运行执行与验证，也可用独立 `review` 命令显式复核。
 - **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
@@ -72,7 +72,7 @@
 2. 将 `https://github.com/YOIMIYA66/relaypass.git` 克隆到合适的本地目录（如目录不明确请先向我确认）。
 3. 执行 `pip install -e .` 安装（纯 Python 标准库、零第三方依赖）；或在 Windows 上将 `<clone-dir>\bin` 加入用户 `PATH`（直接调用 `bin\relaypass.cmd`，必要时用 `RELAYPASS_PYTHON` 指定解释器）。
 4. 复制 `skills/relaypass/SKILL.md` 到 `~/.agents/skills/relaypass/SKILL.md`，完成跨工具通用 Agent Skill 注册。
-5. 运行只读校验：`relaypass --version` 与 `relaypass probe`，并向我汇报本机已就绪的官方 CLI（`agy` / `claude` / `codex` / `copilot` / `qodercli`）。
+5. 运行只读校验：`relaypass --version` 与 `relaypass probe`，并向我汇报本机已就绪的官方 CLI（`agy` / `claude` / `codex` / `copilot` / `cursor-agent` / `dsh` / `gemini` / `grok` / `kiro-cli` / `opencode` / `qodercli`）。
 6. 安全边界：不要消耗任何模型额度，不要改动现有官方 CLI 的登录态或 Token；如需新建 `~/.config/relaypass/config.toml` 或项目 `.relaypass.toml`，请先征得我确认。
 ```
 
@@ -85,7 +85,7 @@ pip install -e .        # 或在 Windows 上直接把 <目录>\bin 加入用户 
 relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
 ```
 
-注册通用 Agent Skill（支持 Antigravity、Claude Code、Codex、Copilot、Qoder 及各类通用 Skill 管理工具）：
+注册通用 Agent Skill（适用于全部受支持官方 CLI 及各类通用 Skill 管理工具）：
 
 ```bash
 mkdir -p ~/.agents/skills/relaypass
@@ -164,6 +164,55 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 relaypass accept <job_id> --note "已检查并验收"
 ```
 
+## 带护栏的 Python 工作流 API
+
+`relaypass.flow` 可在 Python 中复用相同的原生会话与机械门禁，提供类型化步骤结果、有界并行扇出、只读综合、可选门禁失败自动回滚与 Mermaid 轨迹：
+
+```python
+from relaypass.flow import agent, flow
+
+writer = agent("codex", "<model>", allow=["src/**"], worktree=True)
+reviewer = agent("codex", "<model>", role="readonly")
+
+with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
+    implementations = ctx.parallel([
+        ("option-a", writer, "Implement option A in src/."),
+        ("option-b", writer, "Implement option B in src/."),
+    ])
+    summaries = "\n".join(f"{item.stage}: {item.summary}" for item in implementations)
+    _, comparison = ctx.synthesize(
+        summaries,
+        agents=[reviewer, reviewer],
+        synthesizer=reviewer,
+    )
+    print(comparison.response_text)
+    print(ctx.to_mermaid())
+```
+
+每个 `AgentSpec` 都携带 allow/deny/audit/git/verify 护栏。多个 writer 共享一个工作区时，`parallel()` 会强制要求所有 writer 设置 `worktree=True`；`synthesize()` 会强制投票者与综合者均为 `readonly`。`StepResult` 支持原生会话 `reply()`、可选 `review()`、`accept()` 与 `revert()`，`FlowContext.summary()` 则汇总门禁与耗时。
+
+---
+
+## 受支持的官方 CLI 后端
+
+| 后端 | 官方 CLI 与无头传输 | 原生会话续接 | 角色隔离 | 推理档位 | 验证级别 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `agy` | `agy`（`1.5.25+`），stdin `stream-json` | `--conversation <conversation_id>` | 每轮独立 `--settings agy_settings.json`，按 worker/只读角色限制写文件、命令、MCP、URL 与 git 变更，并启用 `--sandbox` | `--effort`：`low`、`medium`、`high`、`xhigh`、`max`（严格校验） | 真机端到端验证（`1.5.25`） |
+| `claude` | `claude -p --output-format json` | `--resume <session_id>` | worker 使用 `acceptEdits`，只读角色使用 `dontAsk`；按角色配置工具白名单、`--disallowed-tools` 与 git-push 拒绝规则 | `--effort` 透传原生 CLI | 已探测 + 单元测试 |
+| `codex` | `codex exec --json`，stdin 管道输入 | `codex exec resume <thread_id>` | 按 worker/只读角色设置 `-s` 或 `-c sandbox_mode` | 透传 `model_reasoning_effort` | 已探测 + 单元测试 |
+| `copilot` | `copilot --output-format json --silent`，stdin 管道输入 | `--resume=<session_id>` | 按角色允许/拒绝工具，覆盖写文件、shell 与 git 变更控制 | 透传 `--reasoning-effort` | 已探测 + 单元测试 |
+| `cursor` | `cursor-agent`（回退 `agent`）`-p --output-format stream-json`，stdin 管道输入 | `--resume <session_id>` | 仅 `worker` 使用 `--force`，只读角色不使用 | 不支持；设置时立即报错 | **离线契约测试覆盖** |
+| `dsh` | `dsh --profile headless --json --approval-policy never -`，stdin 管道输入，可选每轮 `--patch <round_dir/dsh_patch.json>` | `--session-id <session_id>` | worker 使用 `--permission-mode workspace-write`，其他角色使用 `read-only` | `off`、`low`、`high`、`max`（严格校验，其余立即报错） | **离线契约测试覆盖** |
+| `gemini` | `gemini --output-format stream-json -p ""`，stdin 管道输入 | `--resume <session_id>` | worker 使用 `--approval-mode auto_edit`，其他角色使用 `plan` | 不支持；设置时立即报错 | **离线契约测试覆盖** |
+| `grok` | `grok -p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update` | `--resume <session_id>` | worker 使用 `--permission-mode acceptEdits` 并拒绝 git-push；只读角色使用 `--sandbox read-only --permission-mode dontAsk` | 不支持；设置时立即报错 | **离线契约测试覆盖** |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json`，stdin 管道输入 | 精确 `--resume-id <session_id>` | worker 使用 `--trust-all-tools`；只读角色使用 `--trust-tools read,grep,glob,fs_read` | `--effort`：`low`、`medium`、`high`、`xhigh`、`max`（严格校验） | **离线契约测试覆盖** |
+| `opencode` | `opencode run --format json`，stdin 管道输入 | `--session <session_id>` | 每轮独立 `OPENCODE_PERMISSION`：worker 控制 edit/bash，只读角色拒绝 edit/bash | 不支持；设置时立即报错 | **离线契约测试覆盖** |
+| `qoder` | `qodercli`（`1.1.103+`）`--print --output-format stream-json` | `--resume <uuid>` | 按角色设置 `--tools` / `--disallowed-tools`，并交叉核验原生 transcript | 透传 `--reasoning-effort` | 真机端到端验证（`1.1.103`） |
+
+内置 `fake` 后端提供确定性的脚本化轮次，用于完整离线 CLI 与门禁测试。验证级别严格区分：`agy` 与 `qoder` 已在真实本机 CLI 上完成端到端验证；`claude`、`codex`、`copilot` 保留现有“已探测 + 离线单元/fake-CLI 契约测试”状态；其余六个官方后端仅有离线契约测试覆盖，**不宣称真机 E2E**。没有已验证推理档位参数的后端会拒绝 `--effort`，绝不静默忽略。
+
+---
+
 ## 语义化退出码
 
 | 退出码 | 状态 | 含义与后续动作 |
@@ -175,6 +224,12 @@ relaypass accept <job_id> --note "已检查并验收"
 | `4` | `review_failed` | 自动复修预算用尽后 Reviewer 仍判 `FAIL` |
 | `5` | `gate_failed` / `revert_incomplete` | 触发机械安全门禁（可执行 `relaypass revert <job_id>` 安全撤销），或 `revert` 存在未能安全还原的项（查看 `revert.skipped`） |
 | `6` | `verify_failed` | 本地 `--enforce-verify` 验证命令在复修预算用尽后仍失败（已跳过 Reviewer 以省积分） |
+
+---
+
+## 开发与架构卫生
+
+- `python -B -X utf8 scripts/check_limits.py`：CI 中的标准库 AST 门禁，检查文件/函数行数上限、棘轮基线与内部循环导入。
 
 ---
 

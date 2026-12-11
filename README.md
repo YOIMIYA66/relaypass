@@ -6,7 +6,7 @@
 
 **Vendor-Neutral Multi-CLI Delegation, Bidirectional Handoff & Mechanical Safety Gates.**
 
-Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `qoder`) through composable primitives—with **zero reverse proxies**, **native multi-turn session resume**, **`.relaypass.toml` profiles**, **isolated `--worktree` execution**, **one-click safe `revert`**, optional verification, and optional independent review.
+Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cursor`, `dsh`, `gemini`, `grok`, `kiro`, `opencode`, `qoder`) through composable primitives—with **zero reverse proxies**, **native multi-turn session resume**, **`.relaypass.toml` profiles**, **isolated `--worktree` execution**, **one-click safe `revert`**, optional verification, and optional independent review.
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -26,7 +26,7 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `qod
 
 `relaypass` is a standalone delegation and safety-gate tool for installed official CLIs. Delegate to one agent, run read-only exploration, add local verification, or compose same- or cross-backend review—without a prescribed host agent, model family, or workflow:
 
-- **Official CLIs Only** — Invokes native local CLIs (`agy`, `claude`, `codex`, `copilot`, `qodercli`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
+- **Official CLIs Only** — Invokes 11 native local CLIs (`agy`, `claude`, `codex`, `copilot`, `cursor-agent`, `dsh`, `gemini`, `grok`, `kiro-cli`, `opencode`, `qodercli`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
 - **True Bidirectional Multi-Turn Handoff** — Agents can pause with `NEED_INPUT`; `reply` or `cycle --resume-job` resumes the **exact native backend session** without losing context.
 - **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
@@ -72,7 +72,7 @@ Please install and verify YOIMIYA66/relaypass on my machine:
 2. Clone `https://github.com/YOIMIYA66/relaypass.git` into a suitable local directory (ask me first if the destination is unclear).
 3. Install with `pip install -e .` (zero third-party dependencies — stdlib only), OR on Windows add `<clone-dir>\bin` to User `PATH` (`bin\relaypass.cmd`; optionally pin Python via `RELAYPASS_PYTHON`).
 4. Register the vendor-neutral Agent Skill by copying `skills/relaypass/SKILL.md` to `~/.agents/skills/relaypass/SKILL.md`.
-5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`agy`, `claude`, `codex`, `copilot`, `qodercli`) are available.
+5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`agy`, `claude`, `codex`, `copilot`, `cursor-agent`, `dsh`, `gemini`, `grok`, `kiro-cli`, `opencode`, `qodercli`) are available.
 6. Guardrails: do NOT spend model credits, do NOT modify existing CLI login tokens, and ask me before creating `~/.config/relaypass/config.toml` or `.relaypass.toml`.
 ```
 
@@ -91,7 +91,7 @@ Add `<clone-dir>\bin` to your User `PATH` and call `relaypass` directly (powered
 
 ### Register the Agent Skill
 
-`skills/relaypass/SKILL.md` is vendor-neutral and works across Antigravity, Claude Code, Codex CLI, Copilot CLI, Qoder CLI, and standard skill managers:
+`skills/relaypass/SKILL.md` is vendor-neutral and works across all supported official CLIs and standard skill managers:
 
 ```bash
 mkdir -p ~/.agents/skills/relaypass
@@ -186,14 +186,50 @@ relaypass accept <job_id> --note "Inspected and accepted"
 
 ## Supported Official CLI Backends
 
-| Backend | Official CLI | Native Session Resume | Read-Only Isolation | Live Status |
-| :--- | :--- | :--- | :--- | :--- |
-| `agy` | `agy` (`1.5.25+`) | `--conversation <conversation_id>` | Per-round `--settings` `agy_settings.json` (`write_file(*)` / `command(*)` / `mcp(*)` / URL deny rules) + `--sandbox` + stdin `stream-json` | Verified end-to-end |
-| `claude` | `claude` | `--resume <session_id>` | `--permission-mode dontAsk` + `--tools Read,Glob,Grep` + `--disallowed-tools Edit,Write,Bash` | Probed + unit-tested |
-| `codex` | `codex` | `codex exec resume <thread_id>` | `-s read-only` / `-c sandbox_mode="read-only"` | Probed + unit-tested |
-| `copilot` | `copilot` | `--resume=<session_id>` | `--deny-tool write` + `--deny-tool shell` + stdin piping | Probed + unit-tested |
-| `qoder` | `qodercli` (`1.1.103+`) | `--resume <uuid>` | `--tools` + `--disallowed-tools Edit,Write,Bash,mcp_call,mcp_get,mcp_list` + native transcript cross-check | Verified end-to-end |
-| `fake` | Built-in test stub | Deterministic scripted turns | Full offline CLI & gate testing | Verified in CI |
+| Backend | Official CLI & Headless Transport | Native Session Resume | Role Isolation | Reasoning Effort | Verification |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `agy` | `agy` (`1.5.25+`), stdin `stream-json` | `--conversation <conversation_id>` | Per-round `--settings agy_settings.json` with worker/read-only write, command, MCP, URL, and git-mutation policies + `--sandbox` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` (validated) | Verified end-to-end (`1.5.25`) |
+| `claude` | `claude -p --output-format json` | `--resume <session_id>` | Worker `acceptEdits` / read-only `dontAsk` + role tool allowlists, `--disallowed-tools`, and git-push denies | `--effort` passed through to the native CLI | Probed + unit-tested |
+| `codex` | `codex exec --json` with piped stdin | `codex exec resume <thread_id>` | Worker/read-only `-s` or `-c sandbox_mode` policies | `model_reasoning_effort` passed through | Probed + unit-tested |
+| `copilot` | `copilot --output-format json --silent` with piped stdin | `--resume=<session_id>` | Role tool allows/denies, including write/shell and git-mutation controls | `--reasoning-effort` passed through | Probed + unit-tested |
+| `cursor` | `cursor-agent` (`agent` fallback) `-p --output-format stream-json` with piped stdin | `--resume <session_id>` | `--force` only for `worker`; read-only roles omit it | Unsupported: fails loudly if set | **Offline contract-tested** |
+| `dsh` | `dsh --profile headless --json --approval-policy never -` with piped stdin and optional per-round `--patch <round_dir/dsh_patch.json>` | `--session-id <session_id>` | `--permission-mode workspace-write` for workers, `read-only` otherwise | `off`, `low`, `high`, `max` (validated; others fail loudly) | **Offline contract-tested** |
+| `gemini` | `gemini --output-format stream-json -p ""` with piped stdin | `--resume <session_id>` | `--approval-mode auto_edit` for workers, `plan` otherwise | Unsupported: fails loudly if set | **Offline contract-tested** |
+| `grok` | `grok -p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update` | `--resume <session_id>` | Workers: `--permission-mode acceptEdits` + git-push denies; read-only: `--sandbox read-only --permission-mode dontAsk` | Unsupported: fails loudly if set | **Offline contract-tested** |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` with piped stdin | Exact `--resume-id <session_id>` | Workers: `--trust-all-tools`; read-only: `--trust-tools read,grep,glob,fs_read` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` (validated) | **Offline contract-tested** |
+| `opencode` | `opencode run --format json` with piped stdin | `--session <session_id>` | Per-round `OPENCODE_PERMISSION`: worker edit/bash controls or read-only edit/bash denies | Unsupported: fails loudly if set | **Offline contract-tested** |
+| `qoder` | `qodercli` (`1.1.103+`) `--print --output-format stream-json` | `--resume <uuid>` | Role `--tools` / `--disallowed-tools` + native transcript cross-check | `--reasoning-effort` passed through | Verified end-to-end (`1.1.103`) |
+
+The built-in `fake` backend provides deterministic scripted turns for full offline CLI and gate testing. Verification tiers are intentionally explicit: `agy` and `qoder` were verified end-to-end on real local CLIs; `claude`, `codex`, and `copilot` retain their existing probed + offline unit/fake-CLI contract status; the other six official backends are covered by offline contract tests, not claimed as live E2E verification. Adapters without a verified effort flag reject `--effort` rather than silently ignoring it.
+
+---
+
+## Guardrailed Python Workflow API
+
+`relaypass.flow` composes the same native sessions and mechanical gates from Python, with typed step results, bounded parallel fan-out, read-only synthesis, optional gate-failure auto-revert, and Mermaid tracing:
+
+```python
+from relaypass.flow import agent, flow
+
+writer = agent("codex", "<model>", allow=["src/**"], worktree=True)
+reviewer = agent("codex", "<model>", role="readonly")
+
+with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
+    implementations = ctx.parallel([
+        ("option-a", writer, "Implement option A in src/."),
+        ("option-b", writer, "Implement option B in src/."),
+    ])
+    summaries = "\n".join(f"{item.stage}: {item.summary}" for item in implementations)
+    _, comparison = ctx.synthesize(
+        summaries,
+        agents=[reviewer, reviewer],
+        synthesizer=reviewer,
+    )
+    print(comparison.response_text)
+    print(ctx.to_mermaid())
+```
+
+Every `AgentSpec` carries its allow/deny/audit/git/verify guardrails. `parallel()` rejects multiple writers sharing one workspace unless every writer uses `worktree=True`; `synthesize()` forces voters and the synthesizer into `readonly`. `StepResult` supports native-session `reply()`, optional `review()`, `accept()`, and `revert()`, while `FlowContext.summary()` reports gate and timing totals.
 
 ---
 
@@ -234,14 +270,17 @@ relaypass/
 │   ├── policy.py        # Git SHA-256 snapshot/delta, mechanical gates, verify runner, worktree & safe revert
 │   ├── store.py         # Atomic job JSON store + bounded multi-open active slot registry
 │   ├── runner.py        # start / reply / review / cycle / accept / cancel / revert orchestration
+│   ├── flow.py          # Guardrailed Python workflows, parallel fan-out, synthesis & Mermaid traces
 │   ├── cli.py           # Argparse CLI + semantic exit codes
-│   └── adapters/        # Provider-isolated CLI adapters (agy, claude, codex, copilot, qoder, fake)
+│   └── adapters/        # Provider-isolated adapters for 11 official CLIs + fake
 ├── bin/
 │   └── relaypass.cmd    # Zero-install Windows launcher
 ├── docs/assets/         # Vector brand icon & Archify dual-theme workflow diagrams
 ├── skills/
 │   └── relaypass/SKILL.md  # Vendor-neutral Agent Skill
 ├── tests/               # Offline unit & CLI integration suite (Ubuntu + Windows CI)
+├── scripts/
+│   └── check_limits.py  # CI file/function size caps, import-cycle checks & ratcheted baselines
 ├── CHANGELOG.md
 ├── ACCEPTANCE.md
 └── ROLLBACK.md
@@ -255,6 +294,7 @@ Runtime job logs, worktrees, and round artifacts live outside target repositorie
 
 - `quick-test`: `python -X utf8 -m pytest -q --tb=line tests/test_core_and_policy.py tests/test_store_and_locks.py`
 - `full-test`: `python -X utf8 -m pytest -q --tb=line`
+- `hygiene`: `python -B -X utf8 scripts/check_limits.py` enforces architecture/file/function limits and ratcheted baselines in CI.
 - `high-risk`: `relaypass/policy.py` (gates, worktrees, revert), `relaypass/config.py` (security-list merge), `relaypass/store.py` (locks & overlap guard), `relaypass/adapters/qoder.py` (tool denial & transcript verification), `relaypass/process.py` (Windows PID & tree cleanup)
 - `do-not-edit`: `LICENSE`, active runtime `state/` files while jobs are running
 
