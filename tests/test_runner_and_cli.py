@@ -122,6 +122,7 @@ def test_list_backends_includes_agy_alphabetically():
         "codex",
         "copilot",
         "cursor",
+        "dsh",
         "gemini",
         "grok",
         "kiro",

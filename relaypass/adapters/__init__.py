@@ -9,6 +9,7 @@ from .claude import ClaudeAdapter
 from .codex import CodexAdapter
 from .copilot import CopilotAdapter
 from .cursor import CursorAdapter
+from .dsh import DshAdapter
 from .fake import FakeAdapter
 from .gemini import GeminiAdapter
 from .grok import GrokAdapter
@@ -22,6 +23,7 @@ ADAPTERS: dict[str, BackendAdapter] = {
     "codex": CodexAdapter(),
     "copilot": CopilotAdapter(),
     "cursor": CursorAdapter(),
+    "dsh": DshAdapter(),
     "gemini": GeminiAdapter(),
     "grok": GrokAdapter(),
     "kiro": KiroAdapter(),
@@ -36,6 +38,7 @@ REAL_BACKENDS = (
     "codex",
     "copilot",
     "cursor",
+    "dsh",
     "gemini",
     "grok",
     "kiro",
