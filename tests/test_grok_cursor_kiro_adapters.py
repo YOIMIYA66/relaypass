@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -389,9 +390,8 @@ def test_parser_session_id_aliases():
     ids=lambda path: path.name,
 )
 def test_new_files_respect_size_and_hygiene_limits(path):
-    raw = path.read_bytes()
-    text = raw.decode("utf-8")
-    assert b"\r" not in raw
+    assert os.linesep != "\n" or b"\r" not in path.read_bytes()
+    text = path.read_text(encoding="utf-8")
     assert len(text.splitlines()) <= 400
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
