@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -13,10 +12,17 @@ from ..core import RelayError, RoundResult
 from ..process import run_cli
 from .base import (
     BackendAdapter,
-    is_real_number,
     resolve_resumable_sid,
     scrub_env,
     validate_session_id,
+)
+from ._stream import (
+    as_dict,
+    assemble_text as _assemble_text,
+    numeric_values as _numeric_values,
+    read_jsonl,
+    text_content as _text_content,
+    validate_resume,
 )
 
 ROLES = frozenset({"worker", "reviewer", "readonly"})
@@ -55,31 +61,11 @@ def _validate_inputs(role: str, model: str | None, effort: str | None) -> str:
 
 
 def _validate_resume(resume_session_id: str | None) -> str | None:
-    if resume_session_id is None:
-        return None
-    valid = validate_session_id(resume_session_id)
-    if valid is None:
-        raise RelayError(
-            "gemini_invalid_session_id",
-            f"Invalid Gemini resume session ID: {resume_session_id!r}",
-            details={"native_session_id": None, "resumable": False},
-        )
-    return valid
+    return validate_resume(resume_session_id, "gemini", "Gemini")
 
 
 def _clean_env() -> dict[str, str]:
     return scrub_env(names=STRIP_ENV_VARS)
-
-
-def _text_content(content: Any) -> str | None:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            block["text"] for block in content
-            if isinstance(block, dict) and isinstance(block.get("text"), str)
-        )
-    return None
 
 
 def _event_text(event: dict[str, Any]) -> tuple[str | None, bool]:
@@ -103,40 +89,15 @@ def _event_text(event: dict[str, Any]) -> tuple[str | None, bool]:
     return None, False
 
 
-def _assemble_text(chunks: list[tuple[str, bool]], final_text: str | None) -> str:
-    if final_text is not None:
-        return final_text
-    output = ""
-    delta_run = ""
-    for text, is_delta in chunks:
-        if is_delta:
-            output += text
-            delta_run += text
-            continue
-        if delta_run and (text == delta_run or delta_run.endswith(text)):
-            delta_run = ""
-            continue
-        if delta_run and text.startswith(delta_run):
-            output = output[:-len(delta_run)] + text
-        else:
-            output += ("\n" if output and not output.endswith("\n") else "") + text
-        delta_run = ""
-    return output
-
-
-def _numeric_values(raw: Any) -> dict[str, int | float]:
-    if not isinstance(raw, dict):
-        return {}
-    return {key: value for key, value in raw.items() if is_real_number(value)}
-
-
 def _result_stats(event: dict[str, Any]) -> dict[str, Any]:
-    raw = event.get("stats") if isinstance(event.get("stats"), dict) else {}
-    stats = _numeric_values(raw)
-    if isinstance(raw.get("models"), dict):
-        stats["models"] = {name: _numeric_values(values) for name, values in raw["models"].items()}
-    if isinstance(raw.get("usage"), dict):
-        stats["usage"] = _numeric_values(raw["usage"])
+    raw = as_dict(event.get("stats"))
+    stats: dict[str, Any] = dict(_numeric_values(raw))
+    models = raw.get("models")
+    if isinstance(models, dict):
+        stats["models"] = {name: _numeric_values(values) for name, values in models.items()}
+    usage = raw.get("usage")
+    if isinstance(usage, dict):
+        stats["usage"] = _numeric_values(usage)
     return stats
 
 
@@ -163,18 +124,8 @@ def parse_gemini_jsonl(stdout_text: str) -> dict[str, Any]:
     tool_events: list[dict[str, Any]] = []
     stats: dict[str, Any] = {}
     status: str | None = None
-    malformed = 0
-    for raw in (stdout_text or "").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            malformed += 1
-            continue
-        if not isinstance(event, dict):
-            continue
+    events, malformed, _ = read_jsonl(stdout_text or "")
+    for event in events:
         event_type = event.get("type")
         initialized = initialized or event_type in INIT_EVENT_TYPES
         raw_sid = event.get("session_id") if event.get("session_id") not in (None, "") else event.get("sessionId")
@@ -218,8 +169,10 @@ def parse_gemini_jsonl(stdout_text: str) -> dict[str, Any]:
         "tool_count": len(tool_events),
         "stats": stats,
         "status": status,
-        "cost_usd": float(cost) if is_real_number(cost) else None,
-        "num_turns": int(num_turns) if is_real_number(num_turns) else None,
+        "cost_usd": float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
+        "num_turns": (
+            int(num_turns) if isinstance(num_turns, (int, float)) and not isinstance(num_turns, bool) else None
+        ),
         "native_model_keys": model_keys,
     }
 
