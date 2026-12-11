@@ -102,12 +102,13 @@ def parse_claude_json(stdout_text: str) -> dict[str, Any]:
                 initialized = True
 
     cost = result_ev.get("total_cost_usd")
+    cost_usd = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
     return {
         "session_id": result_ev.get("session_id") or session_id,
         "response_text": str(result_ev.get("result") or ""),
         "is_error": bool(result_ev.get("is_error", not bool(result_ev))),
         "subtype": result_ev.get("subtype"),
-        "cost_usd": float(cost) if is_real_number(cost) else None,
+        "cost_usd": cost_usd,
         "num_turns": result_ev.get("num_turns"),
         "initialized": initialized,
     }

@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core import RelayError, RoundResult
-from ..process import run_cli
+from ..process import RunOutput, run_cli
+from ._stream import as_dict
 from .base import (
     BackendAdapter,
     is_real_number,
@@ -201,13 +202,15 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
     init = init_events[-1] if init_events else {}
     res = result_events[-1] if result_events else {}
     text = res.get("result") if isinstance(res.get("result"), str) else "\n".join(assistant_chunks).strip()
-    model_usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
+    model_usage = as_dict(res.get("modelUsage"))
     credits_val = res.get("total_credits")
     fallback_credits = res.get("credits")
     if credits_val is None and is_real_number(fallback_credits):
         credits_val = fallback_credits
     cost_usd = res.get("total_cost_usd")
     errors = [str(x) for x in res["errors"]] if isinstance(res.get("errors"), list) else []
+    credits = float(credits_val) if isinstance(credits_val, (int, float)) and not isinstance(credits_val, bool) else None
+    cost = float(cost_usd) if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) else None
     return {
         "init_count": len(init_events),
         "result_count": len(result_events),
@@ -220,14 +223,74 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
         "is_error": res.get("is_error"),
         "response_text": text or "",
         "model_usage_keys": sorted(model_usage.keys()),
-        "credits": float(credits_val) if is_real_number(credits_val) else None,
-        "cost_usd": float(cost_usd) if is_real_number(cost_usd) else None,
+        "credits": credits,
+        "cost_usd": cost,
         "num_turns": res.get("num_turns"),
         "duration_api_ms": res.get("duration_api_ms"),
         "permission_denials": res.get("permission_denials") or [],
         "errors": errors,
         "error_code": res.get("error_code"),
     }
+
+
+def _round_session(parsed: dict[str, Any], resume_session_id: str | None) -> str | None:
+    initialized = (
+        parsed["init_count"] > 0
+        or bool(parsed.get("num_turns"))
+        or (parsed["result_count"] > 0 and parsed["is_error"] is False)
+    )
+    return resolve_resumable_sid(
+        parsed.get("session_id"),
+        initialized=initialized,
+        resume_session_id=resume_session_id,
+        pattern=UUID_RE,
+    )
+
+
+def _raise_round_error(
+    out: RunOutput, parsed: dict[str, Any], resume_session_id: str | None, timeout: int
+) -> None:
+    if out.timed_out:
+        sid = _round_session(parsed, resume_session_id)
+        raise RelayError(
+            "qoder_timeout",
+            f"qodercli timed out after {timeout}s",
+            details={"native_session_id": sid, "resumable": bool(sid)},
+        )
+    if out.exit_code == 0 and parsed["result_count"] > 0 and parsed["is_error"] is False and parsed["subtype"] == "success":
+        return
+    sid = _round_session(parsed, resume_session_id)
+    details = {
+        "exit_code": out.exit_code,
+        "parsed": parsed,
+        "native_session_id": sid,
+        "resumable": bool(sid),
+    }
+    upstream_errors = "; ".join(parsed["errors"][:3])
+    error_detail = out.stderr or parsed["response_text"]
+    if not out.stderr and upstream_errors:
+        error_detail = "\n".join(x for x in (upstream_errors, error_detail) if x)
+    err_text = f"{out.stderr or ''}\n{upstream_errors}\n{parsed['response_text']}".lower()
+    if "max_tokens" in err_text and ("conflicting finish_reason" in err_text or "tool_use" in err_text):
+        raise RelayError(
+            "qoder_output_truncated",
+            "qodercli hit the model output-token limit mid tool call (output truncated). "
+            "Retry with a larger --max-output-tokens budget, or resume this session with smaller "
+            "incremental edits via `relaypass cycle --resume-job <job_id> --message ...`.",
+            details=details,
+        )
+    if out.exit_code != 0:
+        raise RelayError(
+            "qoder_nonzero_exit",
+            f"qodercli exited {out.exit_code}: {error_detail[:400]}",
+            details=details,
+        )
+    invalid_detail = f": {error_detail[:400]}" if not out.stderr and upstream_errors else ""
+    raise RelayError(
+        "qoder_result_invalid",
+        f"qodercli did not emit a clean success result (subtype={parsed['subtype']!r}, is_error={parsed['is_error']!r}){invalid_detail}",
+        details=details,
+    )
 
 
 class QoderAdapter(BackendAdapter):
@@ -387,71 +450,9 @@ class QoderAdapter(BackendAdapter):
             stdout_path=round_dir / "stdout.jsonl",
             stderr_path=round_dir / "stderr.log",
         )
-        if out.timed_out:
-            parsed = parse_stream_json(out.stdout)
-            initialized = (
-                parsed["init_count"] > 0
-                or bool(parsed.get("num_turns"))
-                or (parsed["result_count"] > 0 and parsed["is_error"] is False)
-            )
-            sid = resolve_resumable_sid(
-                parsed.get("session_id"),
-                initialized=initialized,
-                resume_session_id=resume_session_id,
-                pattern=UUID_RE,
-            )
-            raise RelayError(
-                "qoder_timeout",
-                f"qodercli timed out after {timeout}s",
-                details={"native_session_id": sid, "resumable": bool(sid)},
-            )
-
         parsed = parse_stream_json(out.stdout)
+        _raise_round_error(out, parsed, resume_session_id, timeout)
         warnings: list[str] = []
-
-        if out.exit_code != 0 or parsed["result_count"] == 0 or parsed["is_error"] is not False or parsed["subtype"] != "success":
-            initialized = (
-                parsed["init_count"] > 0
-                or bool(parsed.get("num_turns"))
-                or (parsed["result_count"] > 0 and parsed["is_error"] is False)
-            )
-            sid = resolve_resumable_sid(
-                parsed.get("session_id"),
-                initialized=initialized,
-                resume_session_id=resume_session_id,
-                pattern=UUID_RE,
-            )
-            details = {
-                "exit_code": out.exit_code,
-                "parsed": parsed,
-                "native_session_id": sid,
-                "resumable": bool(sid),
-            }
-            upstream_errors = "; ".join(parsed["errors"][:3])
-            error_detail = out.stderr or parsed["response_text"]
-            if not out.stderr and upstream_errors:
-                error_detail = "\n".join(x for x in (upstream_errors, error_detail) if x)
-            err_text = f"{out.stderr or ''}\n{upstream_errors}\n{parsed['response_text']}".lower()
-            if "max_tokens" in err_text and ("conflicting finish_reason" in err_text or "tool_use" in err_text):
-                raise RelayError(
-                    "qoder_output_truncated",
-                    "qodercli hit the model output-token limit mid tool call (output truncated). "
-                    "Retry with a larger --max-output-tokens budget, or resume this session with smaller "
-                    "incremental edits via `relaypass cycle --resume-job <job_id> --message ...`.",
-                    details=details,
-                )
-            if out.exit_code != 0:
-                raise RelayError(
-                    "qoder_nonzero_exit",
-                    f"qodercli exited {out.exit_code}: {error_detail[:400]}",
-                    details=details,
-                )
-            invalid_detail = f": {error_detail[:400]}" if not out.stderr and upstream_errors else ""
-            raise RelayError(
-                "qoder_result_invalid",
-                f"qodercli did not emit a clean success result (subtype={parsed['subtype']!r}, is_error={parsed['is_error']!r}){invalid_detail}",
-                details=details,
-            )
 
         raw_sid = parsed["session_id"]
         valid_sid = validate_session_id(raw_sid, pattern=UUID_RE)
