@@ -83,7 +83,10 @@ git clone https://github.com/YOIMIYA66/relaypass.git
 cd relaypass
 pip install -e .        # 或在 Windows 上直接把 <目录>\bin 加入用户 PATH
 relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
+python -m relaypass --version
 ```
+
+`python -m relaypass` 与 `relaypass` 可执行命令等价。安装包包含 PEP 561 `relaypass/py.typed` 标记，类型检查器可直接使用 `relaypass.flow` 及其他 Python API 的内联类型注解。
 
 注册通用 Agent Skill（适用于全部受支持官方 CLI 及各类通用 Skill 管理工具）：
 
@@ -164,6 +167,18 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 relaypass accept <job_id> --note "已检查并验收"
 ```
 
+### 清理非活动任务状态
+
+```bash
+# 预览默认保留策略（保留最新 20 个，并清理超过 7 天的符合条件任务）：
+relaypass prune --dry-run
+
+# 保留最新 50 个符合条件任务，并清理超过 30 天的符合条件任务：
+relaypass prune --keep-last 50 --older-than-days 30
+```
+
+`--keep-last` 与 `--older-than-days` 是独立过滤器；同时设置时，符合任一条件的任务都会被清理。清理采用 fail-closed 策略：活动槽位、存活 worktree、运行中/取消中任务、近期不可读目录与符号链接均受保护。使用 `--dry-run` 可查看 JSON 清理计划而不删除任何内容。
+
 ## 带护栏的 Python 工作流 API
 
 `relaypass.flow` 可在 Python 中复用相同的原生会话与机械门禁，提供类型化步骤结果、有界并行扇出、只读综合、可选门禁失败自动回滚与 Mermaid 轨迹：
@@ -229,7 +244,11 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
 
 ## 开发与架构卫生
 
-- `python -B -X utf8 scripts/check_limits.py`：CI 中的标准库 AST 门禁，检查文件/函数行数上限、棘轮基线与内部循环导入。
+- `relaypass/prune.py` 提供 fail-closed 的非活动任务状态清理；`relaypass/policy_worktree.py` 与 `runner_common.py`、`runner_admin.py`、`runner_cycle.py`、`runner_worker.py` 构成无循环依赖的拆分架构。
+- `python -B -X utf8 scripts/check_limits.py`：CI 中的标准库 AST 零债门禁，要求所有模块 `<= 600` 有效行、所有函数 `<= 120` 有效行，禁止内部循环导入，且不再保留祖父豁免基线。
+- `ruff check relaypass tests scripts` 与全包 `mypy`（Linux 本机及 `--platform win32` typeshed 双平台校验）共同构成 lint 与类型门禁。
+- 适配器注册表采用线程安全懒加载；后端探测与各适配器探测并发执行，`capture_snapshot()` 批量执行 `git rev-parse` 并并行运行独立的只读 Git 查询。
+- 开发流程见 [CONTRIBUTING.md](CONTRIBUTING.md)；支持版本与私密漏洞报告流程见 [SECURITY.md](SECURITY.md)。
 
 ---
 

@@ -83,7 +83,10 @@ git clone https://github.com/YOIMIYA66/relaypass.git
 cd relaypass
 pip install -e .
 relaypass --version
+python -m relaypass --version
 ```
+
+`python -m relaypass` provides the same CLI as the `relaypass` executable. Installed packages also include the PEP 561 `relaypass/py.typed` marker, so type checkers can use the inline annotations in `relaypass.flow` and the other Python APIs.
 
 ### Option 2: Direct Windows Launcher (Zero `pip` Needed)
 
@@ -182,6 +185,18 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 relaypass accept <job_id> --note "Inspected and accepted"
 ```
 
+### 5. Prune Inactive Job State
+
+```bash
+# Preview the default retention policy (keep 20 newest; prune eligible jobs older than 7 days):
+relaypass prune --dry-run
+
+# Keep the newest 50 eligible jobs and prune eligible jobs older than 30 days:
+relaypass prune --keep-last 50 --older-than-days 30
+```
+
+`--keep-last` and `--older-than-days` are independent filters; when both are set, jobs matching either filter are pruned. Cleanup is fail-closed: active slots, live worktrees, running/cancelling jobs, recent unreadable directories, and symlinks are protected. Use `--dry-run` to inspect the JSON plan without deleting anything.
+
 ---
 
 ## Supported Official CLI Backends
@@ -264,15 +279,23 @@ Every `AgentSpec` carries its allow/deny/audit/git/verify guardrails. `parallel(
 ```text
 relaypass/
 ├── relaypass/
+│   ├── __main__.py      # `python -m relaypass` module entry point
+│   ├── py.typed         # PEP 561 inline-typing marker
 │   ├── config.py        # Layered .relaypass.toml & global profile loader (stdlib tomllib)
 │   ├── core.py          # Data models, prompt wrappers, fail-closed trailer parser
-│   ├── process.py       # Cross-platform subprocess runner, PID liveness, atomic lockfile (cross-platform Win32 Job Object + kernel-guarded lockfile)
-│   ├── policy.py        # Git SHA-256 snapshot/delta, mechanical gates, verify runner, worktree & safe revert
+│   ├── process.py       # Cross-platform subprocess runner, PID liveness, atomic lockfile
+│   ├── policy.py        # Git SHA-256 snapshot/delta, mechanical gates & verify runner
+│   ├── policy_worktree.py # Isolated worktrees, patches & safe revert
+│   ├── prune.py         # Fail-closed inactive job-state garbage collection
 │   ├── store.py         # Atomic job JSON store + bounded multi-open active slot registry
-│   ├── runner.py        # start / reply / review / cycle / accept / cancel / revert orchestration
-│   ├── flow.py          # Guardrailed Python workflows, parallel fan-out, synthesis & Mermaid traces
+│   ├── runner.py        # Public orchestration facade
+│   ├── runner_common.py # Shared acyclic runner types and helpers
+│   ├── runner_admin.py  # accept / cancel / revert orchestration
+│   ├── runner_cycle.py  # cycle orchestration
+│   ├── runner_worker.py # start / reply / review orchestration
+│   ├── flow.py          # Guardrailed Python workflows, parallel fan-out & synthesis
 │   ├── cli.py           # Argparse CLI + semantic exit codes
-│   └── adapters/        # Provider-isolated adapters for 11 official CLIs + fake
+│   └── adapters/        # Lazy-loaded provider adapters for 11 official CLIs + fake
 ├── bin/
 │   └── relaypass.cmd    # Zero-install Windows launcher
 ├── docs/assets/         # Vector brand icon & Archify dual-theme workflow diagrams
@@ -280,11 +303,13 @@ relaypass/
 │   └── relaypass/SKILL.md  # Vendor-neutral Agent Skill
 ├── tests/               # Offline unit & CLI integration suite (Ubuntu + Windows CI)
 ├── scripts/
-│   └── check_limits.py  # CI file/function size caps, import-cycle checks & ratcheted baselines
+│   └── check_limits.py  # Zero-debt AST size caps & import-cycle checks
 ├── CHANGELOG.md
 ├── ACCEPTANCE.md
 └── ROLLBACK.md
 ```
+
+The adapter registry is lazy and thread-safe, so importing `relaypass.adapters` loads no provider submodules. Backend and per-adapter probes run concurrently, while `capture_snapshot()` batches `git rev-parse` and parallelizes independent read-only git queries.
 
 Runtime job logs, worktrees, and round artifacts live outside target repositories: `<repo>/state/` (gitignored) when run from a source checkout, `~/.config/relaypass/state` when installed as a non-editable wheel, or `$RELAYPASS_STATE_DIR` / `--state-dir` when explicitly overridden.
 
@@ -294,8 +319,10 @@ Runtime job logs, worktrees, and round artifacts live outside target repositorie
 
 - `quick-test`: `python -X utf8 -m pytest -q --tb=line tests/test_core_and_policy.py tests/test_store_and_locks.py`
 - `full-test`: `python -X utf8 -m pytest -q --tb=line`
-- `hygiene`: `python -B -X utf8 scripts/check_limits.py` enforces architecture/file/function limits and ratcheted baselines in CI.
-- `high-risk`: `relaypass/policy.py` (gates, worktrees, revert), `relaypass/config.py` (security-list merge), `relaypass/store.py` (locks & overlap guard), `relaypass/adapters/qoder.py` (tool denial & transcript verification), `relaypass/process.py` (Windows PID & tree cleanup)
+- `hygiene`: `python -B -X utf8 scripts/check_limits.py` enforces zero-debt AST limits in CI: every module is `<= 600` effective lines, every function is `<= 120` effective lines, and circular internal imports are forbidden, with no grandfathered baselines.
+- `lint-and-typecheck`: `ruff check relaypass tests scripts`, `python -m mypy --ignore-missing-imports relaypass`, and `python -m mypy --ignore-missing-imports --platform win32 relaypass` gate Linux and Windows typeshed parity.
+- `contributing-and-security`: see [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and [SECURITY.md](SECURITY.md) for the support policy and private vulnerability reporting.
+- `high-risk`: `relaypass/policy.py` & `relaypass/policy_worktree.py` (gates, worktrees, revert), `relaypass/prune.py` (fail-closed job deletion), `relaypass/config.py` (security-list merge), `relaypass/store.py` (locks & overlap guard), `relaypass/adapters/qoder.py` (tool denial & transcript verification), `relaypass/process.py` (Windows PID & tree cleanup)
 - `do-not-edit`: `LICENSE`, active runtime `state/` files while jobs are running
 
 ---

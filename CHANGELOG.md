@@ -4,6 +4,21 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-11 — Performance, Core Prune & Zero-Debt Architecture
+
+### Added
+- **Fail-closed job pruning**: added the `relaypass prune` CLI subcommand and `relaypass.prune.prune_jobs()` API with `--keep-last`, `--older-than-days`/`--max-age-days`, and `--dry-run`; active slots, live worktrees, running/cancelling states, recent unreadable directories, symlinks, and read-only Windows files are handled safely.
+- **Packaging and contributor tooling**: added the `python -m relaypass` module entry point (`relaypass/__main__.py`), PEP 561 `relaypass/py.typed` marker, `.gitattributes` LF policy, PEP 639 PyPI metadata, `CONTRIBUTING.md`, `SECURITY.md`, and structured GitHub Issue/PR templates.
+- **CI `lint-and-build` gate**: runs `scripts/check_limits.py`, `ruff check`, full-package Linux and Windows `mypy`, and `python -m build` wheel/sdist artifact verification.
+
+### Changed
+- **Hot-path performance**: made the adapter registry lazy and thread-safe (`relaypass/adapters/__init__.py`, loading zero provider submodules on import), parallelized `probe_backends()` and the three-way `agy`/`qoder` `probe()` subprocesses, and batched `git rev-parse` plus concurrent read-only git queries in `capture_snapshot()` for approximately 3x faster snapshots and 30% faster Windows CI.
+- **Zero-debt architecture decomposition**: extracted `relaypass/adapters/_stream.py` (315 fewer effective lines across six adapters), `relaypass/policy_worktree.py`, and an acyclic five-module `runner` layout (`runner`, `runner_common`, `runner_admin`, `runner_cycle`, `runner_worker`), clearing `FILE_RATCHET` and `FUNCTION_RATCHET` to `{}`: all modules are at most 600 effective lines, all functions at most 120 effective lines, with zero Ruff per-file ignores and zero `mypy` errors.
+- **Themed release automation**: `.github/workflows/release.yml` now derives release titles (`vX.Y.Z — <Theme>`) from `CHANGELOG.md` headings or annotated tag subjects.
+
+### Fixed
+- **Cancelling-state parity**: added the `_reject_cancelling` guard to `accept_job`, matching `reply_job` and `review_job`.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added
@@ -91,6 +106,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[0.7.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/YOIMIYA66/relaypass/compare/v0.4.0...v0.4.1
