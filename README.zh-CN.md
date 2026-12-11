@@ -10,6 +10,7 @@
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/relaypass/"><img src="docs/assets/badges/pypi-relaypass.svg" alt="PyPI: relaypass" height="20"></a>
   <img src="docs/assets/badges/python-3-11.svg" alt="Python 3.11+">
   <img src="docs/assets/badges/dependencies-zero-stdlib.svg" alt="Zero Dependencies">
   <img src="docs/assets/badges/platform-windows-macos-linux.svg" alt="Platforms">
@@ -32,6 +33,17 @@
 - **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
 - **有界多开并发 + `--worktree` 隔离写**：默认支持 4 并发（纯 Python 标准库锁：Windows 使用 `msvcrt`，POSIX 使用 `fcntl`）；只读/复核自由并行，写任务既支持 `--allow` 不相交并行，也支持 `--worktree` 自动创建独立隔离 worktree 并导出 `changes.patch`。
 - **零第三方依赖 + `.relaypass.toml` 档位配置**：纯 Python 3.11+ 标准库（`tomllib`），附带 Windows 免装 `.cmd` 启动器与通用 `SKILL.md`。
+
+### 与其他方案对比
+
+| 维度 | `relaypass` | 手动切换终端 | 单一厂商 SDK | 非官方 API 代理 |
+| :--- | :--- | :--- | :--- | :--- |
+| 只调官方 CLI（零封号风险） | 是 — 复用 11 个本机官方 CLI 的现有登录态 | 是 — 同样的 CLI，但全靠手动 | 否 — 使用厂商 SDK/API 而非官方 CLI | 否 — 依赖代理或抓取的凭据 |
+| 跨厂商 11 个后端 | 是 — 一个工具，所有后端均为对等能力 | 部分 — 可以做到，但需逐个 CLI 人工照看 | 否 — 锁定单一厂商 | 部分 — 取决于代理暴露了什么 |
+| 原生多轮会话续接 | 是 — `reply` / `cycle --resume-job` 续接同一原生会话 | 否 — 手工复制粘贴上下文 | 部分 — 仅厂商自有线程 API | 否 — 无状态或模拟会话 |
+| 机械写/提交/验证门禁 | 是 — allow/deny、HEAD 守卫、审计日志 SHA-256、验证门禁 | 否 — 全凭人工自觉 | 否 — 不提供 | 否 — 不提供 |
+| 零运行时依赖 | 是 — 仅 Python 3.11+ 标准库 | 是 — 无需安装任何东西 | 否 — 厂商 SDK 依赖树 | 部分 — 依赖代理服务 |
+| 独立零上下文复核 | 是 — 全新只读 Reviewer，结论 fail-closed | 否 — 同一会话自审 | 部分 — 需自行搭建 | 否 — 不提供 |
 
 ---
 
@@ -57,9 +69,48 @@
   <sub>交互式流程图：<a href="docs/assets/workflow-zh.html">docs/assets/workflow-zh.html</a></sub>
 </p>
 
+### 架构与机械安全门禁流程
+
+```mermaid
+flowchart LR
+    A["协调方（IDE / Agent / Flow）"] --> B["start / cycle"]
+    B --> C["官方无头 CLI（11 个后端，隔离 worktree）"]
+    C --> D["机械门禁（allow/deny、.git 哈希守卫、verify）"]
+    D --> E["零上下文 Reviewer"]
+    E --> F["accept / apply / revert"]
+```
+
 ---
 
 ## 快速安装与上手
+
+### 方式一：从 PyPI 安装（推荐）
+
+```bash
+pip install relaypass
+# 或无需全局安装，直接运行：
+uvx relaypass doctor --pretty
+```
+
+`relaypass` 声明零运行时依赖，`pip install relaypass` 不会引入任何第三方包。
+
+### 方式二：从源码安装（贡献者）
+
+```bash
+git clone https://github.com/YOIMIYA66/relaypass.git
+cd relaypass
+pip install -e .
+relaypass --version
+python -m relaypass --version
+```
+
+`python -m relaypass` 与 `relaypass` 可执行命令等价。安装包包含 PEP 561 `relaypass/py.typed` 标记，类型检查器可直接使用 `relaypass.flow` 及其他 Python API 的内联类型注解。
+
+每个 GitHub Release 均附带已验证的 wheel、sdist 与 `SHA256SUMS.txt`；也可通过零 Token 的 PyPI OIDC Trusted Publishing 发布。配置与发布流程见 [Publishing relaypass](docs/PUBLISHING.md)。
+
+### 方式三：Windows 免装启动器（无需 `pip`）
+
+将 `<clone-dir>\bin` 加入用户 `PATH` 即可直接调用 `relaypass`（由 `bin\relaypass.cmd` 驱动；可用 `RELAYPASS_PYTHON` 指定 Python 3.11+ 解释器）。
 
 ### 一键复制给 AI 自动安装
 
@@ -76,23 +127,15 @@
 6. 安全边界：不要消耗任何模型额度，不要改动现有官方 CLI 的登录态或 Token；如需新建 `~/.config/relaypass/config.toml` 或项目 `.relaypass.toml`，请先征得我确认。
 ```
 
-### 手动安装
+### 探测与诊断
 
 ```bash
-git clone https://github.com/YOIMIYA66/relaypass.git
-cd relaypass
-pip install -e .        # 或在 Windows 上直接把 <目录>\bin 加入用户 PATH
 relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
 relaypass doctor --pretty
 relaypass doctor --cwd "<repo>" --backend copilot --backend kiro
-python -m relaypass --version
 ```
 
 `relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。
-
-`python -m relaypass` 与 `relaypass` 可执行命令等价。安装包包含 PEP 561 `relaypass/py.typed` 标记，类型检查器可直接使用 `relaypass.flow` 及其他 Python API 的内联类型注解。
-
-每个 GitHub Release 均附带已验证的 wheel、sdist 与 `SHA256SUMS.txt`；也可通过零 Token 的 PyPI OIDC Trusted Publishing 发布。配置与发布流程见 [Publishing relaypass](docs/PUBLISHING.md)。
 
 注册通用 Agent Skill（适用于全部受支持官方 CLI 及各类通用 Skill 管理工具）：
 
@@ -253,6 +296,7 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
 - `relaypass/prune.py` 提供 fail-closed 的非活动任务状态清理；`relaypass/policy_worktree.py` 与 `runner_common.py`、`runner_admin.py`、`runner_cycle.py`、`runner_worker.py` 构成无循环依赖的拆分架构。
 - `python -B -X utf8 scripts/check_limits.py`：CI 中的标准库 AST 零债门禁，要求所有模块 `<= 600` 有效行、所有函数 `<= 120` 有效行，禁止内部循环导入，且不再保留祖父豁免基线。
 - `ruff check relaypass tests scripts` 与全包 `mypy`（Linux 本机及 `--platform win32` typeshed 双平台校验）共同构成 lint 与类型门禁。
+- `python scripts/live_e2e.py --backend <name> [--model <m>] [--effort <e>] [--timeout 90] [--mode readonly|worktree] [--json|--markdown]`：针对任意已安装官方 CLI 运行标准化一致性检查——先建一个带确定性 canary 文件的临时 Git 仓库，探测后端，在同一原生会话内执行两轮只读 `start` + `reply`，并可追加 `--worktree --allow notes.txt` 作用域写测试（要求导出 `changes.patch` 且源仓库保持干净），最终输出脱敏的 JSON 或 Markdown 报告（通过退出 `0`，失败退出 `1`）。离线验证请用 `--backend fake`，对应测试见 `tests/test_live_e2e_harness.py`。
 - 适配器注册表采用线程安全懒加载；后端探测与各适配器探测并发执行，`capture_snapshot()` 批量执行 `git rev-parse` 并并行运行独立的只读 Git 查询。
 - 开发流程见 [CONTRIBUTING.md](CONTRIBUTING.md)；支持版本与私密漏洞报告流程见 [SECURITY.md](SECURITY.md)。
 
