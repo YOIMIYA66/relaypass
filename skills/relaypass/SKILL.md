@@ -1,11 +1,31 @@
 ---
 name: relaypass
-description: Vendor-neutral multi-CLI delegation, bidirectional session handoff, and mechanical safety gates for official local CLI agents (Antigravity CLI, Claude Code, Codex CLI, GitHub Copilot CLI, Qoder CLI). Supports composable start/reply delegation, read-only exploration, optional independent review, cycle or cycle --no-review automation, native session resume, profiles, worktrees, and safe revert. Use for single-agent coding, parallel read-only audits, verify-only loops, or optional same-/cross-backend review.
+description: Vendor-neutral delegation, bidirectional session handoff, mechanical safety gates, and guardrailed Python workflows across 11 official local headless CLI backends. Supports composable start/reply delegation, read-only exploration, optional independent review, cycle or cycle --no-review automation, native session resume, profiles, worktrees, parallel fan-out, read-only synthesis, and safe revert. Use for single-agent coding, parallel read-only audits, verify-only loops, or optional same-/cross-backend review.
 ---
 
 # relaypass — Vendor-Neutral CLI Delegation & Mechanical Gates
 
-Use `relaypass` with official local coding CLIs (`agy`, `claude`, `codex`, `copilot`, `qoder`) from any host tool. It is standalone and workflow-agnostic: no vendor, model, effort tier, or review topology is preferred or required.
+Use `relaypass` with official local coding CLIs (`agy`, `claude`, `codex`, `copilot`, `cursor`, `dsh`, `gemini`, `grok`, `kiro`, `opencode`, `qoder`) from any host tool. It is standalone and workflow-agnostic: no vendor, model, effort tier, or review topology is preferred or required.
+
+## Official Headless Backends
+
+All adapters use official non-interactive protocols, scrub inherited session environment, and isolate each round without editing global CLI configuration.
+
+| Backend | Headless Transport & Role Controls | Native Resume | `--effort` Behavior | Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| `agy` | stdin `stream-json`; per-round `--settings`, `--sandbox`, and role write/command/MCP/URL/git policies | `--conversation` | `low`, `medium`, `high`, `xhigh`, `max`; validated | Verified end-to-end (`1.5.25`) |
+| `claude` | `-p --output-format json`; worker `acceptEdits`, read-only `dontAsk`, role tools and denies | `--resume` | Pass through | Probed + unit-tested |
+| `codex` | `exec --json` with stdin; role `-s` / `sandbox_mode` | `exec resume` | Pass through as `model_reasoning_effort` | Probed + unit-tested |
+| `copilot` | `--output-format json --silent` with stdin; role tool/git controls | `--resume=` | Pass through as `--reasoning-effort` | Probed + unit-tested |
+| `cursor` | `cursor-agent` (`agent` fallback) `-p --output-format stream-json` with stdin; worker-only `--force` | `--resume` | Unsupported; fail loudly | **Offline contract-tested** |
+| `dsh` | `--profile headless --json --approval-policy never -` with stdin and optional per-round `--patch`; role `--permission-mode` | `--session-id` | `off`, `low`, `high`, `max`; validated | **Offline contract-tested** |
+| `gemini` | `--output-format stream-json -p ""` with stdin; worker `auto_edit`, read-only `plan` | `--resume` | Unsupported; fail loudly | **Offline contract-tested** |
+| `grok` | `-p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update`; role sandbox/permission/git denies | `--resume` | Unsupported; fail loudly | **Offline contract-tested** |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` with stdin; role `--trust-all-tools` / `--trust-tools read,grep,glob,fs_read` | Exact `--resume-id` | `low`, `medium`, `high`, `xhigh`, `max`; validated | **Offline contract-tested** |
+| `opencode` | `opencode run --format json` with stdin; per-round `OPENCODE_PERMISSION` | `--session` | Unsupported; fail loudly | **Offline contract-tested** |
+| `qoder` | `qodercli --print --output-format stream-json`; role tools/denies and transcript verification | `--resume` | Pass through as `--reasoning-effort` | Verified end-to-end (`1.1.103`) |
+
+`claude`, `codex`, and `copilot` retain their existing offline unit/fake-CLI contract status. Offline contract-tested backends are not claimed as live E2E verified. The built-in `fake` backend is available for deterministic offline tests.
 
 ## Composable Operating Model
 
@@ -15,6 +35,7 @@ Choose only the primitives needed for the task:
 2. **Read-only exploration:** `start --role readonly` with edits forbidden mechanically.
 3. **Verify-only automation:** `cycle --no-review --enforce-verify` runs worker, gates, local verification, and auto-fix without a reviewer.
 4. **Optional independent review:** run `review` after `start`, or use `cycle` with any same- or cross-backend reviewer.
+5. **Guardrailed Python workflows:** use `relaypass.flow` (`agent`, `flow`, `parallel`, `synthesize`, `cycle`) for typed results and the same runner gates; multiple shared-workspace writers require `worktree=True`, synthesis is read-only, and `to_mermaid()` / `summary()` expose traces.
 
 Every path preserves native session handoff where supported. Inspect the resulting diff/patch and desired checks, then `accept`, `revert`, or `cancel` as appropriate.
 
