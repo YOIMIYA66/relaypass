@@ -88,6 +88,8 @@ python -m relaypass --version
 
 `python -m relaypass` provides the same CLI as the `relaypass` executable. Installed packages also include the PEP 561 `relaypass/py.typed` marker, so type checkers can use the inline annotations in `relaypass.flow` and the other Python APIs.
 
+Each GitHub Release includes verified wheel, sdist, and `SHA256SUMS.txt` assets. Releases can publish to PyPI with zero-token OIDC Trusted Publishing; see [Publishing relaypass](docs/PUBLISHING.md) for setup and release instructions.
+
 ### Option 2: Direct Windows Launcher (Zero `pip` Needed)
 
 Add `<clone-dir>\bin` to your User `PATH` and call `relaypass` directly (powered by `bin\relaypass.cmd`; set `RELAYPASS_PYTHON` to pin a specific Python 3.11+ interpreter).
@@ -105,11 +107,15 @@ cp skills/relaypass/SKILL.md ~/.agents/skills/relaypass/SKILL.md
 
 ## Quickstart
 
-### 1. Probe Installed Official CLIs
+### 1. Probe and Diagnose Installed Official CLIs
 
 ```bash
 relaypass probe
+relaypass doctor --pretty
+relaypass doctor --cwd "<repo>" --backend copilot --backend kiro
 ```
+
+`relaypass doctor` reports runtime, Git/worktree readiness, state-directory health, and backend availability in one JSON report. Use `--cwd` to inspect a repository and repeatable `--backend` options to limit backend probes.
 
 ### 2. Optional Project Config (`.relaypass.toml`)
 
@@ -204,18 +210,18 @@ relaypass prune --keep-last 50 --older-than-days 30
 | Backend | Official CLI & Headless Transport | Native Session Resume | Role Isolation | Reasoning Effort | Verification |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `agy` | `agy` (`1.5.25+`), stdin `stream-json` | `--conversation <conversation_id>` | Per-round `--settings agy_settings.json` with worker/read-only write, command, MCP, URL, and git-mutation policies + `--sandbox` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` (validated) | Verified end-to-end (`1.5.25`) |
-| `claude` | `claude -p --output-format json` | `--resume <session_id>` | Worker `acceptEdits` / read-only `dontAsk` + role tool allowlists, `--disallowed-tools`, and git-push denies | `--effort` passed through to the native CLI | Probed + unit-tested |
-| `codex` | `codex exec --json` with piped stdin | `codex exec resume <thread_id>` | Worker/read-only `-s` or `-c sandbox_mode` policies | `model_reasoning_effort` passed through | Probed + unit-tested |
-| `copilot` | `copilot --output-format json --silent` with piped stdin | `--resume=<session_id>` | Role tool allows/denies, including write/shell and git-mutation controls | `--reasoning-effort` passed through | Probed + unit-tested |
+| `claude` | `claude -p --output-format json` | `--resume <session_id>` | Worker `acceptEdits` / read-only `dontAsk` + role tool allowlists, `--disallowed-tools`, and git-push denies | `--effort` passed through to the native CLI | **Offline contract-tested** |
+| `codex` | `codex exec --json` with piped stdin | `codex exec resume <thread_id>` | Worker/read-only `-s` or `-c sandbox_mode` policies | `model_reasoning_effort` passed through | **Offline contract-tested** |
+| `copilot` | `copilot --output-format json --silent` with piped stdin | `--resume=<session_id>` | Role tool allows/denies, including write/shell and git-mutation controls | `--reasoning-effort` passed through | Verified end-to-end (`1.0.124`; two-turn read-only `start` + `--resume` `reply` + gate) |
 | `cursor` | `cursor-agent` (`agent` fallback) `-p --output-format stream-json` with piped stdin | `--resume <session_id>` | `--force` only for `worker`; read-only roles omit it | Unsupported: fails loudly if set | **Offline contract-tested** |
 | `dsh` | `dsh --profile headless --json --approval-policy never -` with piped stdin and optional per-round `--patch <round_dir/dsh_patch.json>` | `--session-id <session_id>` | `--permission-mode workspace-write` for workers, `read-only` otherwise | `off`, `low`, `high`, `max` (validated; others fail loudly) | **Offline contract-tested** |
 | `gemini` | `gemini --output-format stream-json -p ""` with piped stdin | `--resume <session_id>` | `--approval-mode auto_edit` for workers, `plan` otherwise | Unsupported: fails loudly if set | **Offline contract-tested** |
 | `grok` | `grok -p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update` | `--resume <session_id>` | Workers: `--permission-mode acceptEdits` + git-push denies; read-only: `--sandbox read-only --permission-mode dontAsk` | Unsupported: fails loudly if set | **Offline contract-tested** |
-| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` with piped stdin | Exact `--resume-id <session_id>` | Workers: `--trust-all-tools`; read-only: `--trust-tools read,grep,glob,fs_read` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` (validated) | **Offline contract-tested** |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` with piped stdin | Exact `--resume-id <session_id>` | Workers: `--trust-all-tools`; read-only: `--trust-tools read,grep,glob,fs_read` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` (validated) | Verified end-to-end (`kiro-cli 3.7.1`; ACP `stream-json` + credits; two-turn read-only `start` + `--resume-id` `reply` + gate) |
 | `opencode` | `opencode run --format json` with piped stdin | `--session <session_id>` | Per-round `OPENCODE_PERMISSION`: worker edit/bash controls or read-only edit/bash denies | Unsupported: fails loudly if set | **Offline contract-tested** |
 | `qoder` | `qodercli` (`1.1.103+`) `--print --output-format stream-json` | `--resume <uuid>` | Role `--tools` / `--disallowed-tools` + native transcript cross-check | `--reasoning-effort` passed through | Verified end-to-end (`1.1.103`) |
 
-The built-in `fake` backend provides deterministic scripted turns for full offline CLI and gate testing. Verification tiers are intentionally explicit: `agy` and `qoder` were verified end-to-end on real local CLIs; `claude`, `codex`, and `copilot` retain their existing probed + offline unit/fake-CLI contract status; the other six official backends are covered by offline contract tests, not claimed as live E2E verification. Adapters without a verified effort flag reject `--effort` rather than silently ignoring it.
+The built-in `fake` backend provides deterministic scripted turns for full offline CLI and gate testing. Verification tiers are intentionally explicit: `agy`, `copilot` (`1.0.124`), `kiro` (`kiro-cli 3.7.1`), and `qoder` are verified end-to-end on real local CLIs; `claude`, `codex`, `cursor`, `dsh`, `gemini`, `grok`, and `opencode` are covered by offline contract tests, not claimed as live E2E verification. Adapters without a verified effort flag reject `--effort` rather than silently ignoring it.
 
 ---
 

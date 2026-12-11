@@ -14,18 +14,18 @@ All adapters use official non-interactive protocols, scrub inherited session env
 | Backend | Headless Transport & Role Controls | Native Resume | `--effort` Behavior | Verification |
 | :--- | :--- | :--- | :--- | :--- |
 | `agy` | stdin `stream-json`; per-round `--settings`, `--sandbox`, and role write/command/MCP/URL/git policies | `--conversation` | `low`, `medium`, `high`, `xhigh`, `max`; validated | Verified end-to-end (`1.5.25`) |
-| `claude` | `-p --output-format json`; worker `acceptEdits`, read-only `dontAsk`, role tools and denies | `--resume` | Pass through | Probed + unit-tested |
-| `codex` | `exec --json` with stdin; role `-s` / `sandbox_mode` | `exec resume` | Pass through as `model_reasoning_effort` | Probed + unit-tested |
-| `copilot` | `--output-format json --silent` with stdin; role tool/git controls | `--resume=` | Pass through as `--reasoning-effort` | Probed + unit-tested |
+| `claude` | `-p --output-format json`; worker `acceptEdits`, read-only `dontAsk`, role tools and denies | `--resume` | Pass through | **Offline contract-tested** |
+| `codex` | `exec --json` with stdin; role `-s` / `sandbox_mode` | `exec resume` | Pass through as `model_reasoning_effort` | **Offline contract-tested** |
+| `copilot` | `--output-format json --silent` with stdin; role tool/git controls | `--resume=` | Pass through as `--reasoning-effort` | Verified end-to-end (`1.0.124`; two-turn read-only `start` + `reply` + gate) |
 | `cursor` | `cursor-agent` (`agent` fallback) `-p --output-format stream-json` with stdin; worker-only `--force` | `--resume` | Unsupported; fail loudly | **Offline contract-tested** |
 | `dsh` | `--profile headless --json --approval-policy never -` with stdin and optional per-round `--patch`; role `--permission-mode` | `--session-id` | `off`, `low`, `high`, `max`; validated | **Offline contract-tested** |
 | `gemini` | `--output-format stream-json -p ""` with stdin; worker `auto_edit`, read-only `plan` | `--resume` | Unsupported; fail loudly | **Offline contract-tested** |
 | `grok` | `-p --prompt-file <round_dir/prompt.md> --output-format streaming-json --no-auto-update`; role sandbox/permission/git denies | `--resume` | Unsupported; fail loudly | **Offline contract-tested** |
-| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` with stdin; role `--trust-all-tools` / `--trust-tools read,grep,glob,fs_read` | Exact `--resume-id` | `low`, `medium`, `high`, `xhigh`, `max`; validated | **Offline contract-tested** |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` with stdin; role `--trust-all-tools` / `--trust-tools read,grep,glob,fs_read` | Exact `--resume-id` | `low`, `medium`, `high`, `xhigh`, `max`; validated | Verified end-to-end (`kiro-cli 3.7.1`; ACP `stream-json` + credits; two-turn read-only `start` + `reply` + gate) |
 | `opencode` | `opencode run --format json` with stdin; per-round `OPENCODE_PERMISSION` | `--session` | Unsupported; fail loudly | **Offline contract-tested** |
 | `qoder` | `qodercli --print --output-format stream-json`; role tools/denies and transcript verification | `--resume` | Pass through as `--reasoning-effort` | Verified end-to-end (`1.1.103`) |
 
-`claude`, `codex`, and `copilot` retain their existing offline unit/fake-CLI contract status. Offline contract-tested backends are not claimed as live E2E verified. The built-in `fake` backend is available for deterministic offline tests.
+Four official backends are verified end-to-end: `agy`, `copilot` (`1.0.124`), `kiro` (`kiro-cli 3.7.1`), and `qoder`. The other seven (`claude`, `codex`, `cursor`, `dsh`, `gemini`, `grok`, and `opencode`) are offline contract-tested and are not claimed as live E2E verified. The built-in `fake` backend is available for deterministic offline tests.
 
 ## Composable Operating Model
 
@@ -47,7 +47,11 @@ Before first use in a session, probe installed official CLIs:
 
 ```bash
 relaypass probe
+relaypass doctor --pretty
+relaypass doctor --cwd "<repo-path>" --backend copilot --backend kiro
 ```
+
+Use `relaypass doctor` for one-shot runtime, Git/worktree, state-directory, and backend diagnostics. It returns one JSON report with recommendations; `--backend` is repeatable.
 
 ## Core Commands
 

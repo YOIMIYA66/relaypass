@@ -4,6 +4,19 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-11 — Doctor CLI, PyPI OIDC & Verified Copilot/Kiro E2E
+
+### Added
+- **`relaypass doctor` one-shot diagnostics (`relaypass/doctor.py`)**: inspects Python/packaging runtime, Git/`--worktree` readiness, state directory writability/lock/`active.json`/live-vs-stale slots/disk usage, and concurrent backend availability in one JSON report with actionable recommendations (`exit 0` on `ok`/`warn`, `1` on `fail`).
+- **PyPI OIDC Trusted Publishing & signed release assets (`.github/workflows/release.yml`, `docs/PUBLISHING.md`)**: builds and verifies wheel + sdist (`twine check --strict`, `py.typed`/`__main__.py` checks, `SHA256SUMS.txt`), attaches all three assets to GitHub Releases, and provides a safely gated zero-token `publish-pypi` job (`environment: pypi`, `id-token: write`, `pypa/gh-action-pypi-publish@release/v1`).
+- **Self-hosted README badges (`docs/assets/badges/`)**: replaced external `img.shields.io` static badges with self-hosted `flat-square` SVGs to avoid third-party proxy timeouts.
+
+### Fixed
+- **`kiro-cli` ACP `stream-json` protocol & credits (`relaypass/adapters/kiro.py`)**: added native parsing for `kiro-cli 3.7.1` ACP `data` envelopes (`runStarted`, `metadata.data.sessionId`, `sessionUpdate.data.update`, `runFinished.data.finalText`, fail-closed status/error checks, and `meteringUsage` credit propagation) while retaining flat-event test compatibility.
+
+### Verification
+- Upgraded **`copilot`** (`1.0.124`) and **`kiro`** (`kiro-cli 3.7.1`) to **Verified end-to-end** (four end-to-end verified official backends alongside `agy` and `qoder`), validated via live two-turn `--role readonly` `start` + native session `reply` smoke runs with mechanical gate checks.
+
 ## [0.7.0] - 2026-12-11 — Performance, Core Prune & Zero-Debt Architecture
 
 ### Added
@@ -106,6 +119,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[0.8.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.4.1...v0.5.0
