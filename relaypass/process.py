@@ -42,7 +42,7 @@ def process_identity(pid: int) -> dict[str, Any] | None:
         import ctypes
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.GetProcessTimes.argtypes = (
@@ -104,7 +104,7 @@ def pid_alive(pid: int) -> bool:
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         # Explicit signatures: default c_int would truncate 64-bit HANDLEs on x64.
         kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
         kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -114,7 +114,7 @@ def pid_alive(pid: int) -> bool:
         kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            err = ctypes.get_last_error()
+            err = getattr(ctypes, "get_last_error")()
             # ERROR_ACCESS_DENIED (5) means process exists under another privilege level
             return err == 5
         try:
@@ -138,7 +138,7 @@ class _WinJobObject:
 
     def __init__(self) -> None:
         self.handle = None
-        self._k = None
+        self._k: Any = None
         if os.name != "nt":
             return
         import ctypes
@@ -176,7 +176,7 @@ class _WinJobObject:
                 ("PeakJobMemoryUsed", ctypes.c_size_t),
             ]
 
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         k.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
         k.CreateJobObjectW.restype = wintypes.HANDLE
         k.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
@@ -241,11 +241,11 @@ def terminate_tree(proc: subprocess.Popen) -> None:
     # The process group can still contain grandchildren after the leader exited:
     # signal the whole group regardless of proc.poll().
     with contextlib.suppress(OSError):
-        os.killpg(proc.pid, signal.SIGTERM)
+        getattr(os, "killpg")(proc.pid, signal.SIGTERM)
     with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=5)
     with contextlib.suppress(OSError):
-        os.killpg(proc.pid, signal.SIGKILL)
+        getattr(os, "killpg")(proc.pid, getattr(signal, "SIGKILL"))
 
 
 @dataclass
@@ -275,14 +275,17 @@ def _drain_pipe(pipe: Any, chunks: list[bytes]) -> None:
 
 
 def _write_stdin(proc: subprocess.Popen, payload: bytes) -> None:
+    stdin = proc.stdin
+    if stdin is None:
+        return
     try:
-        proc.stdin.write(payload)
-        proc.stdin.flush()
+        stdin.write(payload)
+        stdin.flush()
     except (BrokenPipeError, OSError):
         pass
     finally:
         with contextlib.suppress(OSError):
-            proc.stdin.close()
+            stdin.close()
 
 
 def _poll_communicate(
@@ -346,7 +349,8 @@ def run_cli(
         kwargs["start_new_session"] = True
 
     t0 = time.perf_counter()
-    job = _WinJobObject()
+    job: _WinJobObject | None = _WinJobObject()
+    assert job is not None
     try:
         proc = subprocess.Popen(argv, **kwargs)
     except OSError as exc:
@@ -419,11 +423,11 @@ def _guard_lock(guard_path: Path, *, deadline: float) -> Iterator[None]:
                     import msvcrt
 
                     os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    getattr(msvcrt, "locking")(fd, getattr(msvcrt, "LK_NBLCK"), 1)
                 else:
                     import fcntl
 
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    getattr(fcntl, "flock")(fd, getattr(fcntl, "LOCK_EX") | getattr(fcntl, "LOCK_NB"))
                 break
             except OSError:
                 if time.monotonic() >= deadline:
@@ -434,9 +438,9 @@ def _guard_lock(guard_path: Path, *, deadline: float) -> Iterator[None]:
         finally:
             if os.name == "nt":
                 os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                getattr(msvcrt, "locking")(fd, getattr(msvcrt, "LK_UNLCK"), 1)
             else:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                getattr(fcntl, "flock")(fd, getattr(fcntl, "LOCK_UN"))
     finally:
         os.close(fd)
 

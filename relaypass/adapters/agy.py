@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core import RelayError, RoundResult
-from ..process import run_cli
+from ..process import RunOutput, run_cli
+from ._stream import as_dict, read_jsonl
 from .base import (
     BackendAdapter,
     is_real_number,
@@ -267,131 +268,26 @@ def encode_stream_user_message(prompt: str) -> str:
     return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
 
-def parse_agy_output(stdout_text: str) -> dict[str, Any]:
-    """Parse `agy` `--output-format json` (single object) or `--output-format stream-json` (NDJSON)."""
-    text = (stdout_text or "").strip()
-    if not text:
-        return {
-            "format": "empty",
-            "init_count": 0,
-            "step_count": 0,
-            "result_count": 0,
-            "conversation_id": None,
-            "session_id": None,
-            "status": None,
-            "response_text": "",
-            "error": None,
-            "finished_reason": None,
-            "duration_seconds": None,
-            "num_turns": None,
-            "usage": {},
-            "init_model": None,
-            "init_cwd": None,
-            "permission_mode": None,
-            "offered_tools": [],
-            "is_error": True,
-        }
-
-    # Try single JSON envelope (`--output-format json`), excluding single-line stream-json events.
-    try:
-        obj = json.loads(text)
-    except ValueError:
-        obj = None
-
-    if isinstance(obj, dict) and "event" not in obj and (_JSON_ENVELOPE_KEYS & obj.keys()):
-        cid = _extract_raw_id(obj.get("conversation_id"))
-        status = _normalize_text_field(obj.get("status"))
-        error = _normalize_text_field(obj.get("error"))
-        finished_reason = _normalize_text_field(obj.get("finished_reason"))
-        raw_resp = obj.get("response")
-        response_text = raw_resp if isinstance(raw_resp, str) else ""
-        is_error = status != SUCCESS_STATUS or bool(error) or bool(finished_reason)
-        return {
-            "format": "json",
-            "init_count": 0,
-            "step_count": 0,
-            "result_count": 1,
-            "conversation_id": cid,
-            "session_id": cid,
-            "status": status,
-            "response_text": response_text,
-            "error": error,
-            "finished_reason": finished_reason,
-            "duration_seconds": _non_bool_float(obj.get("duration_seconds")),
-            "num_turns": _non_bool_int(obj.get("num_turns")),
-            "usage": _extract_usage(obj.get("usage")),
-            "init_model": None,
-            "init_cwd": None,
-            "permission_mode": None,
-            "offered_tools": [],
-            "is_error": is_error,
-        }
-
-    # Parse NDJSON stream (`--output-format stream-json`: init / step_update / result).
-    init_events: list[dict[str, Any]] = []
-    result_events: list[dict[str, Any]] = []
-    step_count = 0
-    conversation_id: str | None = None
-    text_deltas: list[str] = []
-    saw_event = False
-
-    for raw in text.splitlines():
-        ln = raw.strip()
-        if not ln:
-            continue
-        try:
-            ev = json.loads(ln)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-
-        top_cid = _extract_raw_id(ev.get("conversation_id"))
-        if top_cid:
-            conversation_id = top_cid
-
-        ev_name = ev.get("event")
-        if ev_name == "init":
-            saw_event = True
-            payload = ev.get("init") if isinstance(ev.get("init"), dict) else {}
-            init_events.append(payload)
-            inner_cid = _extract_raw_id(payload.get("conversation_id"))
-            if inner_cid:
-                conversation_id = inner_cid
-        elif ev_name == "step_update":
-            saw_event = True
-            step_count += 1
-            payload = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
-            inner_cid = _extract_raw_id(payload.get("conversation_id"))
-            if inner_cid:
-                conversation_id = inner_cid
-            if payload.get("step_type") == "agent_response" and isinstance(payload.get("text_delta"), str):
-                text_deltas.append(payload["text_delta"])
-        elif ev_name == "result":
-            saw_event = True
-            payload = ev.get("result") if isinstance(ev.get("result"), dict) else ev
-            result_events.append(payload)
-            inner_cid = _extract_raw_id(payload.get("conversation_id"))
-            if inner_cid:
-                conversation_id = inner_cid
-
+def _format_result(
+    format_name: str,
+    init_events: list[dict[str, Any]],
+    result_events: list[dict[str, Any]],
+    *,
+    conversation_id: str | None = None,
+    step_count: int = 0,
+    text_deltas: list[str] | None = None,
+) -> dict[str, Any]:
     init = init_events[-1] if init_events else {}
     res = result_events[-1] if result_events else {}
     res_cid = _extract_raw_id(res.get("conversation_id")) or conversation_id
     status = _normalize_text_field(res.get("status"))
     error = _normalize_text_field(res.get("error"))
     finished_reason = _normalize_text_field(res.get("finished_reason"))
-    response_text = res["response"] if isinstance(res.get("response"), str) else "".join(text_deltas)
+    response_text = res["response"] if isinstance(res.get("response"), str) else "".join(text_deltas or [])
     raw_tools = init.get("tools")
     offered_tools = [t for t in raw_tools if isinstance(t, str)] if isinstance(raw_tools, list) else []
-    is_error = (
-        len(result_events) == 0
-        or status != SUCCESS_STATUS
-        or bool(error)
-        or bool(finished_reason)
-    )
     return {
-        "format": "stream-json" if saw_event else "unknown",
+        "format": format_name,
         "init_count": len(init_events),
         "step_count": step_count,
         "result_count": len(result_events),
@@ -408,8 +304,107 @@ def parse_agy_output(stdout_text: str) -> dict[str, Any]:
         "init_cwd": _normalize_text_field(init.get("cwd")),
         "permission_mode": _normalize_text_field(init.get("permission_mode")),
         "offered_tools": offered_tools,
-        "is_error": is_error,
+        "is_error": not result_events or status != SUCCESS_STATUS or bool(error) or bool(finished_reason),
     }
+
+
+def parse_agy_output(stdout_text: str) -> dict[str, Any]:
+    """Parse `agy` `--output-format json` (single object) or `--output-format stream-json` (NDJSON)."""
+    text = (stdout_text or "").strip()
+    if not text:
+        return _format_result("empty", [], [])
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict) and "event" not in obj and (_JSON_ENVELOPE_KEYS & obj.keys()):
+        return _format_result("json", [], [obj])
+
+    init_events: list[dict[str, Any]] = []
+    result_events: list[dict[str, Any]] = []
+    step_count = 0
+    conversation_id: str | None = None
+    text_deltas: list[str] = []
+    saw_event = False
+    events, _, _ = read_jsonl(text)
+    for ev in events:
+        top_cid = _extract_raw_id(ev.get("conversation_id"))
+        if top_cid:
+            conversation_id = top_cid
+        ev_name = ev.get("event")
+        if ev_name not in ("init", "step_update", "result"):
+            continue
+        saw_event = True
+        payload = as_dict(ev.get(ev_name))
+        if ev_name == "result" and not isinstance(ev.get("result"), dict):
+            payload = ev
+        inner_cid = _extract_raw_id(payload.get("conversation_id"))
+        if inner_cid:
+            conversation_id = inner_cid
+        if ev_name == "init":
+            init_events.append(payload)
+        elif ev_name == "step_update":
+            step_count += 1
+            if payload.get("step_type") == "agent_response" and isinstance(payload.get("text_delta"), str):
+                text_deltas.append(payload["text_delta"])
+        else:
+            result_events.append(payload)
+    return _format_result(
+        "stream-json" if saw_event else "unknown",
+        init_events,
+        result_events,
+        conversation_id=conversation_id,
+        step_count=step_count,
+        text_deltas=text_deltas,
+    )
+
+
+def _raise_round_error(
+    out: RunOutput, parsed: dict[str, Any], resumable_sid: str | None, timeout: int
+) -> None:
+    if out.timed_out:
+        raise RelayError(
+            "agy_timeout",
+            f"agy timed out after {timeout}s",
+            details={"native_session_id": resumable_sid, "resumable": bool(resumable_sid)},
+        )
+    if parsed["finished_reason"] == "print_timeout":
+        detail = (parsed["error"] or out.stderr or "").strip()[:300]
+        suffix = f": {detail}" if detail else ""
+        raise RelayError(
+            "agy_timeout",
+            f"agy hit --print-timeout after {timeout}s{suffix}",
+            details={
+                "exit_code": out.exit_code,
+                "parsed": parsed,
+                "native_session_id": resumable_sid,
+                "resumable": bool(resumable_sid),
+            },
+        )
+    if out.exit_code == 0 and not parsed["is_error"]:
+        return
+    details = {
+        "exit_code": out.exit_code,
+        "parsed": parsed,
+        "native_session_id": resumable_sid,
+        "resumable": bool(resumable_sid),
+    }
+    error_detail = (parsed["error"] or out.stderr or parsed["response_text"] or "").strip()
+    if out.exit_code != 0:
+        raise RelayError(
+            "agy_nonzero_exit",
+            f"agy exited {out.exit_code}: {error_detail[:400]}",
+            details=details,
+        )
+    reason_bits = [f"status={parsed['status']!r}"]
+    if parsed["finished_reason"]:
+        reason_bits.append(f"finished_reason={parsed['finished_reason']!r}")
+    suffix = f": {error_detail[:400]}" if error_detail else ""
+    raise RelayError(
+        "agy_result_invalid",
+        f"agy did not emit a clean SUCCESS result ({', '.join(reason_bits)}){suffix}",
+        details=details,
+    )
 
 
 class AgyAdapter(BackendAdapter):
@@ -598,50 +593,7 @@ class AgyAdapter(BackendAdapter):
             pattern=CONVERSATION_ID_RE,
         )
 
-        if out.timed_out:
-            raise RelayError(
-                "agy_timeout",
-                f"agy timed out after {timeout}s",
-                details={"native_session_id": resumable_sid, "resumable": bool(resumable_sid)},
-            )
-
-        if parsed["finished_reason"] == "print_timeout":
-            detail = (parsed["error"] or out.stderr or "").strip()[:300]
-            suffix = f": {detail}" if detail else ""
-            raise RelayError(
-                "agy_timeout",
-                f"agy hit --print-timeout after {timeout}s{suffix}",
-                details={
-                    "exit_code": out.exit_code,
-                    "parsed": parsed,
-                    "native_session_id": resumable_sid,
-                    "resumable": bool(resumable_sid),
-                },
-            )
-
-        if out.exit_code != 0 or parsed["is_error"]:
-            details = {
-                "exit_code": out.exit_code,
-                "parsed": parsed,
-                "native_session_id": resumable_sid,
-                "resumable": bool(resumable_sid),
-            }
-            error_detail = (parsed["error"] or out.stderr or parsed["response_text"] or "").strip()
-            if out.exit_code != 0:
-                raise RelayError(
-                    "agy_nonzero_exit",
-                    f"agy exited {out.exit_code}: {error_detail[:400]}",
-                    details=details,
-                )
-            reason_bits = [f"status={parsed['status']!r}"]
-            if parsed["finished_reason"]:
-                reason_bits.append(f"finished_reason={parsed['finished_reason']!r}")
-            suffix = f": {error_detail[:400]}" if error_detail else ""
-            raise RelayError(
-                "agy_result_invalid",
-                f"agy did not emit a clean SUCCESS result ({', '.join(reason_bits)}){suffix}",
-                details=details,
-            )
+        _raise_round_error(out, parsed, resumable_sid, timeout)
 
         raw_cid = parsed.get("conversation_id")
         if resume_session_id and raw_cid and raw_cid != resume_session_id:

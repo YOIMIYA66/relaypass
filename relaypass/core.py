@@ -114,14 +114,15 @@ def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
             visible_lines.append(line)
 
     end = len(visible_lines)
-    while end and visible_lines[end - 1] is not None and (
-        not visible_lines[end - 1].strip() or _HORIZONTAL_RULE_RE.match(visible_lines[end - 1])
-    ):
+    while end:
+        last = visible_lines[end - 1]
+        if last is None or (last.strip() and not _HORIZONTAL_RULE_RE.match(last)):
+            break
         end -= 1
     trailer: list[tuple[str, str]] = []
     for i in range(end - 1, -1, -1):
-        line = visible_lines[i]
-        m = _FIELD_RE.match(line) if line is not None else None
+        candidate = visible_lines[i]
+        m = _FIELD_RE.match(candidate) if candidate is not None else None
         if not m:
             break
         trailer.append((m.group(1).upper(), m.group(2).strip().strip("`")))
