@@ -16,19 +16,7 @@ from typing import Any, Callable
 
 from .core import RelayError
 from .policy_worktree import (
-    _empty_tree_hash as _empty_tree_hash,
-    _force_rm_readonly as _force_rm_readonly,
-    _git_index_entries as _git_index_entries,
-    _in_git_head as _in_git_head,
-    _normalize_new_file_header as _normalize_new_file_header,
-    _parent_within_cwd as _parent_within_cwd,
-    _restore_index_entries as _restore_index_entries,
-    _restore_pre_dirty_index as _restore_pre_dirty_index,
-    backup_pre_dirty_files as backup_pre_dirty_files,
-    create_worktree as create_worktree,
-    export_worktree_patch as _export_worktree_patch,
-    remove_worktree as remove_worktree,
-    revert_touched_files as revert_touched_files,
+    _empty_tree_hash as _empty_tree_hash, _force_rm_readonly as _force_rm_readonly, _git_index_entries as _git_index_entries, _in_git_head as _in_git_head, _normalize_new_file_header as _normalize_new_file_header, _parent_within_cwd as _parent_within_cwd, _restore_index_entries as _restore_index_entries, _restore_pre_dirty_index as _restore_pre_dirty_index, backup_pre_dirty_files as backup_pre_dirty_files, create_worktree as create_worktree, export_worktree_patch as _export_worktree_patch, remove_worktree as remove_worktree, revert_touched_files as revert_touched_files,
 )
 from .process import _WinJobObject, terminate_tree
 
@@ -69,12 +57,8 @@ def _git_lock_args(args: tuple[str, ...]) -> tuple[str, ...]:
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-C", str(cwd), *_git_lock_args(args), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
+            ["git", "-C", str(cwd), *_git_lock_args(args), *args], capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
         raise RelayError("git_timeout", f"git {' '.join(args)} timed out after 30s") from exc
@@ -127,29 +111,14 @@ def committed_files_between(cwd: Path, base_head: str, current_head: str) -> lis
 
 
 IGNORED_UNTRACKED_CACHE_GLOBS = (
-    "__pycache__/*.pyc",
-    "**/__pycache__/*.pyc",
-    "__pycache__/*.pyo",
-    "**/__pycache__/*.pyo",
-    "*.pyc",
-    "**/*.pyc",
-    "*.pyo",
-    "**/*.pyo",
-    ".pytest_cache/**",
-    "**/.pytest_cache/**",
-    ".mypy_cache/**",
-    "**/.mypy_cache/**",
-    ".ruff_cache/**",
-    "**/.ruff_cache/**",
+    "__pycache__/*.pyc", "**/__pycache__/*.pyc", "__pycache__/*.pyo", "**/__pycache__/*.pyo",
+    "*.pyc", "**/*.pyc", "*.pyo", "**/*.pyo", ".pytest_cache/**", "**/.pytest_cache/**", ".mypy_cache/**",
+    "**/.mypy_cache/**", ".ruff_cache/**", "**/.ruff_cache/**",
 )
 
 
 def _status_entry(full: Path, xy: str) -> dict[str, Any]:
-    return {
-        "status": xy,
-        "exists": full.exists(),
-        "sha256": _sha256_file(full) if full.is_symlink() or full.is_file() else None,
-    }
+    return {"status": xy, "exists": full.exists(), "sha256": _sha256_file(full) if full.is_symlink() or full.is_file() else None}
 
 
 def _git_status_files(cwd: Path) -> dict[str, dict[str, Any]]:
@@ -179,6 +148,44 @@ def _git_status_files(cwd: Path) -> dict[str, dict[str, Any]]:
             continue
         entries[norm] = _status_entry(cwd / norm, xy)
     return entries
+
+
+def _git_status_v2_and_head(cwd: Path) -> tuple[str | None, dict[str, dict[str, Any]]]:
+    r = _git(cwd, "status", "--porcelain=v2", "--branch", "-uall", "-z")
+    if r.returncode != 0:
+        raise RelayError("git_status_failed", f"git status failed: {r.stderr.strip()}")
+    head: str | None = None
+    entries: dict[str, dict[str, Any]] = {}
+    tokens = iter(r.stdout.split("\0"))
+    for token in tokens:
+        if not token:
+            continue
+        if token.startswith("# branch.oid "):
+            oid = token.removeprefix("# branch.oid ").strip()
+            head = None if oid == "(initial)" else oid
+            continue
+        kind = token[0]
+        if kind in ("1", "2", "u"):
+            fields = token.split(" ", {"1": 8, "2": 9, "u": 10}[kind])
+            if len(fields) != {"1": 9, "2": 10, "u": 11}[kind]:
+                continue
+            xy = fields[1].replace(".", " ")
+            rel = fields[-1]
+            if kind == "2":
+                src_rel = _norm_rel(next(tokens, ""))
+                if src_rel and src_rel not in entries:
+                    entries[src_rel] = _status_entry(cwd / src_rel, f"{xy}:src")
+        elif token.startswith(("? ", "! ")):
+            xy = token[0] * 2
+            rel = token[2:]
+        else:
+            continue
+        norm = _norm_rel(rel)
+        if xy == "??" and matches_any(norm, list(IGNORED_UNTRACKED_CACHE_GLOBS)):
+            continue
+        if norm:
+            entries[norm] = _status_entry(cwd / norm, xy)
+    return head, entries
 
 
 def _git_index_flags(cwd: Path) -> dict[str, str]:
@@ -252,13 +259,9 @@ class WorkspaceSnapshot:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkspaceSnapshot:
         return cls(
-            cwd=str(data.get("cwd") or ""),
-            is_git=bool(data.get("is_git", False)),
-            head=data.get("head"),
-            files=dict(data.get("files") or {}),
-            audit_logs=dict(data.get("audit_logs") or {}),
-            index_flags=dict(data.get("index_flags") or {}),
-            exclude_hash=data.get("exclude_hash"),
+            cwd=str(data.get("cwd") or ""), is_git=bool(data.get("is_git", False)), head=data.get("head"),
+            files=dict(data.get("files") or {}), audit_logs=dict(data.get("audit_logs") or {}),
+            index_flags=dict(data.get("index_flags") or {}), exclude_hash=data.get("exclude_hash"),
             config_hash=data.get("config_hash"),
         )
 
@@ -273,15 +276,15 @@ def capture_snapshot(
     index_flags: dict[str, str] = {}
     if is_git:
         calls: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
-            (_git_head, (cwd,)),
-            (_git_status_files, (cwd,)),
+            (_git_status_v2_and_head, (cwd,)),
             (_git_index_flags, (cwd,)),
         ]
         if deny_globs:
             calls.append((_git_ignored_deny_files, (cwd, deny_globs)))
-        # Results are collected in submission order so git failures surface in the former sequential order.
+        # Results are collected in submission order so git failures surface deterministically.
         with ThreadPoolExecutor(max_workers=4) as pool:
-            head, files, index_flags, *ignored = [f.result() for f in [pool.submit(fn, *args) for fn, args in calls]]
+            status_and_head, index_flags, *ignored = [f.result() for f in [pool.submit(fn, *args) for fn, args in calls]]
+        head, files = status_and_head
         for rel, flag in index_flags.items():
             if rel not in files:
                 files[rel] = _status_entry(cwd / rel, f"idx:{flag}")
@@ -289,8 +292,7 @@ def capture_snapshot(
             files.update(extra)
     audits = {norm: _sha256_file(cwd / norm) for norm in map(_norm_rel, audit_logs or [])}
     return WorkspaceSnapshot(
-        cwd=str(cwd.resolve()), is_git=is_git, head=head, files=files, audit_logs=audits,
-        index_flags=index_flags, exclude_hash=exclude_hash, config_hash=config_hash,
+        cwd=str(cwd.resolve()), is_git=is_git, head=head, files=files, audit_logs=audits, index_flags=index_flags, exclude_hash=exclude_hash, config_hash=config_hash,
     )
 
 
