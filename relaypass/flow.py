@@ -46,7 +46,7 @@ class AgentSpec:
 
     def with_(self, **overrides: Any) -> AgentSpec:
         """Return a copy with the given fields overridden (sequence fields are normalized to tuples)."""
-        normalized = {k: _string_tuple(v) if k in _SEQUENCE_FIELDS else v for k, v in overrides.items()}
+        normalized: dict[str, Any] = {k: _string_tuple(v) if k in _SEQUENCE_FIELDS else v for k, v in overrides.items()}
         return dataclasses.replace(self, **normalized)
 
 
