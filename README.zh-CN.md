@@ -238,17 +238,44 @@ relaypass prune --keep-last 50 --older-than-days 30
 
 `--keep-last` 与 `--older-than-days` 是独立过滤器；同时设置时，符合任一条件的任务都会被清理。清理采用 fail-closed 策略：活动槽位、存活 worktree、运行中/取消中任务、近期不可读目录与符号链接均受保护。使用 `--dry-run` 可查看 JSON 清理计划而不删除任何内容。
 
+## MCP 服务与审计报告
+
+零依赖 `relaypass mcp` 通过 stdio 提供全部 13 个工具，支持 NDJSON 与 `Content-Length` JSON-RPC 2.0 帧；stdout 仅用于协议消息。通用 MCP 客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "relaypass": {
+      "command": "relaypass",
+      "args": ["mcp", "--state-dir", "<state-dir>"]
+    }
+  }
+}
+```
+
+可将任意持久化任务（包括失败终态）导出为独立 Markdown 或完全离线的单文件 HTML5 审计报告：
+
+```bash
+relaypass report <job_id>
+relaypass report <job_id> --format html --output report.html
+# --raw 直接输出正文；--no-patch 省略 changes.patch。
+```
+
 ## 带护栏的 Python 工作流 API
 
 `relaypass.flow` 可在 Python 中复用相同的原生会话与机械门禁，提供类型化步骤结果、有界并行扇出、只读综合、可选门禁失败自动回滚与 Mermaid 轨迹：
 
 ```python
+import sys
 from relaypass.flow import agent, flow
 
 writer = agent("codex", "<model>", allow=["src/**"], worktree=True)
 reviewer = agent("codex", "<model>", role="readonly")
 
-with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
+with flow(
+    "<repo>", auto_revert_on_gate_fail=True,
+    flow_id="implementation-options", event_stream=sys.stderr,
+) as ctx:
     implementations = ctx.parallel([
         ("option-a", writer, "Implement option A in src/."),
         ("option-b", writer, "Implement option B in src/."),
@@ -262,6 +289,8 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
     print(comparison.response_text)
     print(ctx.to_mermaid())
 ```
+
+`flow_id` 启用原子 DAG 检查点，`event_stream` 输出结构化 NDJSON 事件。使用 `flow("<repo>", resume_from="implementation-options", event_stream=sys.stderr)` 可跳过已成功阶段并续跑；`ansi_progress=True` 可选启用 TTY 进度显示。
 
 每个 `AgentSpec` 都携带 allow/deny/audit/git/verify 护栏。多个 writer 共享一个工作区时，`parallel()` 会强制要求所有 writer 设置 `worktree=True`；`synthesize()` 会强制投票者与综合者均为 `readonly`。`StepResult` 支持原生会话 `reply()`、可选 `review()`、`accept()` 与 `revert()`，`FlowContext.summary()` 则汇总门禁与耗时。
 

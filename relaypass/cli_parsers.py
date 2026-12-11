@@ -1,0 +1,335 @@
+"""Argument parser construction for the relaypass command-line interface."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any, NoReturn
+
+from . import __version__
+from .adapters import list_backends
+from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+
+
+class _RelayArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # argparse's default sys.exit(2) would collide with the need_input exit code.
+        raise RelayError("invalid_args", message)
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be an integer >= 1")
+    return number
+
+
+def _non_negative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be an integer >= 0")
+    return number
+
+
+def _add_common_store_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--state-dir", type=Path, default=None, help="Override state/artifact directory")
+    p.add_argument(
+        "--max-concurrent",
+        type=_positive_int,
+        default=None,
+        help=f"Maximum bounded parallel active delegated jobs (default: {DEFAULT_MAX_CONCURRENT})",
+    )
+    p.add_argument("--config", type=Path, default=None, help="Explicit .relaypass.toml config file path")
+    p.add_argument("--profile", default=None, help="Named profile from .relaypass.toml or ~/.config/relaypass/config.toml")
+    p.add_argument(
+        "--pretty",
+        action="store_true",
+        help="Pretty-print indented JSON output (default: compact single-line JSON)",
+    )
+    p.add_argument("-q", "--quiet", action="store_true", default=None, help="Suppress stderr progress updates")
+
+
+def _add_policy_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--allow", action="append", default=[], help="Allowed file glob for worker edits (repeatable)")
+    p.add_argument("--deny", action="append", default=[], help="Forbidden path glob (repeatable)")
+    p.add_argument(
+        "--audit-log-unchanged",
+        action="append",
+        default=[],
+        help="Protected audit-log relative path whose SHA-256 must not change (repeatable)",
+    )
+    p.add_argument(
+        "--verify-cmd",
+        action="append",
+        default=[],
+        help="Verification command suggested to the reviewer (and run locally when --enforce-verify is set)",
+    )
+    p.add_argument(
+        "--allow-commit",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow git HEAD to advance during worker execution (default: forbidden)",
+    )
+    p.add_argument(
+        "--allow-opaque",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow opaque/black-box model tier aliases instead of an explicit concrete model",
+    )
+    p.add_argument(
+        "--allow-non-git",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Opt out of fail-closed git requirement when running in a non-git directory",
+    )
+    p.add_argument(
+        "--worktree",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run worker + gates + reviewer inside an isolated git worktree and export changes.patch",
+    )
+    p.add_argument(
+        "--timeout",
+        type=_positive_int,
+        default=None,
+        help=f"Per-round timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS})",
+    )
+    p.add_argument(
+        "--max-output-tokens",
+        type=_positive_int,
+        default=None,
+        help="Optional per-round model output-token budget passed through to backends that support it",
+    )
+    p.add_argument(
+        "--max-model-request-retries",
+        type=_non_negative_int,
+        default=None,
+        help="Optional model-request retry limit passed through to backends that support it",
+    )
+
+
+def _add_probe_parser(sub: Any, backend_names: str) -> None:
+    p_probe = sub.add_parser("probe", help="Inspect installed official CLI backends")
+    p_probe.add_argument(
+        "--backend", action="append", default=[], help=f"Specific backend(s) to probe ({backend_names})"
+    )
+    p_probe.add_argument("--binary", default=None, help="Explicit binary path (valid with single --backend)")
+    p_probe.add_argument("--state-dir", type=Path, default=None, help="Override state/artifact directory")
+    p_probe.add_argument(
+        "--no-cache", action="store_true", default=False, help="Bypass probe binary-fingerprint cache and probe live"
+    )
+    p_probe.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
+
+
+def _add_doctor_parser(sub: Any) -> None:
+    p_doctor = sub.add_parser("doctor", help="Diagnose runtime, Git, state, and backend readiness")
+    _add_common_store_args(p_doctor)
+    p_doctor.add_argument("--cwd", type=Path, default=None, help="Directory to inspect for Git readiness")
+    p_doctor.add_argument("--backend", action="append", default=None, help="Specific backend(s) to probe (repeatable)")
+    p_doctor.add_argument(
+        "--no-cache", action="store_true", default=False, help="Bypass probe binary-fingerprint cache and probe live"
+    )
+
+
+def _add_prune_parser(sub: Any) -> None:
+    p_prune = sub.add_parser("prune", help="Delete old, provably idle job directories (fail-closed garbage collection)")
+    _add_common_store_args(p_prune)
+    p_prune.add_argument("--keep-last", type=int, default=None, help="Keep the newest N prunable jobs")
+    p_prune.add_argument(
+        "--older-than-days",
+        "--max-age-days",
+        type=float,
+        default=None,
+        help="Also prune jobs older than this many days",
+    )
+    p_prune.add_argument("--dry-run", action="store_true", help="Report what would be deleted without deleting anything")
+
+
+def _add_cycle_control_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--max-fix-rounds", type=_non_negative_int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
+    p.add_argument("--worker-binary", default=None)
+    p.add_argument("--reviewer-binary", default=None)
+    p.add_argument("--max-credits", type=float, default=None, help="Stop before another round at this credit total")
+    p.add_argument("--max-cost-usd", type=float, default=None, help="Stop before another round at this USD cost")
+
+
+def _add_apply_parser(sub: Any) -> None:
+    p_apply = sub.add_parser("apply", help="Check or apply a job patch, or detect touched-file overlaps")
+    _add_common_store_args(p_apply)
+    p_apply.add_argument("job_ids", nargs="+", metavar="JOB_ID")
+    p_apply.add_argument("--target-cwd", type=Path, default=None, help="Override the git work-tree destination")
+    p_apply.add_argument("--check", action="store_true", help="Dry-run the patch without modifying the target")
+    p_apply.add_argument("--no-3way", dest="three_way", action="store_false", default=True)
+    p_apply.add_argument("--accept", action="store_true", help="Accept the job and remove its worktree after applying")
+    p_apply.add_argument(
+        "--check-overlaps", action="store_true", help="Report files touched by two or more of the listed jobs"
+    )
+
+
+def _add_mcp_parser(sub: Any) -> None:
+    p_mcp = sub.add_parser("mcp", help="Serve the built-in MCP server over stdio")
+    _add_common_store_args(p_mcp)
+
+
+def _add_report_parser(sub: Any) -> None:
+    p_report = sub.add_parser("report", help="Render a standalone Markdown or HTML job audit report")
+    _add_common_store_args(p_report)
+    p_report.add_argument("job_id", metavar="JOB_ID")
+    p_report.add_argument(
+        "--format",
+        default="markdown",
+        choices=("markdown", "md", "html"),
+        help="Output format: markdown (default) or html",
+    )
+    p_report.add_argument(
+        "--output", type=Path, default=None, help="Write rendered report directly to this file path"
+    )
+    p_report.add_argument(
+        "--no-patch", action="store_true", default=False, help="Omit changes.patch diff section from the report"
+    )
+    p_report.add_argument(
+        "--max-patch-bytes", type=_positive_int, default=200_000, help="Maximum patch bytes embedded in report"
+    )
+    p_report.add_argument(
+        "--raw",
+        action="store_true",
+        default=False,
+        help="Write raw Markdown/HTML content to stdout instead of JSON envelope",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    backend_names = "|".join(list_backends())
+    parser = _RelayArgumentParser(
+        prog="relaypass",
+        description="Cross-platform multi-agent CLI collaboration, handoff, and mechanical safety gate relay.",
+    )
+    parser.add_argument("--version", action="version", version=f"relaypass {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_RelayArgumentParser)
+
+    _add_probe_parser(sub, backend_names)
+
+    # config
+    p_cfg = sub.add_parser("config", help="Inspect resolved .relaypass.toml and global config profiles")
+    cfg_sub = p_cfg.add_subparsers(dest="config_command", required=True, parser_class=_RelayArgumentParser)
+    p_cfg_show = cfg_sub.add_parser("show", help="Show loaded config files, available profiles, and merged values")
+    p_cfg_show.add_argument("--cwd", type=Path, default=None, help="Repository directory to check for .relaypass.toml")
+    p_cfg_show.add_argument("--config", type=Path, default=None, help="Explicit TOML config path")
+    p_cfg_show.add_argument("--profile", default=None, help="Profile name to resolve")
+    p_cfg_show.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
+
+    # start
+    p_start = sub.add_parser("start", help="Start a delegated worker or readonly job")
+    _add_common_store_args(p_start)
+    _add_policy_args(p_start)
+    p_start.add_argument("--cwd", type=Path, required=True, help="Target workspace directory")
+    p_start.add_argument("--backend", default=None, help=f"Backend CLI ({backend_names})")
+    p_start.add_argument("--role", choices=("worker", "readonly"), default="worker")
+    p_start.add_argument("--model", default=None, help="Explicit model name")
+    p_start.add_argument("--effort", default=None, help="Reasoning effort (passed through to the backend)")
+    p_start.add_argument("--job-id", default=None, help="Optional custom job ID")
+    p_start.add_argument("--brief", default=None, help="Inline task brief")
+    p_start.add_argument("--brief-file", default=None, help="Path to UTF-8 task brief file")
+    p_start.add_argument("--binary", default=None, help="Explicit backend executable path")
+
+    # reply
+    p_reply = sub.add_parser("reply", help="Reply to an existing job in its exact native session")
+    _add_common_store_args(p_reply)
+    p_reply.add_argument("job_id", help="Job ID to continue")
+    p_reply.add_argument("--message", default=None, help="Inline reply message")
+    p_reply.add_argument("--message-file", default=None, help="Path to UTF-8 reply message file")
+    p_reply.add_argument("--timeout", type=_positive_int, default=None)
+    p_reply.add_argument("--binary", default=None, help="Explicit backend executable path")
+
+    # review
+    p_rev = sub.add_parser("review", help="Run a fresh read-only independent reviewer over a job's diff")
+    _add_common_store_args(p_rev)
+    p_rev.add_argument("job_id", help="Job ID to review")
+    p_rev.add_argument(
+        "--backend", default=None, help=f"Reviewer backend ({backend_names}; defaults to job's backend)"
+    )
+    p_rev.add_argument("--model", default=None, help="Reviewer model")
+    p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
+    p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
+    p_rev.add_argument("--allow-opaque", action=argparse.BooleanOptionalAction, default=None)
+    p_rev.add_argument("--timeout", type=_positive_int, default=None)
+    p_rev.add_argument("--binary", default=None, help="Explicit reviewer executable path")
+
+    # cycle
+    p_cyc = sub.add_parser(
+        "cycle",
+        help="Run automated Worker -> Mechanical Gate -> [Verify Gate] -> [Optional Reviewer] -> Auto-Fix loop",
+    )
+    _add_common_store_args(p_cyc)
+    _add_policy_args(p_cyc)
+    p_cyc.add_argument("--cwd", type=Path, default=None, help="Target workspace directory (for fresh job)")
+    p_cyc.add_argument("--brief", default=None, help="Inline task brief (for fresh job)")
+    p_cyc.add_argument("--brief-file", default=None, help="Path to UTF-8 task brief file (for fresh job)")
+    p_cyc.add_argument("--resume-job", default=None, help="Resume an existing NEED_INPUT job and continue cycle")
+    p_cyc.add_argument("--message", default=None, help="Inline reply message when using --resume-job")
+    p_cyc.add_argument("--message-file", default=None, help="Path to UTF-8 reply file when using --resume-job")
+    p_cyc.add_argument("--backend", default=None, help=f"Worker backend ({backend_names})")
+    p_cyc.add_argument("--model", default=None, help="Worker model")
+    p_cyc.add_argument("--effort", default=None, help="Worker reasoning effort")
+    p_cyc.add_argument(
+        "--reviewer-backend",
+        default=None,
+        help=f"Reviewer backend ({backend_names}; defaults to worker backend)",
+    )
+    p_cyc.add_argument("--reviewer-model", default=None, help="Reviewer model")
+    p_cyc.add_argument("--reviewer-effort", default=None, help="Reviewer reasoning effort")
+    p_cyc.add_argument("--job-id", default=None, help="Optional custom job ID")
+    p_cyc.add_argument(
+        "--enforce-verify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run --verify-cmd locally after worker finishes; auto-fix or exit 6 before invoking reviewer",
+    )
+    p_cyc.add_argument(
+        "--review",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run independent reviewer after worker & verify gates (use --no-review for worker/verify-only cycles)",
+    )
+    _add_cycle_control_args(p_cyc)
+
+    # status
+    p_st = sub.add_parser("status", help="Inspect full job state and round artifacts")
+    _add_common_store_args(p_st)
+    p_st.add_argument("job_id")
+
+    # jobs
+    p_jobs = sub.add_parser("jobs", help="List recent jobs and active parallel slots")
+    _add_common_store_args(p_jobs)
+    p_jobs.add_argument("--limit", type=_positive_int, default=30)
+
+    # accept
+    p_acc = sub.add_parser("accept", help="Mark a job accepted and clean up its worktree (unless --keep-worktree)")
+    _add_common_store_args(p_acc)
+    p_acc.add_argument("job_id")
+    p_acc.add_argument("--note", default="")
+    p_acc.add_argument("--keep-worktree", action="store_true", help="Keep isolated worktree directory on accept")
+
+    # cancel
+    p_can = sub.add_parser("cancel", help="Request cancellation of a running job or cancel an inactive job")
+    _add_common_store_args(p_can)
+    p_can.add_argument("job_id")
+    p_can.add_argument("--reason", default="")
+    p_can.add_argument("--keep-worktree", action="store_true", help="Keep isolated worktree directory on cancel")
+
+    # revert
+    p_revert = sub.add_parser(
+        "revert",
+        help="Safely revert ONLY files touched by a job (or remove its worktree) without touching unrelated WIP",
+    )
+    _add_common_store_args(p_revert)
+    p_revert.add_argument("job_id")
+    p_revert.add_argument("--reason", default="")
+
+    _add_prune_parser(sub)
+    _add_doctor_parser(sub)
+    _add_apply_parser(sub)
+    _add_mcp_parser(sub)
+    _add_report_parser(sub)
+
+    return parser

@@ -89,17 +89,28 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 
 # Preview the fail-closed inactive job-state cleanup
 relaypass prune --dry-run
+
+# Serve all 13 tools through the zero-dependency stdio MCP server
+relaypass mcp --state-dir "<state-dir>"
+
+# Render a persisted job as standalone Markdown or offline single-file HTML5
+relaypass report <job_id>
+relaypass report <job_id> --format html --output report.html
 ```
 
 `relaypass.flow` composes the same native sessions and mechanical gates from Python:
 
 ```python
+import sys
 from relaypass.flow import agent, flow
 
 writer = agent("codex", "<model>", allow=["src/**"], worktree=True)
 reviewer = agent("codex", "<model>", role="readonly")
 
-with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
+with flow(
+    "<repo>", auto_revert_on_gate_fail=True,
+    flow_id="implementation-options", event_stream=sys.stderr,
+) as ctx:
     implementations = ctx.parallel([
         ("option-a", writer, "Implement option A in src/."),
         ("option-b", writer, "Implement option B in src/."),
@@ -108,6 +119,8 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
     _, comparison = ctx.synthesize(summaries, agents=[reviewer, reviewer], synthesizer=reviewer)
     print(comparison.response_text)
 ```
+
+Set `flow_id` for atomic DAG checkpoints and `event_stream` for structured NDJSON events. Resume completed stages with `flow("<repo>", resume_from="implementation-options", event_stream=sys.stderr)`; optional `ansi_progress=True` enables TTY progress.
 
 ## Documentation & Links
 
