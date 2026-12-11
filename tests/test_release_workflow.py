@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +68,7 @@ def test_build_verifies_and_uploads_signed_release_assets() -> None:
         "relaypass/py.typed",
         "relaypass/__main__.py",
         "sha256sum *.tar.gz *.whl | sort -k2",
-        "actions/upload-artifact@v4",
+        "actions/upload-artifact@v5",
         "name: release-dist",
         "retention-days: 7",
     ):
@@ -78,9 +79,33 @@ def test_release_and_publish_are_not_run_after_cancellation() -> None:
     release = job_block("release")
     assert "!cancelled()" in release
     assert "needs.build.result == 'success' || needs.build.result == 'skipped'" in release
-    assert "actions/download-artifact@v4" in release
+    assert "actions/download-artifact@v5" in release
     assert '"gh", "release", "upload", tag, *assets, "--clobber"' in release
     assert "!cancelled()" in job_block("publish-pypi")
+
+
+def test_artifact_actions_are_v5_everywhere() -> None:
+    assert "actions/upload-artifact@v5" in WORKFLOW
+    assert WORKFLOW.count("actions/download-artifact@v5") == 2
+    assert "actions/download-artifact@v5" in job_block("publish-pypi")
+    assert "@v4" not in WORKFLOW
+
+
+def test_pypi_readme_has_no_broken_relative_assets_or_links() -> None:
+    with (ROOT / "pyproject.toml").open("rb") as stream:
+        project = tomllib.load(stream)["project"]
+    assert project["readme"] == "docs/PYPI.md"
+
+    description = (ROOT / "docs/PYPI.md").read_text(encoding="utf-8")
+    assert description.strip()
+    assert "pip install relaypass" in description
+    assert "<img" not in description.lower()
+    assert "<picture" not in description.lower()
+    assert "docs/assets/" not in description
+    targets = re.findall(r"\]\(([^)]*)\)", description)
+    assert targets
+    for target in targets:
+        assert target.startswith(("https://", "#")), target
 
 
 def test_publishing_guide_covers_oidc_rollout_and_installation() -> None:
