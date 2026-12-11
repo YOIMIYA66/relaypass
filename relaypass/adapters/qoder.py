@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -239,11 +240,13 @@ class QoderAdapter(BackendAdapter):
         except RelayError as exc:
             return {"backend": self.name, "available": False, "error": exc.message}
         try:
-            version = _quick_call(exe, "--version")
-            help_txt = _quick_call(exe, "--help")
-            flags = set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt))
-            missing = sorted(set(REQUIRED_FLAGS) - flags)
-            models = _parse_listed_models(_quick_call(exe, "--list-models"))
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                # Results are consumed in the original sequential order so failures report deterministically.
+                version, help_txt, models_txt = pool.map(
+                    lambda arg: _quick_call(exe, arg), ("--version", "--help", "--list-models")
+                )
+            missing = sorted(set(REQUIRED_FLAGS) - set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt)))
+            models = _parse_listed_models(models_txt)
         except RelayError as exc:
             return {"backend": self.name, "available": False, "binary": exe, "error": exc.message}
         return {

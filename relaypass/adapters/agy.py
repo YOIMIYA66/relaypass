@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -421,19 +422,18 @@ class AgyAdapter(BackendAdapter):
         except RelayError as exc:
             return {"backend": self.name, "available": False, "error": exc.message}
         try:
-            raw_ver = _quick_call(exe, "--version", fallback_stderr=True)
-            version = raw_ver.splitlines()[0].strip() if raw_ver else ""
-            help_txt = _quick_call(exe, "--help", fallback_stderr=True)
-            flags = set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt))
-            missing = sorted(set(REQUIRED_FLAGS) - flags)
-            slugs, labels = _parse_models_tsv(_quick_call(exe, "models"))
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                calls = {"--version": True, "--help": True, "models": False}.items()
+                raw_ver, help_txt, models_txt = pool.map(lambda call: _quick_call(exe, call[0], fallback_stderr=call[1]), calls)
+            missing = sorted(set(REQUIRED_FLAGS) - set(re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)\b", help_txt)))
+            slugs, labels = _parse_models_tsv(models_txt)
         except RelayError as exc:
             return {"backend": self.name, "available": False, "binary": exe, "error": exc.message}
         return {
             "backend": self.name,
             "available": not missing,
             "binary": exe,
-            "version": version,
+            "version": raw_ver.splitlines()[0].strip() if raw_ver else "",
             "supports_resume": True,
             "missing_flags": missing,
             "models": slugs,

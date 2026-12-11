@@ -13,6 +13,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -184,22 +185,44 @@ def _git_index_flags(cwd: Path) -> dict[str, str]:
     return flags
 
 
+def _git_ignored_deny_files(cwd: Path, deny_globs: list[str]) -> dict[str, dict[str, Any]]:
+    r = _git(cwd, "--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+    if r.returncode != 0:
+        raise RelayError("git_status_failed", f"git ignored-file status failed: {r.stderr.strip()}")
+    norms = [_norm_rel(rel) for rel in r.stdout.split("\0") if rel]
+    return {norm: _status_entry(cwd / norm, "!!") for norm in norms if matches_any(norm, deny_globs)}
+
+
+def _hash_git_path(cwd: Path, raw: str) -> str | None:
+    p = Path(raw.strip())
+    return _sha256_file(p if p.is_absolute() else cwd / p)
+
+
 def _git_path_hash(cwd: Path, git_rel: str) -> str | None:
     r = _git(cwd, "rev-parse", "--git-path", git_rel)
-    if r.returncode != 0:
+    return _hash_git_path(cwd, r.stdout) if r.returncode == 0 else None
+
+
+def _join_config_hash(cfg: str | None, wt_cfg: str | None) -> str | None:
+    if cfg is None and wt_cfg is None:
         return None
-    p = Path(r.stdout.strip())
-    return _sha256_file(p if p.is_absolute() else cwd / p)
+    return f"{cfg or ''}:{wt_cfg or ''}"
 
 
 def _git_config_hash(cwd: Path, *, shared_only: bool = False) -> str | None:
     cfg = _git_path_hash(cwd, "config")
-    if shared_only:
-        return cfg
-    wt_cfg = _git_path_hash(cwd, "config.worktree")
-    if cfg is None and wt_cfg is None:
-        return None
-    return f"{cfg or ''}:{wt_cfg or ''}"
+    return cfg if shared_only else _join_config_hash(cfg, _git_path_hash(cwd, "config.worktree"))
+
+
+def _git_repo_meta(cwd: Path) -> tuple[bool, str | None, str | None]:
+    """Batch the work-tree check and the exclude/config path lookups into a single rev-parse call."""
+    path_args = [arg for git_rel in ("info/exclude", "config", "config.worktree") for arg in ("--git-path", git_rel)]
+    r = _git(cwd, "rev-parse", "--is-inside-work-tree", *path_args)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) < 4 or lines[0].strip().lower() != "true":
+        return False, None, None
+    exclude_hash, cfg, wt_cfg = [_hash_git_path(cwd, line) for line in lines[1:4]]
+    return True, exclude_hash, _join_config_hash(cfg, wt_cfg)
 
 
 @dataclass
@@ -234,39 +257,24 @@ def capture_snapshot(
     cwd: Path, *, audit_logs: list[str] | None = None, deny_globs: list[str] | None = None
 ) -> WorkspaceSnapshot:
     """Capture workspace git HEAD, dirty/untracked file hashes, and protected audit-log hashes."""
-    is_git = _is_git_repo(cwd)
-    head = _git_head(cwd) if is_git else None
-    files = _git_status_files(cwd) if is_git else {}
-    index_flags = _git_index_flags(cwd) if is_git else {}
-    for rel, flag in index_flags.items():
-        if rel not in files:
-            files[rel] = _status_entry(cwd / rel, f"idx:{flag}")
-    if is_git and deny_globs:
-        r_ignored = _git(
-            cwd, "--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
-        )
-        if r_ignored.returncode != 0:
-            raise RelayError("git_status_failed", f"git ignored-file status failed: {r_ignored.stderr.strip()}")
-        for rel in r_ignored.stdout.split("\0"):
-            if rel:
-                norm = _norm_rel(rel)
-                if matches_any(norm, deny_globs):
-                    files[norm] = _status_entry(cwd / norm, "!!")
-    exclude_hash = _git_path_hash(cwd, "info/exclude") if is_git else None
-    config_hash = _git_config_hash(cwd) if is_git else None
-    audits: dict[str, str | None] = {}
-    for rel in audit_logs or []:
-        norm = _norm_rel(rel)
-        audits[norm] = _sha256_file(cwd / norm)
+    is_git, exclude_hash, config_hash = _git_repo_meta(cwd)
+    head, files, index_flags = None, {}, {}
+    if is_git:
+        calls = [(_git_head, (cwd,)), (_git_status_files, (cwd,)), (_git_index_flags, (cwd,))]
+        if deny_globs:
+            calls.append((_git_ignored_deny_files, (cwd, deny_globs)))
+        # Results are collected in submission order so git failures surface in the former sequential order.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            head, files, index_flags, *ignored = [f.result() for f in [pool.submit(fn, *args) for fn, args in calls]]
+        for rel, flag in index_flags.items():
+            if rel not in files:
+                files[rel] = _status_entry(cwd / rel, f"idx:{flag}")
+        for extra in ignored:
+            files.update(extra)
+    audits = {norm: _sha256_file(cwd / norm) for norm in map(_norm_rel, audit_logs or [])}
     return WorkspaceSnapshot(
-        cwd=str(cwd.resolve()),
-        is_git=is_git,
-        head=head,
-        files=files,
-        audit_logs=audits,
-        index_flags=index_flags,
-        exclude_hash=exclude_hash,
-        config_hash=config_hash,
+        cwd=str(cwd.resolve()), is_git=is_git, head=head, files=files, audit_logs=audits,
+        index_flags=index_flags, exclude_hash=exclude_hash, config_hash=config_hash,
     )
 
 
