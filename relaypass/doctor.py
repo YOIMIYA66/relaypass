@@ -16,6 +16,7 @@ from typing import Any
 
 from . import __version__
 from .core import RelayError, utc_now
+from .probe_cache import probe_backends_cached
 from .process import file_lock, get_process_born, pid_alive, same_born
 from .runner import probe_backends
 from .store import JobStore
@@ -156,8 +157,16 @@ def _inspect_state(store: JobStore) -> dict[str, Any]:
     }
 
 
-def _inspect_backends(names: list[str] | None, binaries: dict[str, str] | None) -> dict[str, Any]:
-    details = probe_backends(names=names, binaries=binaries)["backends"]
+def _inspect_backends(
+    names: list[str] | None,
+    binaries: dict[str, str] | None,
+    *,
+    cache_path: Path | None = None,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    details = probe_backends_cached(
+        names=names, binaries=binaries, cache_path=cache_path, use_cache=use_cache, probe_fn=probe_backends
+    )["backends"]
     available_names = [name for name, detail in details.items() if detail.get("available") is True]
     return {
         "available_count": len(available_names),
@@ -245,6 +254,7 @@ def run_doctor(
     binaries: dict[str, str] | None = None,
     stale_job_threshold: int = 20,
     large_state_mb: float = 50.0,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     package_dir = Path(__file__).resolve().parent
     runtime = {
@@ -257,7 +267,12 @@ def run_doctor(
     }
     git = _inspect_git(cwd)
     state = _inspect_state(store)
-    backend_summary = _inspect_backends(backends, binaries)
+    backend_summary = _inspect_backends(
+        backends,
+        binaries,
+        cache_path=store.root / "probe_cache.json" if use_cache else None,
+        use_cache=use_cache,
+    )
     checks = _build_checks(runtime, git, state, backend_summary, stale_job_threshold, large_state_mb)
     statuses = {check["status"] for check in checks}
     status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok"
