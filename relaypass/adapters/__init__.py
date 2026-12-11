@@ -8,8 +8,13 @@ from .base import BackendAdapter
 from .claude import ClaudeAdapter
 from .codex import CodexAdapter
 from .copilot import CopilotAdapter
+from .cursor import CursorAdapter
 from .dsh import DshAdapter
 from .fake import FakeAdapter
+from .gemini import GeminiAdapter
+from .grok import GrokAdapter
+from .kiro import KiroAdapter
+from .opencode import OpenCodeAdapter
 from .qoder import QoderAdapter
 
 ADAPTERS: dict[str, BackendAdapter] = {
@@ -17,12 +22,29 @@ ADAPTERS: dict[str, BackendAdapter] = {
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
     "copilot": CopilotAdapter(),
+    "cursor": CursorAdapter(),
     "dsh": DshAdapter(),
+    "gemini": GeminiAdapter(),
+    "grok": GrokAdapter(),
+    "kiro": KiroAdapter(),
+    "opencode": OpenCodeAdapter(),
     "qoder": QoderAdapter(),
     "fake": FakeAdapter(),
 }
 
-REAL_BACKENDS = ("agy", "claude", "codex", "copilot", "dsh", "qoder")
+REAL_BACKENDS = (
+    "agy",
+    "claude",
+    "codex",
+    "copilot",
+    "cursor",
+    "dsh",
+    "gemini",
+    "grok",
+    "kiro",
+    "opencode",
+    "qoder",
+)
 
 
 def get_adapter(name: str) -> BackendAdapter:
