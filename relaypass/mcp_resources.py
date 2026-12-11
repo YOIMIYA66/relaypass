@@ -1,0 +1,48 @@
+"""MCP resources for persisted relaypass jobs and their audit reports."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .core import RelayError
+from .report import generate_job_report
+from .store import JOB_ID_RE, JobStore
+
+_JOB_URI_PREFIX = "relaypass://job/"
+_REPORT_SUFFIX = "/report"
+
+
+def _parse_resource_uri(uri: str) -> tuple[str, bool]:
+    expected = "relaypass://job/<job_id> or relaypass://job/<job_id>/report"
+    if not uri.startswith(_JOB_URI_PREFIX):
+        raise RelayError("invalid_args", f"Invalid resource URI {uri!r}; expected {expected}")
+    resource_path = uri[len(_JOB_URI_PREFIX):]
+    is_report = resource_path.endswith(_REPORT_SUFFIX)
+    job_id = resource_path[:-len(_REPORT_SUFFIX)] if is_report else resource_path
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise RelayError("invalid_args", f"Invalid resource URI {uri!r}; expected {expected}")
+    return job_id, is_report
+
+
+def list_job_resources(store: JobStore) -> list[dict[str, str]]:
+    resources = []
+    for job in store.list_jobs(limit=50):
+        job_id = job.get("job_id")
+        if isinstance(job_id, str) and JOB_ID_RE.fullmatch(job_id):
+            resources.append({
+                "uri": f"{_JOB_URI_PREFIX}{job_id}",
+                "name": job_id,
+                "mimeType": "application/json",
+            })
+    return resources
+
+
+def read_job_resource(store: JobStore, uri: str) -> dict[str, Any]:
+    job_id, is_report = _parse_resource_uri(uri)
+    if is_report:
+        report = generate_job_report(store, job_id, fmt="markdown", output_path=None)
+        return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": report["content"]}]}
+    job = store.load_job(job_id)
+    text = json.dumps(job, ensure_ascii=False, indent=2)
+    return {"contents": [{"uri": uri, "mimeType": "application/json", "text": text}]}

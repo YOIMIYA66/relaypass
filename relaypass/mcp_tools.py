@@ -13,6 +13,7 @@ from .core import DEFAULT_TIMEOUT_SECONDS, RelayError
 from .doctor import run_doctor
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
+from .report import generate_job_report
 from .runner import (
     accept_job,
     cancel_job,
@@ -171,6 +172,17 @@ def _prune(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _report(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+    return generate_job_report(
+        store,
+        args["job_id"],
+        fmt=args["format"],
+        output_path=None,
+        include_patch=args["include_patch"],
+        max_patch_bytes=args["max_patch_bytes"],
+    )
+
+
 def _define(
     name: str,
     description: str,
@@ -288,6 +300,18 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
         {"job_id": ("string", "Identifier of the job to inspect.")},
         ("job_id",),
         lambda store, args: show_status(store, job_id=args["job_id"]),
+    ),
+    _define(
+        "relaypass_report",
+        "Generate an inline Markdown or HTML audit report for a persisted job.",
+        {
+            "job_id": ("string", "Identifier of the job to report."),
+            "format": ("string", "Report output format.", {"enum": ["markdown", "html"], "default": "markdown"}),
+            "include_patch": ("boolean", "Include the job patch in the report.", {"default": True}),
+            "max_patch_bytes": ("integer", "Maximum patch bytes to include.", {"default": 200000, "minimum": 1}),
+        },
+        ("job_id",),
+        _report,
     ),
     _define(
         "relaypass_jobs",
