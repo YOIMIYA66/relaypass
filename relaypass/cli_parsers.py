@@ -145,6 +145,25 @@ def _add_prune_parser(sub: Any) -> None:
     p_prune.add_argument("--dry-run", action="store_true", help="Report what would be deleted without deleting anything")
 
 
+def _add_flows_parser(sub: Any) -> None:
+    p_flows = sub.add_parser("flows", help="List, inspect, or prune persisted flow checkpoints")
+    flows_sub = p_flows.add_subparsers(dest="flows_command", required=True, parser_class=_RelayArgumentParser)
+
+    p_list = flows_sub.add_parser("list", help="List flow checkpoints newest first")
+    _add_common_store_args(p_list)
+    p_list.add_argument("--limit", type=_positive_int, default=30)
+
+    p_show = flows_sub.add_parser("show", help="Show a full flow checkpoint and resume hint")
+    _add_common_store_args(p_show)
+    p_show.add_argument("flow_id", metavar="FLOW_ID")
+
+    p_prune = flows_sub.add_parser("prune", help="Delete flow checkpoints outside a retention policy")
+    _add_common_store_args(p_prune)
+    p_prune.add_argument("--keep-last", type=_non_negative_int, default=None, help="Keep the newest N flows")
+    p_prune.add_argument("--older-than-days", type=float, default=None, help="Also prune flows older than this many days")
+    p_prune.add_argument("--dry-run", action="store_true", help="Report deletions without removing checkpoints")
+
+
 def _add_cycle_control_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-fix-rounds", type=_non_negative_int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
     p.add_argument("--worker-binary", default=None)
@@ -327,6 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_revert.add_argument("--reason", default="")
 
     _add_prune_parser(sub)
+    _add_flows_parser(sub)
     _add_doctor_parser(sub)
     _add_apply_parser(sub)
     _add_mcp_parser(sub)
