@@ -10,6 +10,7 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 
 <p>
   <a href="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/relaypass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/relaypass/"><img src="docs/assets/badges/pypi-relaypass.svg" alt="PyPI: relaypass" height="20"></a>
   <img src="docs/assets/badges/python-3-11.svg" alt="Python 3.11+">
   <img src="docs/assets/badges/dependencies-zero-stdlib.svg" alt="Zero Dependencies">
   <img src="docs/assets/badges/platform-windows-macos-linux.svg" alt="Platforms">
@@ -32,6 +33,17 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
 - **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX using pure Python stdlib locking (`msvcrt` on Windows, `fcntl` on POSIX): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
 - **Zero Dependencies + `.relaypass.toml` Profiles** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, and a vendor-neutral `SKILL.md`.
+
+### How `relaypass` Compares
+
+| Dimension | `relaypass` | Manual terminal switching | Single-vendor SDKs | Unofficial API proxies |
+| :--- | :--- | :--- | :--- | :--- |
+| Official CLI-only (zero ban risk) | Yes — 11 official local CLIs over existing logins | Yes — the same CLIs, driven by hand | No — vendor SDK/API instead of the official CLI | No — proxied or scraped credentials |
+| Cross-vendor 11 backends | Yes — one tool, every backend is an equal peer | Partial — possible, but per-CLI babysitting | No — locked to a single vendor | Partial — only what the proxy exposes |
+| Native multi-turn resume | Yes — `reply` / `cycle --resume-job` in the exact native session | No — manual context copy-paste | Partial — vendor thread APIs only | No — stateless or emulated sessions |
+| Mechanical write/commit/verify gates | Yes — allow/deny, HEAD guard, audit-log SHA-256, verify gate | No — human discipline only | No — not provided | No — not provided |
+| Zero runtime deps | Yes — Python 3.11+ standard library only | Yes — nothing to install | No — vendor SDK dependency tree | Partial — proxy service dependency |
+| Independent zero-context review | Yes — fresh read-only reviewer with fail-closed verdict | No — same-session self-review | Partial — only if you build it | No — not provided |
 
 ---
 
@@ -61,6 +73,34 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 
 ## Installation
 
+### Option 1: Install from PyPI (Recommended)
+
+```bash
+pip install relaypass
+# or run without installing globally:
+uvx relaypass doctor --pretty
+```
+
+`relaypass` declares zero runtime dependencies, so `pip install relaypass` pulls in nothing else.
+
+### Option 2: From Source (Contributors)
+
+```bash
+git clone https://github.com/YOIMIYA66/relaypass.git
+cd relaypass
+pip install -e .
+relaypass --version
+python -m relaypass --version
+```
+
+`python -m relaypass` provides the same CLI as the `relaypass` executable. Installed packages also include the PEP 561 `relaypass/py.typed` marker, so type checkers can use the inline annotations in `relaypass.flow` and the other Python APIs.
+
+Each GitHub Release includes verified wheel, sdist, and `SHA256SUMS.txt` assets. Releases can publish to PyPI with zero-token OIDC Trusted Publishing; see [Publishing relaypass](docs/PUBLISHING.md) for setup and release instructions.
+
+### Option 3: Direct Windows Launcher (Zero `pip` Needed)
+
+Add `<clone-dir>\bin` to your User `PATH` and call `relaypass` directly (powered by `bin\relaypass.cmd`; set `RELAYPASS_PYTHON` to pin a specific Python 3.11+ interpreter).
+
 ### One-Click AI Install Prompt
 
 Copy and paste into **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI** to install, register the Skill, and run read-only verification automatically:
@@ -75,24 +115,6 @@ Please install and verify YOIMIYA66/relaypass on my machine:
 5. Run read-only verification: `relaypass --version` and `relaypass probe`, then report which official CLIs (`agy`, `claude`, `codex`, `copilot`, `cursor-agent`, `dsh`, `gemini`, `grok`, `kiro-cli`, `opencode`, `qodercli`) are available.
 6. Guardrails: do NOT spend model credits, do NOT modify existing CLI login tokens, and ask me before creating `~/.config/relaypass/config.toml` or `.relaypass.toml`.
 ```
-
-### Option 1: Editable Python Install (Windows / macOS / Linux)
-
-```bash
-git clone https://github.com/YOIMIYA66/relaypass.git
-cd relaypass
-pip install -e .
-relaypass --version
-python -m relaypass --version
-```
-
-`python -m relaypass` provides the same CLI as the `relaypass` executable. Installed packages also include the PEP 561 `relaypass/py.typed` marker, so type checkers can use the inline annotations in `relaypass.flow` and the other Python APIs.
-
-Each GitHub Release includes verified wheel, sdist, and `SHA256SUMS.txt` assets. Releases can publish to PyPI with zero-token OIDC Trusted Publishing; see [Publishing relaypass](docs/PUBLISHING.md) for setup and release instructions.
-
-### Option 2: Direct Windows Launcher (Zero `pip` Needed)
-
-Add `<clone-dir>\bin` to your User `PATH` and call `relaypass` directly (powered by `bin\relaypass.cmd`; set `RELAYPASS_PYTHON` to pin a specific Python 3.11+ interpreter).
 
 ### Register the Agent Skill
 
@@ -282,6 +304,15 @@ Every `AgentSpec` carries its allow/deny/audit/git/verify guardrails. `parallel(
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    A["Coordinator (IDE / Agent / Flow)"] --> B["start / cycle"]
+    B --> C["Official Headless CLI (11 backends, isolated worktree)"]
+    C --> D["Mechanical Gate (allow/deny, .git hash guards, verify)"]
+    D --> E["Zero-Context Reviewer"]
+    E --> F["accept / apply / revert"]
+```
+
 ```text
 relaypass/
 ├── relaypass/
@@ -309,7 +340,8 @@ relaypass/
 │   └── relaypass/SKILL.md  # Vendor-neutral Agent Skill
 ├── tests/               # Offline unit & CLI integration suite (Ubuntu + Windows CI)
 ├── scripts/
-│   └── check_limits.py  # Zero-debt AST size caps & import-cycle checks
+│   ├── check_limits.py  # Zero-debt AST size caps & import-cycle checks
+│   └── live_e2e.py      # Standardized live E2E conformance runner
 ├── CHANGELOG.md
 ├── ACCEPTANCE.md
 └── ROLLBACK.md
@@ -327,6 +359,7 @@ Runtime job logs, worktrees, and round artifacts live outside target repositorie
 - `full-test`: `python -X utf8 -m pytest -q --tb=line`
 - `hygiene`: `python -B -X utf8 scripts/check_limits.py` enforces zero-debt AST limits in CI: every module is `<= 600` effective lines, every function is `<= 120` effective lines, and circular internal imports are forbidden, with no grandfathered baselines.
 - `lint-and-typecheck`: `ruff check relaypass tests scripts`, `python -m mypy --ignore-missing-imports relaypass`, and `python -m mypy --ignore-missing-imports --platform win32 relaypass` gate Linux and Windows typeshed parity.
+- `live-e2e`: `python scripts/live_e2e.py --backend <name> [--model <m>] [--effort <e>] [--timeout 90] [--mode readonly|worktree] [--json|--markdown]` runs the standardized conformance check against any installed official CLI — it seeds a throwaway git repo with a deterministic canary, probes the backend, runs a two-turn read-only `start` + `reply` in the same native session, optionally adds a scoped `--worktree --allow notes.txt` write check that must export `changes.patch` while leaving the source repo clean, and emits a sanitized JSON or Markdown report (exit `0` pass, `1` fail). Use `--backend fake` for offline runs; `tests/test_live_e2e_harness.py` covers it.
 - `contributing-and-security`: see [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and [SECURITY.md](SECURITY.md) for the support policy and private vulnerability reporting.
 - `high-risk`: `relaypass/policy.py` & `relaypass/policy_worktree.py` (gates, worktrees, revert), `relaypass/prune.py` (fail-closed job deletion), `relaypass/config.py` (security-list merge), `relaypass/store.py` (locks & overlap guard), `relaypass/adapters/qoder.py` (tool denial & transcript verification), `relaypass/process.py` (Windows PID & tree cleanup)
 - `do-not-edit`: `LICENSE`, active runtime `state/` files while jobs are running
