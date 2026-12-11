@@ -11,9 +11,16 @@ from typing import Any
 
 from ..core import RelayError, RoundResult
 from ..process import run_cli
+from ._stream import (
+    as_dict,
+    assemble_text as _assemble_text,
+    numeric_values,
+    read_jsonl,
+    text_content as _text_content,
+    validate_resume,
+)
 from .base import (
     BackendAdapter,
-    is_real_number,
     resolve_resumable_sid,
     scrub_env,
     validate_session_id,
@@ -55,16 +62,7 @@ def _validate_inputs(role: str, model: str | None, effort: str | None) -> str:
 
 
 def _validate_resume(resume_session_id: str | None) -> str | None:
-    if resume_session_id is None:
-        return None
-    valid = validate_session_id(resume_session_id)
-    if valid is None:
-        raise RelayError(
-            "opencode_invalid_session_id",
-            f"Invalid OpenCode resume session ID: {resume_session_id!r}",
-            details={"native_session_id": None, "resumable": False},
-        )
-    return valid
+    return validate_resume(resume_session_id, "opencode", "OpenCode")
 
 
 def _clean_env(role: str | None = None) -> dict[str, str]:
@@ -79,20 +77,9 @@ def _clean_env(role: str | None = None) -> dict[str, str]:
     return env
 
 
-def _text_content(content: Any) -> str | None:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            block["text"] for block in content
-            if isinstance(block, dict) and isinstance(block.get("text"), str)
-        )
-    return None
-
-
 def _event_text(event: dict[str, Any]) -> tuple[str | None, bool]:
     event_type = event.get("type")
-    part = event.get("part") if isinstance(event.get("part"), dict) else {}
+    part = as_dict(event.get("part"))
     if event_type == "text":
         return _text_content(part.get("text") if "text" in part else event.get("text")), True
     if event_type in ("message", "assistant"):
@@ -114,35 +101,14 @@ def _event_text(event: dict[str, Any]) -> tuple[str | None, bool]:
     return None, False
 
 
-def _assemble_text(chunks: list[tuple[str, bool]], final_text: str | None) -> str:
-    if final_text is not None:
-        return final_text
-    output = ""
-    delta_run = ""
-    for text, is_delta in chunks:
-        if is_delta:
-            output += text
-            delta_run += text
-            continue
-        if delta_run and (text == delta_run or delta_run.endswith(text)):
-            delta_run = ""
-            continue
-        if delta_run and text.startswith(delta_run):
-            output = output[:-len(delta_run)] + text
-        else:
-            output += ("\n" if output and not output.endswith("\n") else "") + text
-        delta_run = ""
-    return output
-
-
 def _session_id(event: dict[str, Any]) -> Any:
     for key in ("sessionID", "session_id", "sessionId"):
         if event.get(key) not in (None, ""):
             return event[key]
-    part = event.get("part") if isinstance(event.get("part"), dict) else {}
+    part = as_dict(event.get("part"))
     if part.get("sessionID") not in (None, ""):
         return part["sessionID"]
-    session = event.get("session") if isinstance(event.get("session"), dict) else {}
+    session = as_dict(event.get("session"))
     return session.get("id")
 
 
@@ -158,11 +124,6 @@ def _error_message(event: dict[str, Any]) -> str | None:
     return str(raw or event.get("message") or event.get("response") or "OpenCode reported an error")
 
 
-def _merge_numbers(target: dict[str, int | float], raw: Any) -> None:
-    if isinstance(raw, dict):
-        target.update({key: value for key, value in raw.items() if is_real_number(value)})
-
-
 def parse_opencode_jsonl(stdout_text: str) -> dict[str, Any]:
     session_id: Any = None
     session_ids: list[Any] = []
@@ -173,18 +134,8 @@ def parse_opencode_jsonl(stdout_text: str) -> dict[str, Any]:
     usage: dict[str, int | float] = {}
     cost_usd: float | None = None
     num_turns: int | None = None
-    malformed = 0
-    for raw in (stdout_text or "").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            malformed += 1
-            continue
-        if not isinstance(event, dict):
-            continue
+    events, malformed, _ = read_jsonl(stdout_text or "")
+    for event in events:
         event_session = _session_id(event)
         if event_session not in (None, ""):
             session_id = event_session
@@ -200,17 +151,19 @@ def parse_opencode_jsonl(stdout_text: str) -> dict[str, Any]:
         error = _error_message(event)
         if error:
             errors.append(error)
-        part = event.get("part") if isinstance(event.get("part"), dict) else {}
-        _merge_numbers(usage, event.get("usage"))
-        _merge_numbers(usage, part.get("tokens"))
+        part = as_dict(event.get("part"))
+        usage.update(numeric_values(event.get("usage")))
+        usage.update(numeric_values(part.get("tokens")))
         for container in (event, part):
             for key in ("cost_usd", "total_cost_usd", "cost"):
-                if is_real_number(container.get(key)):
-                    cost_usd = float(container[key])
+                value = container.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    cost_usd = float(value)
         if event_type == "step_finish":
             num_turns = (num_turns or 0) + 1
-        if is_real_number(event.get("num_turns")):
-            num_turns = int(event["num_turns"])
+        value = event.get("num_turns")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            num_turns = int(value)
     warnings = [f"Ignored {malformed} malformed JSONL line(s)."] if malformed else []
     return {
         "session_id": session_id,

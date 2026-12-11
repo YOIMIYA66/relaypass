@@ -12,6 +12,7 @@ from typing import Any
 from ..core import RelayError, RoundResult
 from ..process import run_cli
 from .base import BackendAdapter, resolve_resumable_sid, scrub_env, validate_session_id
+from ._stream import read_jsonl
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -170,16 +171,8 @@ def parse_dsh_jsonl(stdout_text: str) -> dict[str, Any]:
     turn_count = 0
     event_count = 0
 
-    for raw in (stdout_text or "").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
+    events, _, _ = read_jsonl(stdout_text or "")
+    for ev in events:
         event_count += 1
         sid = _session_id_of(ev)
         if sid:
