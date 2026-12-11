@@ -23,6 +23,7 @@ from . import __version__
 from .adapters import list_backends
 from .config import merge_cli_overrides, resolve_config
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+from .doctor import run_doctor
 from .prune import prune_jobs
 from .runner import (
     accept_job,
@@ -154,6 +155,13 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional model-request retry limit passed through to backends that support it",
     )
+
+
+def _add_doctor_parser(sub: Any) -> None:
+    p_doctor = sub.add_parser("doctor", help="Diagnose runtime, Git, state, and backend readiness")
+    _add_common_store_args(p_doctor)
+    p_doctor.add_argument("--cwd", type=Path, default=None, help="Directory to inspect for Git readiness")
+    p_doctor.add_argument("--backend", action="append", default=None, help="Specific backend(s) to probe (repeatable)")
 
 
 def _add_prune_parser(sub: Any) -> None:
@@ -319,6 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_revert.add_argument("--reason", default="")
 
     _add_prune_parser(sub)
+    _add_doctor_parser(sub)
 
     return parser
 
@@ -471,6 +480,8 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
 
 
 def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    if args.command == "doctor":
+        return run_doctor(store, cwd=args.cwd, backends=args.backend)
     if args.command == "start":
         return _start_command(args, store, eff)
     if args.command == "reply":
@@ -545,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         store, eff = _resolve_store(args)
         out = _dispatch_command(args, store, eff)
         _emit(out, pretty=pretty)
+        if args.command == "doctor":
+            return 1 if out.get("status") == "fail" else 0
         return STATE_EXIT_CODES.get(str(out.get("state") or ""), 0)
 
     except RelayError as exc:
