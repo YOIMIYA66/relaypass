@@ -8,7 +8,7 @@ Exit codes:
   4 - `review_failed` (independent reviewer returned FAIL after auto-fix budget)
   5 - `gate_failed` (mechanical safety gate violation: scope/deny/commit/audit-log/non-git/reviewer-edit)
   5 - `revert_incomplete` (one or more touched files could not be reverted safely)
-  6 - `verify_failed` (local `--enforce-verify` command failed after auto-fix budget; reviewer skipped)
+  6 - `verify_failed` (verification exhausted auto-fix) or `budget_exceeded` (credit/cost circuit breaker)
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Any, NoReturn
 
 from . import __version__
 from .adapters import list_backends
+from .apply import apply_job_patch, check_patch_overlaps
 from .config import merge_cli_overrides, resolve_config
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
 from .doctor import run_doctor
@@ -46,6 +47,7 @@ STATE_EXIT_CODES: dict[str, int] = {
     "gate_failed": 5,
     "revert_incomplete": 5,
     "verify_failed": 6,
+    "budget_exceeded": 6,
 }
 
 
@@ -178,6 +180,27 @@ def _add_prune_parser(sub: Any) -> None:
     p_prune.add_argument("--dry-run", action="store_true", help="Report what would be deleted without deleting anything")
 
 
+def _add_cycle_control_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--max-fix-rounds", type=_non_negative_int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
+    p.add_argument("--worker-binary", default=None)
+    p.add_argument("--reviewer-binary", default=None)
+    p.add_argument("--max-credits", type=float, default=None, help="Stop before another round at this credit total")
+    p.add_argument("--max-cost-usd", type=float, default=None, help="Stop before another round at this USD cost")
+
+
+def _add_apply_parser(sub: Any) -> None:
+    p_apply = sub.add_parser("apply", help="Check or apply a job patch, or detect touched-file overlaps")
+    _add_common_store_args(p_apply)
+    p_apply.add_argument("job_ids", nargs="+", metavar="JOB_ID")
+    p_apply.add_argument("--target-cwd", type=Path, default=None, help="Override the git work-tree destination")
+    p_apply.add_argument("--check", action="store_true", help="Dry-run the patch without modifying the target")
+    p_apply.add_argument("--no-3way", dest="three_way", action="store_false", default=True)
+    p_apply.add_argument("--accept", action="store_true", help="Accept the job and remove its worktree after applying")
+    p_apply.add_argument(
+        "--check-overlaps", action="store_true", help="Report files touched by two or more of the listed jobs"
+    )
+
+
 def _resolve_store(args: argparse.Namespace) -> tuple[JobStore, dict[str, Any]]:
     """Resolve layered config, then build the state-dir store every non-probe/config command shares."""
     eff = resolve_config(
@@ -289,9 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Run independent reviewer after worker & verify gates (use --no-review for worker/verify-only cycles)",
     )
-    p_cyc.add_argument("--max-fix-rounds", type=_non_negative_int, default=None, help="Auto-fix iterations on verify/review FAIL (default: 1)")
-    p_cyc.add_argument("--worker-binary", default=None)
-    p_cyc.add_argument("--reviewer-binary", default=None)
+    _add_cycle_control_args(p_cyc)
 
     # status
     p_st = sub.add_parser("status", help="Inspect full job state and round artifacts")
@@ -328,6 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_prune_parser(sub)
     _add_doctor_parser(sub)
+    _add_apply_parser(sub)
 
     return parser
 
@@ -476,6 +498,8 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         reviewer_binary=args.reviewer_binary,
         max_output_tokens=merged["max_output_tokens"],
         max_model_request_retries=merged["max_model_request_retries"],
+        max_credits=args.max_credits,
+        max_cost_usd=args.max_cost_usd,
     )
 
 
@@ -509,6 +533,19 @@ def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, 
         )
     if args.command == "cycle":
         return _cycle_command(args, store, eff)
+    if args.command == "apply":
+        if args.check_overlaps:
+            return check_patch_overlaps(store, args.job_ids)
+        if len(args.job_ids) != 1:
+            raise RelayError("invalid_args", "apply requires exactly one JOB_ID unless --check-overlaps is used")
+        return apply_job_patch(
+            store,
+            job_id=args.job_ids[0],
+            target_cwd=args.target_cwd,
+            check_only=args.check,
+            three_way=args.three_way,
+            accept_after=args.accept,
+        )
     if args.command == "status":
         return show_status(store, job_id=args.job_id)
     if args.command == "jobs":
@@ -558,6 +595,8 @@ def main(argv: list[str] | None = None) -> int:
         _emit(out, pretty=pretty)
         if args.command == "doctor":
             return 1 if out.get("status") == "fail" else 0
+        if args.command == "apply":
+            return 0
         return STATE_EXIT_CODES.get(str(out.get("state") or ""), 0)
 
     except RelayError as exc:
