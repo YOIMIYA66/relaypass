@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -219,13 +220,13 @@ def _finalize_cancel_if_requested(store: JobStore, job_id: str) -> dict[str, Any
 
 def probe_backends(names: list[str] | None = None, *, binaries: dict[str, str] | None = None) -> dict[str, Any]:
     """Probe installed official CLI backends and report availability, versions, and models."""
-    targets = names or list_backends(include_fake=False)
-    bins = binaries or {}
-    results: dict[str, Any] = {}
-    for name in targets:
-        adapter = get_adapter(name)
-        results[name] = adapter.probe(binary=bins.get(name))
-    return {"probed_at": utc_now(), "backends": results}
+    targets, bins = names or list_backends(include_fake=False), binaries or {}
+    adapters = [(name, get_adapter(name)) for name in targets]
+    if len(adapters) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(adapters), 16)) as pool:
+            futures = [pool.submit(adapter.probe, binary=bins.get(name)) for name, adapter in adapters]
+            return {"probed_at": utc_now(), "backends": dict(zip(targets, (f.result() for f in futures)))}
+    return {"probed_at": utc_now(), "backends": {name: adapter.probe(binary=bins.get(name)) for name, adapter in adapters}}
 
 
 def _recompute_credits(rounds: list[dict[str, Any]]) -> dict[str, Any]:
