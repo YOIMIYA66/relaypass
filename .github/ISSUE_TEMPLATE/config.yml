@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Advisories
+    url: https://github.com/YOIMIYA66/relaypass/security/advisories/new
+    about: Report suspected vulnerabilities privately. Do not file a public security issue.
+  - name: Discussions
+    url: https://github.com/YOIMIYA66/relaypass/discussions
+    about: Ask questions and discuss ideas with the community.

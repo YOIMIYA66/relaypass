@@ -8,17 +8,40 @@ dynamic = ["version"]
 description = "Cross-platform delegation, native session handoff, mechanical safety gates, and guardrailed Python workflows across 11 official headless CLI backends."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
+keywords = ["ai", "agents", "cli", "delegation", "handoff", "multi-agent", "workflow", "orchestration"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Build Tools",
+    "Typing :: Typed",
+]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8", "build>=1.2", "mypy>=1.10"]
+
+[project.urls]
+Homepage = "https://github.com/YOIMIYA66/relaypass"
+Repository = "https://github.com/YOIMIYA66/relaypass"
+Issues = "https://github.com/YOIMIYA66/relaypass/issues"
+Changelog = "https://github.com/YOIMIYA66/relaypass/blob/main/CHANGELOG.md"
 
 [project.scripts]
 relaypass = "relaypass.cli:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "relaypass.__version__"}
+
+[tool.setuptools.package-data]
+relaypass = ["py.typed"]
 
 [tool.setuptools.packages.find]
 include = ["relaypass*"]
@@ -32,6 +55,10 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Cleared when runner.py is decomposed below the size ratchet.
+"relaypass/runner.py" = ["E701", "E702"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 25
