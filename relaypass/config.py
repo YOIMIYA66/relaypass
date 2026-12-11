@@ -108,8 +108,16 @@ def _dedupe_list(items: list[str]) -> list[str]:
 
 def _normalize_section(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
+    seen: dict[str, str] = {}
     for k, v in raw.items():
         key = KEY_ALIASES.get(k, k)
+        canonical = "forbid_commit" if key == "allow_commit" else key
+        if canonical in seen:
+            raise RelayError(
+                "config_duplicate_key",
+                f"Config keys {seen[canonical]!r} and {k!r} in {source} both set {canonical!r}",
+            )
+        seen[canonical] = k
         if key in SCALAR_KEYS:
             if key in BOOL_KEYS:
                 if not isinstance(v, bool):
@@ -129,7 +137,11 @@ def _normalize_section(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
             if isinstance(v, str):
                 out[key] = [v]
             elif isinstance(v, list):
-                out[key] = [str(x) for x in v]
+                if not all(isinstance(x, str) for x in v):
+                    raise RelayError(
+                        "config_invalid_type", f"Config key {k!r} in {source} must contain only strings"
+                    )
+                out[key] = list(v)
             else:
                 raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a list of strings")
         elif key == "allow_commit":

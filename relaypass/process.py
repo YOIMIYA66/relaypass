@@ -3,17 +3,95 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import os
 import secrets
 import signal
 import subprocess
+import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from .core import RelayError
+
+
+_active_cancel_file: contextvars.ContextVar[Path | None] = contextvars.ContextVar("active_cancel_file", default=None)
+
+
+def active_cancel_file() -> Path | None:
+    return _active_cancel_file.get()
+
+
+@contextlib.contextmanager
+def cancel_file_scope(path: Path | None) -> Iterator[None]:
+    token = _active_cancel_file.set(path)
+    try:
+        yield
+    finally:
+        _active_cancel_file.reset(token)
+
+
+def process_identity(pid: int) -> dict[str, Any] | None:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        )
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        try:
+            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            if not kernel32.GetProcessTimes(handle, *(ctypes.byref(value) for value in (created, exited, kernel, user))):
+                return None
+            born = (created.dwHighDateTime << 32) | created.dwLowDateTime
+            return {"pid": pid, "born": born}
+        finally:
+            kernel32.CloseHandle(handle)
+    if sys.platform == "linux":
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            fields = stat.rpartition(")")[2].split()
+            return {"pid": pid, "born": int(fields[19])}
+        except (OSError, ValueError, IndexError):
+            return None
+    return {"pid": pid, "born": None}
+
+
+def get_process_born(pid: int) -> int | float | None:
+    identity = process_identity(pid)
+    return identity.get("born") if identity is not None else None
+
+
+def same_born(a: int | float | None, b: int | float | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    if isinstance(a, bool) or isinstance(b, bool):
+        return False
+    if isinstance(a, int) and isinstance(b, int):
+        return a == b
+    try:
+        return abs(float(a) - float(b)) <= 0.001
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def pid_alive(pid: int) -> bool:
@@ -177,6 +255,70 @@ class RunOutput:
     stderr: str
     duration_ms: int
     timed_out: bool = False
+    canceled: bool = False
+
+
+def _terminate_spawned(proc: subprocess.Popen, job: _WinJobObject | None) -> None:
+    if job is not None:
+        job.terminate()
+        if os.name == "nt":
+            # Keep the Job handle open until taskkill has finished to prevent PID reuse.
+            terminate_tree(proc)
+    else:
+        terminate_tree(proc)
+
+
+def _drain_pipe(pipe: Any, chunks: list[bytes]) -> None:
+    with pipe:
+        while chunk := pipe.read(65536):
+            chunks.append(chunk)
+
+
+def _write_stdin(proc: subprocess.Popen, payload: bytes) -> None:
+    try:
+        proc.stdin.write(payload)
+        proc.stdin.flush()
+    except (BrokenPipeError, OSError):
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+
+
+def _poll_communicate(
+    proc: subprocess.Popen, payload: bytes | None, marker: Path, deadline: float | None, job: _WinJobObject | None
+) -> tuple[bytes, bytes, bool, bool]:
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    threads = [
+        threading.Thread(target=_drain_pipe, args=(proc.stdout, out_chunks), daemon=True),
+        threading.Thread(target=_drain_pipe, args=(proc.stderr, err_chunks), daemon=True),
+    ]
+    if payload is not None:
+        threads.append(threading.Thread(target=_write_stdin, args=(proc, payload), daemon=True))
+    for thread in threads:
+        thread.start()
+    timed_out = canceled = False
+    try:
+        while True:
+            if marker.exists():
+                canceled = True
+                break
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                timed_out = True
+                break
+            try:
+                proc.wait(timeout=0.1 if remaining is None else min(0.1, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                pass
+        if timed_out or canceled:
+            _terminate_spawned(proc, job)
+    finally:
+        for thread in threads:
+            thread.join(timeout=2)
+    return b"".join(out_chunks), b"".join(err_chunks), timed_out, canceled
 
 
 def run_cli(
@@ -188,11 +330,12 @@ def run_cli(
     timeout: int | None = None,
     stdout_path: Path | None = None,
     stderr_path: Path | None = None,
+    cancel_file: Path | None = None,
 ) -> RunOutput:
     """Execute a CLI command with stdin piping, UTF-8 capture, timeout, and tree cleanup."""
     kwargs: dict = {
         "cwd": str(cwd),
-        "stdin": subprocess.PIPE,
+        "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "env": env,
@@ -214,26 +357,27 @@ def run_cli(
         job = None  # fall back to taskkill/killpg tree cleanup
 
     timed_out = False
-    payload = stdin_text.encode("utf-8") if stdin_text is not None else b""
+    canceled = False
+    marker = cancel_file if cancel_file is not None else active_cancel_file()
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    payload = stdin_text.encode("utf-8") if stdin_text is not None else None
     try:
         try:
-            out_b, err_b = proc.communicate(input=payload, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            if job is not None:
-                job.terminate()
+            if marker is not None:
+                out_b, err_b, timed_out, canceled = _poll_communicate(proc, payload, marker, deadline, job)
             else:
-                terminate_tree(proc)
-            try:
-                out_b, err_b = proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired as exc2:
-                out_b = exc2.stdout or b""
-                err_b = exc2.stderr or b""
+                try:
+                    out_b, err_b = proc.communicate(input=payload, timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    _terminate_spawned(proc, job)
+                    try:
+                        out_b, err_b = proc.communicate(timeout=10)
+                    except subprocess.TimeoutExpired as exc2:
+                        out_b = exc2.stdout or b""
+                        err_b = exc2.stderr or b""
         except BaseException:
-            if job is not None:
-                job.terminate()
-            else:
-                terminate_tree(proc)
+            _terminate_spawned(proc, job)
             raise
     finally:
         if job is not None:
@@ -256,6 +400,7 @@ def run_cli(
         stderr=err_s,
         duration_ms=duration_ms,
         timed_out=timed_out,
+        canceled=canceled,
     )
 
 

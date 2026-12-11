@@ -56,21 +56,27 @@ def _git_lock_args(args: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *_git_lock_args(args), *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *_git_lock_args(args), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RelayError("git_timeout", f"git {' '.join(args)} timed out after 30s") from exc
 
 
 def _git_raw(cwd: Path, *args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     # Byte-exact output: text mode would translate CRLF inside patch bodies and corrupt them.
-    return subprocess.run(
-        ["git", "-C", str(cwd), *_git_lock_args(args), *args], capture_output=True, timeout=30, input=input
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *_git_lock_args(args), *args], capture_output=True, timeout=30, input=input
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RelayError("git_timeout", f"git {' '.join(args)} timed out after 30s") from exc
 
 
 def _is_git_repo(cwd: Path) -> bool:
@@ -585,6 +591,8 @@ def run_verify_commands(cwd: Path, cmds: list[str], *, timeout: int = 300) -> Ve
                 # even when the direct shell already exited.
                 if job is not None:
                     job.terminate()
+                    if os.name == "nt":
+                        terminate_tree(proc)
                 else:
                     terminate_tree(proc)
                 try:

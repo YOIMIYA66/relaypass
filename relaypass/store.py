@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterator, TypeVar
 
 from .core import DEFAULT_MAX_CONCURRENT, RelayError, utc_now
 from .policy import globs_may_overlap
-from .process import file_lock, pid_alive
+from .process import file_lock, get_process_born, pid_alive, same_born
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ADMIN_ROLE = "admin"  # short-lived accept/cancel/revert claim; never counts toward max_concurrent
@@ -89,6 +89,9 @@ class JobStore:
     def job_file(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "job.json"
 
+    def cancel_marker_path(self, job_id: str) -> Path:
+        return self.job_dir(job_id) / ".cancel"
+
     def round_dir(self, job_id: str, round_index: int) -> Path:
         d = self.job_dir(job_id) / "rounds" / f"round_{round_index:02d}"
         d.mkdir(parents=True, exist_ok=True)
@@ -121,7 +124,7 @@ class JobStore:
             jf = p / "job.json"
             if jf.is_file():
                 try:
-                    out.append(json.loads(jf.read_text(encoding="utf-8")))
+                    out.append(json.loads(_retry_sharing_violation(lambda: jf.read_text(encoding="utf-8"))))
                 except (OSError, ValueError):
                     continue
         out.sort(key=lambda j: j.get("updated_at") or j.get("created_at") or "", reverse=True)
@@ -138,14 +141,21 @@ class JobStore:
             return {}
         if not isinstance(raw, dict):
             return {}
-        # Evict dead PIDs automatically so crashes never permanently wedge slots.
         alive: dict[str, dict[str, Any]] = {}
         for jid, slot in raw.items():
             if not isinstance(slot, dict):
                 continue
             pid = slot.get("pid")
-            if isinstance(pid, int) and pid_alive(pid):
-                alive[jid] = slot
+            if not isinstance(pid, int) or not pid_alive(pid):
+                continue
+            recorded_born = slot.get("born")
+            current_born = get_process_born(pid)
+            if recorded_born is not None and current_born is not None and not same_born(recorded_born, current_born):
+                continue
+            expires_at = slot.get("expires_at")
+            if isinstance(expires_at, (int, float)) and time.time() >= expires_at:
+                continue
+            alive[jid] = slot
         return alive
 
     def acquire_slot(
@@ -155,8 +165,13 @@ class JobStore:
         cwd: Path,
         role: str,
         allow_globs: list[str],
+        stale_after: float | None = None,
     ) -> None:
-        """Reserve an active execution slot with bounded parallelism and write-overlap protection."""
+        """Reserve an active slot with bounded parallelism and write-overlap protection.
+
+        Same-checkout disjoint workers remain permitted: callers depend on it, and git
+        snapshots cannot attribute writes per process, so callers own that attribution risk.
+        """
         norm_cwd = _cwd_key(cwd)
         with file_lock(self.lock_path):
             active = self._read_active_unlocked()
@@ -182,11 +197,13 @@ class JobStore:
                             )
             active[job_id] = {
                 "pid": os.getpid(),
+                "born": get_process_born(os.getpid()),
                 "cwd": str(cwd.resolve()),
                 "cwd_key": norm_cwd,
                 "role": role,
                 "allow_globs": list(allow_globs),
                 "started_at": utc_now(),
+                "expires_at": time.time() + stale_after if stale_after is not None else None,
             }
             _atomic_write_json(self.active_path, active)
 
@@ -221,6 +238,7 @@ class JobStore:
                 )
             active[job_id] = {
                 "pid": os.getpid(),
+                "born": get_process_born(os.getpid()),
                 "cwd": None,
                 "cwd_key": "",
                 "role": ADMIN_ROLE,
