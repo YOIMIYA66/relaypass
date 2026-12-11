@@ -133,11 +133,12 @@ cp skills/relaypass/SKILL.md ~/.agents/skills/relaypass/SKILL.md
 
 ```bash
 relaypass probe
+relaypass probe --no-cache
 relaypass doctor --pretty
-relaypass doctor --cwd "<repo>" --backend copilot --backend kiro
+relaypass doctor --no-cache --cwd "<repo>" --backend copilot --backend kiro
 ```
 
-`relaypass doctor` reports runtime, Git/worktree readiness, state-directory health, and backend availability in one JSON report. Use `--cwd` to inspect a repository and repeatable `--backend` options to limit backend probes.
+`relaypass doctor` reports runtime, Git/worktree readiness, state-directory health, and backend availability in one JSON report. Use `--cwd` to inspect a repository and repeatable `--backend` options to limit backend probes. Successful probes use a binary-fingerprint cache; pass `--no-cache` to either `probe` or `doctor` to bypass cache reads/writes and probe live.
 
 ### 2. Optional Project Config (`.relaypass.toml`)
 
@@ -198,6 +199,7 @@ relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
 > **Tips**:
 > - `--enforce-verify` runs `--verify-cmd` locally after the worker finishes; failures feed back into the same worker session (or exit `6`) before optional review.
 > - `--worktree` runs the selected workflow in an isolated detached git worktree, keeps your main working tree untouched, exports `changes.patch`, and lets multiple overlapping write agents run concurrently on the same repo.
+> - `cycle --max-credits <n> --max-cost-usd <usd>` stops before extra review/fix rounds when cumulative credits or USD cost reach either limit, returning `state="budget_exceeded"` and exit `6`.
 > - Live phase milestones stream to `stderr` while `stdout` stays strict JSON (pass `-q` / `--quiet` to silence `stderr`).
 
 ### 4. Bidirectional Follow-Up, Safe Revert & Accept
@@ -211,7 +213,16 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 
 # Inspect the real diff/patch and desired checks, then accept (cleans worktree unless --keep-worktree):
 relaypass accept <job_id> --note "Inspected and accepted"
+
+# Dry-run or land a worktree patch; --accept also accepts the job and removes its worktree:
+relaypass apply <job_id> --check
+relaypass apply <job_id> --accept
+
+# Detect touched-file collisions before landing patches from parallel worktrees:
+relaypass apply --check-overlaps <job1> <job2>
 ```
+
+`relaypass apply` runs `git apply --check` before modifying target files; use `--no-3way` to disable three-way application or `--target-cwd <dir>` to select another destination.
 
 ### 5. Prune Inactive Job State
 
@@ -244,6 +255,15 @@ relaypass prune --keep-last 50 --older-than-days 30
 | `qoder` | `qodercli` (`1.1.103+`) `--print --output-format stream-json` | `--resume <uuid>` | Role `--tools` / `--disallowed-tools` + native transcript cross-check | `--reasoning-effort` passed through | Verified end-to-end (`1.1.103`) |
 
 The built-in `fake` backend provides deterministic scripted turns for full offline CLI and gate testing. Verification tiers are intentionally explicit: `agy`, `copilot` (`1.0.124`), `kiro` (`kiro-cli 3.7.1`), and `qoder` are verified end-to-end on real local CLIs; `claude`, `codex`, `cursor`, `dsh`, `gemini`, `grok`, and `opencode` are covered by offline contract tests, not claimed as live E2E verification. Adapters without a verified effort flag reject `--effort` rather than silently ignoring it.
+
+Third-party `BackendAdapter` subclasses register through `entry_points("relaypass.adapters")` in their package metadata:
+
+```toml
+[project.entry-points."relaypass.adapters"]
+my_backend = "my_package.adapters:MyAdapter"
+```
+
+Plugin discovery is lazy, and plugin names cannot shadow built-in official adapters.
 
 ---
 
@@ -298,7 +318,7 @@ Every `AgentSpec` carries its allow/deny/audit/git/verify guardrails. `parallel(
 | `3` | `blocked` | Hard gate encountered — **stop and escalate to the human user** |
 | `4` | `review_failed` | Independent reviewer returned `FAIL` after auto-fix budget exhausted |
 | `5` | `gate_failed` / `revert_incomplete` | Mechanical safety gate violated (run `relaypass revert <job_id>`), or `revert` could not safely restore every item (inspect `revert.skipped`) |
-| `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; reviewer skipped to save credits |
+| `6` | `verify_failed` / `budget_exceeded` | Local `--enforce-verify` command(s) failed after auto-fix budget, or `cycle --max-credits` / `--max-cost-usd` stopped further rounds at the configured spend limit |
 
 ---
 

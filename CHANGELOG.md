@@ -4,6 +4,19 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-11 — Probe Cache, Safe Apply, Budget Guards & Plugin API
+
+### Added
+- **Binary-fingerprint probe cache (`relaypass/probe_cache.py`)**: locked atomic `probe_cache.json` keyed by `(binary_path, st_size, st_mtime_ns)` with automatic invalidation on CLI upgrades and `--no-cache` opt-out on `relaypass probe` / `relaypass doctor` (real Windows benchmark: 19.8x faster all-11 warm probe, 183x faster on 6 installed CLIs).
+- **Fail-closed `relaypass apply` & multi-worktree overlap detection (`relaypass/apply.py`)**: `relaypass apply JOB_ID [--check] [--no-3way] [--target-cwd DIR] [--accept]` runs `git apply --check` before touching target files; `--check-overlaps JOB1 JOB2 ...` detects touched-file collisions across parallel worktrees.
+- **Mechanical cycle budget circuit breakers (`--max-credits`, `--max-cost-usd`)**: halts `relaypass cycle` cleanly before launching extra review/fix rounds when cumulative credits or USD cost reach the configured limit (`state="budget_exceeded"`, exit code `6`).
+- **External adapter plugin API (`entry_points("relaypass.adapters")`)**: lazy third-party adapter discovery via Python standard `importlib.metadata.entry_points`, strictly forbidding shadowing built-in official adapters.
+- **Standardized live E2E conformance harness (`scripts/live_e2e.py`)**: deterministic throwaway canary repo runner for two-turn read-only and optional `--mode worktree` verification, emitting sanitized JSON/Markdown reports.
+
+### Changed
+- **Snapshot v2 batching (`relaypass/policy.py`)**: collapsed HEAD and working-tree status into `git status --porcelain=v2 --branch -uall -z`, cutting `capture_snapshot()` to `<= 3` git calls (`<= 4` with `deny_globs`).
+- **PyPI-first README & self-hosted PyPI badge**: upgraded `README.md` / `README.zh-CN.md` with `pip install relaypass` / `uvx relaypass doctor`, `docs/assets/badges/pypi-relaypass.svg`, Mermaid architecture/gate diagram, and comparison table.
+
 ## [0.8.0] - 2026-12-11 — Doctor CLI, PyPI OIDC & Verified Copilot/Kiro E2E
 
 ### Added
@@ -119,6 +132,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[0.9.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.5.0...v0.6.0

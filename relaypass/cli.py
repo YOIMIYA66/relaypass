@@ -25,6 +25,7 @@ from .apply import apply_job_patch, check_patch_overlaps
 from .config import merge_cli_overrides, resolve_config
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
 from .doctor import run_doctor
+from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
 from .runner import (
     accept_job,
@@ -38,7 +39,7 @@ from .runner import (
     show_status,
     start_job,
 )
-from .store import JobStore
+from .store import JobStore, default_state_dir
 
 STATE_EXIT_CODES: dict[str, int] = {
     "need_input": 2,
@@ -159,11 +160,27 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_probe_parser(sub: Any, backend_names: str) -> None:
+    p_probe = sub.add_parser("probe", help="Inspect installed official CLI backends")
+    p_probe.add_argument(
+        "--backend", action="append", default=[], help=f"Specific backend(s) to probe ({backend_names})"
+    )
+    p_probe.add_argument("--binary", default=None, help="Explicit binary path (valid with single --backend)")
+    p_probe.add_argument("--state-dir", type=Path, default=None, help="Override state/artifact directory")
+    p_probe.add_argument(
+        "--no-cache", action="store_true", default=False, help="Bypass probe binary-fingerprint cache and probe live"
+    )
+    p_probe.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
+
+
 def _add_doctor_parser(sub: Any) -> None:
     p_doctor = sub.add_parser("doctor", help="Diagnose runtime, Git, state, and backend readiness")
     _add_common_store_args(p_doctor)
     p_doctor.add_argument("--cwd", type=Path, default=None, help="Directory to inspect for Git readiness")
     p_doctor.add_argument("--backend", action="append", default=None, help="Specific backend(s) to probe (repeatable)")
+    p_doctor.add_argument(
+        "--no-cache", action="store_true", default=False, help="Bypass probe binary-fingerprint cache and probe live"
+    )
 
 
 def _add_prune_parser(sub: Any) -> None:
@@ -222,13 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"relaypass {__version__}")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_RelayArgumentParser)
 
-    # probe
-    p_probe = sub.add_parser("probe", help="Inspect installed official CLI backends")
-    p_probe.add_argument(
-        "--backend", action="append", default=[], help=f"Specific backend(s) to probe ({backend_names})"
-    )
-    p_probe.add_argument("--binary", default=None, help="Explicit binary path (valid with single --backend)")
-    p_probe.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
+    _add_probe_parser(sub, backend_names)
 
     # config
     p_cfg = sub.add_parser("config", help="Inspect resolved .relaypass.toml and global config profiles")
@@ -505,7 +516,7 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
 
 def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
     if args.command == "doctor":
-        return run_doctor(store, cwd=args.cwd, backends=args.backend)
+        return run_doctor(store, cwd=args.cwd, backends=args.backend, use_cache=not args.no_cache)
     if args.command == "start":
         return _start_command(args, store, eff)
     if args.command == "reply":
@@ -578,8 +589,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "probe":
             if args.binary is not None and len(args.backend) != 1:
                 raise RelayError("conflicting_args", "--binary requires exactly one --backend")
-            bins = {args.backend[0]: args.binary} if args.binary is not None else None
-            out = probe_backends(args.backend or None, binaries=bins)
+            binaries = {args.backend[0]: args.binary} if args.binary is not None else None
+            if args.no_cache:
+                out = probe_backends(names=args.backend or None, binaries=binaries)
+            else:
+                out = probe_backends_cached(
+                    names=args.backend or None,
+                    binaries=binaries,
+                    cache_path=(args.state_dir or default_state_dir()) / "probe_cache.json",
+                    use_cache=True,
+                    probe_fn=probe_backends,
+                )
             _emit(out, pretty=pretty)
             return 0
 

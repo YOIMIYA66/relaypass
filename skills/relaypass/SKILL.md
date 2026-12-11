@@ -47,11 +47,12 @@ Before first use in a session, probe installed official CLIs:
 
 ```bash
 relaypass probe
+relaypass probe --no-cache
 relaypass doctor --pretty
-relaypass doctor --cwd "<repo-path>" --backend copilot --backend kiro
+relaypass doctor --no-cache --cwd "<repo-path>" --backend copilot --backend kiro
 ```
 
-Use `relaypass doctor` for one-shot runtime, Git/worktree, state-directory, and backend diagnostics. It returns one JSON report with recommendations; `--backend` is repeatable.
+Use `relaypass doctor` for one-shot runtime, Git/worktree, state-directory, and backend diagnostics. It returns one JSON report with recommendations; `--backend` is repeatable. Pass `--no-cache` to `probe` or `doctor` to bypass probe-cache reads/writes and probe live.
 
 ## Core Commands
 
@@ -80,11 +81,13 @@ relaypass cycle \
   --verify-cmd "pytest -q --tb=line tests/test_foo.py" \
   --enforce-verify \
   --max-fix-rounds 1 \
+  --max-credits 50 --max-cost-usd 5.00 \
   --brief-file "<path-to-brief.md>"
 ```
 
 - Add `--no-review`, or set `review = false` in the selected profile, for worker/verify-only cycles that finish in `completed` without invoking a reviewer.
 - Pass `--worktree` to run the selected cycle inside an isolated detached git worktree, leaving the main repo untouched and exporting `changes.patch`.
+- `--max-credits <n>` and `--max-cost-usd <usd>` stop before extra review/fix rounds at either cumulative spend limit, returning `state="budget_exceeded"` and exit code `6`.
 - Any same- or cross-backend pairing is supported; for example, `--backend copilot --model "<model>" --reviewer-backend qoder --reviewer-model "<model>"`.
 
 ### 3. Bidirectional Follow-Up (`NEED_INPUT`)
@@ -115,6 +118,13 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
   ```bash
   relaypass accept <job_id> --note "Inspected and accepted"
   ```
+- Dry-run or land a job patch, and detect touched-file collisions across parallel worktrees before applying:
+  ```bash
+  relaypass apply <job_id> --check
+  relaypass apply <job_id> --accept
+  relaypass apply --check-overlaps <job1> <job2>
+  ```
+  `apply` always runs `git apply --check` before modifying target files; `--accept` also accepts the job and removes its worktree.
 - Preview or apply fail-closed cleanup of inactive job state (defaults: keep 20 newest and prune eligible jobs older than 7 days):
   ```bash
   relaypass prune --dry-run
@@ -132,7 +142,7 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
 | `3` | `blocked` | **Hard gate reached.** Stop immediately, report `last_round.parsed.reason` to the user, and wait for human sign-off. |
 | `4` | `review_failed` | Auto-fix budget exhausted; inspect `last_review.report_path` and guide Worker or fix directly. |
 | `5` | `gate_failed` / `revert_incomplete` | Mechanical violation (`last_round.gate.violations`: out-of-scope edit, forbidden path, unauthorized commit, audit-log tamper, non-git dir, or reviewer edit) — run `relaypass revert <job_id>`; or incomplete `revert` (`revert.skipped` lists items requiring manual cleanup). |
-| `6` | `verify_failed` | Local `--enforce-verify` command(s) failed after auto-fix budget; independent reviewer skipped to save credits. Inspect `last_verify`. |
+| `6` | `verify_failed` / `budget_exceeded` | Verification failed after auto-fix budget (inspect `last_verify`), or `--max-credits` / `--max-cost-usd` stopped further review/fix rounds at the configured spend limit. |
 | `1` | `error` | Runtime/CLI/config/concurrency error; read `error.code` and `error.message`. Invalid CLI arguments also exit `1` with JSON `error.code == "invalid_args"` (never collides with exit code `2` `need_input`). |
 
 ## Concurrency Rules (Bounded Parallelism)
