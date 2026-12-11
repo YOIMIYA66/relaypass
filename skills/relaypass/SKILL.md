@@ -35,7 +35,8 @@ Choose only the primitives needed for the task:
 2. **Read-only exploration:** `start --role readonly` with edits forbidden mechanically.
 3. **Verify-only automation:** `cycle --no-review --enforce-verify` runs worker, gates, local verification, and auto-fix without a reviewer.
 4. **Optional independent review:** run `review` after `start`, or use `cycle` with any same- or cross-backend reviewer.
-5. **Guardrailed Python workflows:** use `relaypass.flow` (`agent`, `flow`, `parallel`, `synthesize`, `cycle`) for typed results and the same runner gates; multiple shared-workspace writers require `worktree=True`, synthesis is read-only, and `to_mermaid()` / `summary()` expose traces.
+5. **Guardrailed Python workflows:** use `relaypass.flow` (`agent`, `flow`, `parallel`, `synthesize`, `cycle`) for typed results and the same runner gates; multiple shared-workspace writers require `worktree=True`, synthesis is read-only, and `to_mermaid()` / `summary()` expose traces. Use `flow(..., flow_id=..., event_stream=...)` for atomic checkpoints and NDJSON events, then `flow(..., resume_from=<flow_id>, event_stream=...)` to resume completed stages.
+6. **MCP and audit reports:** `relaypass mcp` serves 13 tools over stdio JSON-RPC 2.0; `relaypass report <job_id> --format html --output report.html` writes an offline single-file audit report for any persisted job state.
 
 Every path preserves native session handoff where supported. Inspect the resulting diff/patch and desired checks, then `accept`, `revert`, or `cancel` as appropriate.
 

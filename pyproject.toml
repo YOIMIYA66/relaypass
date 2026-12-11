@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 dependencies = []
 keywords = ["ai", "agents", "cli", "delegation", "handoff", "multi-agent", "workflow", "orchestration"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",

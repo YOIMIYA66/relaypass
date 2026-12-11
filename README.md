@@ -238,6 +238,31 @@ relaypass prune --keep-last 50 --older-than-days 30
 
 ---
 
+## MCP Server & Audit Reports
+
+Run the zero-dependency stdio MCP server to expose all 13 relaypass tools over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). A generic MCP client configuration is:
+
+```json
+{
+  "mcpServers": {
+    "relaypass": {
+      "command": "relaypass",
+      "args": ["mcp", "--state-dir", "<state-dir>"]
+    }
+  }
+}
+```
+
+Stdout is reserved for MCP messages. Generate a persisted job's standalone Markdown report, or a fully offline single-file HTML5 report, independently of its terminal state:
+
+```bash
+relaypass report <job_id>
+relaypass report <job_id> --format html --output report.html
+# Use --raw for unwrapped stdout, --no-patch to omit changes.patch.
+```
+
+---
+
 ## Supported Official CLI Backends
 
 | Backend | Official CLI & Headless Transport | Native Session Resume | Role Isolation | Reasoning Effort | Verification |
@@ -272,12 +297,16 @@ Plugin discovery is lazy, and plugin names cannot shadow built-in official adapt
 `relaypass.flow` composes the same native sessions and mechanical gates from Python, with typed step results, bounded parallel fan-out, read-only synthesis, optional gate-failure auto-revert, and Mermaid tracing:
 
 ```python
+import sys
 from relaypass.flow import agent, flow
 
 writer = agent("codex", "<model>", allow=["src/**"], worktree=True)
 reviewer = agent("codex", "<model>", role="readonly")
 
-with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
+with flow(
+    "<repo>", auto_revert_on_gate_fail=True,
+    flow_id="implementation-options", event_stream=sys.stderr,
+) as ctx:
     implementations = ctx.parallel([
         ("option-a", writer, "Implement option A in src/."),
         ("option-b", writer, "Implement option B in src/."),
@@ -291,6 +320,8 @@ with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
     print(comparison.response_text)
     print(ctx.to_mermaid())
 ```
+
+`flow_id` enables atomic DAG checkpoints and `event_stream` emits structured NDJSON events. Recreate the context with `flow("<repo>", resume_from="implementation-options", event_stream=sys.stderr)` to skip successfully completed stages; `ansi_progress=True` optionally adds TTY progress.
 
 Every `AgentSpec` carries its allow/deny/audit/git/verify guardrails. `parallel()` rejects multiple writers sharing one workspace unless every writer uses `worktree=True`; `synthesize()` forces voters and the synthesizer into `readonly`. `StepResult` supports native-session `reply()`, optional `review()`, `accept()`, and `revert()`, while `FlowContext.summary()` reports gate and timing totals.
 

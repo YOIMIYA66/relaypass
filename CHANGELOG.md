@@ -4,6 +4,16 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-11 — MCP Server, Flow Resume, Audit Reports & Stable Release
+
+### Added
+- **Zero-dependency built-in Stdio MCP server**: `relaypass mcp` exposes 13 tools through `relaypass/mcp_server.py` and `relaypass/mcp_tools.py`, supporting both NDJSON and `Content-Length` JSON-RPC 2.0 framing while keeping stdout transport-clean.
+- **Atomic DAG checkpoint/resume and structured events**: `relaypass.flow` supports `resume_from=<flow_id>` checkpoints plus NDJSON or optional TTY ANSI event streaming through `relaypass/events.py`.
+- **Standalone audit reports**: `relaypass report JOB_ID [--format html|markdown] [--output PATH] [--raw]` renders persisted jobs as Markdown or fully offline single-file HTML5 through `relaypass/report.py`.
+
+### Changed
+- **Stable release and packaging**: marked the project Production/Stable, added a clean asset-free PyPI description (`docs/PYPI.md`), modularized CLI parser construction into `relaypass/cli_parsers.py`, and upgraded GitHub Actions to `upload-artifact@v5` / `download-artifact@v5`.
+
 ## [0.9.0] - 2026-12-11 — Probe Cache, Safe Apply, Budget Guards & Plugin API
 
 ### Added
@@ -132,6 +142,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[1.0.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.6.0...v0.7.0
