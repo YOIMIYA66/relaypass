@@ -112,11 +112,11 @@ def test_cli_requires_backend_without_builtin_default(
 
     assert rc == 1
     assert result["error"]["code"] == "backend_required"
-    assert "agy|claude|codex|copilot|qoder" in result["error"]["message"]
+    assert "agy|claude|codex|copilot|dsh|qoder" in result["error"]["message"]
 
 
 def test_list_backends_includes_agy_alphabetically():
-    assert list_backends() == ["agy", "claude", "codex", "copilot", "qoder"]
+    assert list_backends() == ["agy", "claude", "codex", "copilot", "dsh", "qoder"]
 
 
 def test_cli_probe_agy_with_fake_binary(
