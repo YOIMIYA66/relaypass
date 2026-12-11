@@ -34,7 +34,7 @@ Until that variable is enabled, tag releases still build and attach their distri
 
 The `release.yml` workflow verifies the tag and version, runs the tests, builds the sdist and wheel, checks their metadata, generates `SHA256SUMS.txt`, and attaches all three assets to the GitHub Release. Non-draft releases publish through PyPI OIDC when enabled.
 
-For manual releases or publishing, run **Release** with `workflow_dispatch`; set `publish_pypi=true` (with `edit_existing=false`) to publish regardless of `PYPI_PUBLISH_ENABLED`. To edit only an existing release's title, notes, draft state, or prerelease state, set `edit_existing=true` and leave `publish_pypi=false`.
+For manual releases or publishing, run **Release** with `workflow_dispatch`; set `publish_pypi=true` to publish regardless of `PYPI_PUBLISH_ENABLED` (combine with `edit_existing=true` to backfill-publish an already-existing GitHub Release tag to PyPI). To edit only an existing release's title, notes, draft state, or prerelease state without building or publishing, set `edit_existing=true` and leave `publish_pypi=false`.
 
 ## Install the published package
 
