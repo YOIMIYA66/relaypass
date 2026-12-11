@@ -23,6 +23,7 @@ from . import __version__
 from .adapters import list_backends
 from .config import merge_cli_overrides, resolve_config
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+from .prune import prune_jobs
 from .runner import (
     accept_job,
     cancel_job,
@@ -153,6 +154,32 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional model-request retry limit passed through to backends that support it",
     )
+
+
+def _add_prune_parser(sub: Any) -> None:
+    p_prune = sub.add_parser("prune", help="Delete old, provably idle job directories (fail-closed garbage collection)")
+    _add_common_store_args(p_prune)
+    p_prune.add_argument("--keep-last", type=int, default=None, help="Keep the newest N prunable jobs")
+    p_prune.add_argument(
+        "--older-than-days",
+        "--max-age-days",
+        type=float,
+        default=None,
+        help="Also prune jobs older than this many days",
+    )
+    p_prune.add_argument("--dry-run", action="store_true", help="Report what would be deleted without deleting anything")
+
+
+def _resolve_store(args: argparse.Namespace) -> tuple[JobStore, dict[str, Any]]:
+    """Resolve layered config, then build the state-dir store every non-probe/config command shares."""
+    eff = resolve_config(
+        cwd=getattr(args, "cwd", None),
+        profile=getattr(args, "profile", None),
+        config_path=getattr(args, "config", None),
+    )["resolved"]
+    state_dir = args.state_dir or (Path(eff["state_dir"]).expanduser() if eff.get("state_dir") else None)
+    max_concurrent = args.max_concurrent if args.max_concurrent is not None else int(eff["max_concurrent"])
+    return JobStore(state_dir, max_concurrent=max_concurrent), eff
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -291,6 +318,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_revert.add_argument("job_id")
     p_revert.add_argument("--reason", default="")
 
+    _add_prune_parser(sub)
+
     return parser
 
 
@@ -343,17 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
         # Resolve layered .relaypass.toml + global config when applicable
-        cfg_cwd = getattr(args, "cwd", None)
-        cfg_bundle = resolve_config(
-            cwd=cfg_cwd,
-            profile=getattr(args, "profile", None),
-            config_path=getattr(args, "config", None),
-        )
-        eff = cfg_bundle["resolved"]
-
-        state_dir = args.state_dir or (Path(eff["state_dir"]).expanduser() if eff.get("state_dir") else None)
-        max_concurrent = args.max_concurrent if args.max_concurrent is not None else int(eff["max_concurrent"])
-        store = JobStore(state_dir, max_concurrent=max_concurrent)
+        store, eff = _resolve_store(args)
 
         if args.command == "start":
             merged = merge_cli_overrides(
@@ -523,6 +542,13 @@ def main(argv: list[str] | None = None) -> int:
             out = cancel_job(store, job_id=args.job_id, reason=args.reason, keep_worktree=args.keep_worktree)
         elif args.command == "revert":
             out = revert_job(store, job_id=args.job_id, reason=args.reason)
+        elif args.command == "prune":
+            out = prune_jobs(
+                store,
+                keep_last=args.keep_last,
+                older_than_days=args.older_than_days,
+                dry_run=bool(args.dry_run),
+            )
         else:
             raise RelayError("unknown_command", f"Unsupported command: {args.command}")
 
