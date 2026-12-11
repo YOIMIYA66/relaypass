@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a reproducible relaypass defect
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Use the latest supported release where possible. Remove credentials, private paths, and sensitive output.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      placeholder: "3.12"
+    validations:
+      required: true
+  - type: input
+    id: relaypass-version
+    attributes:
+      label: relaypass version
+      description: Output of `relaypass --version`.
+    validations:
+      required: true
+  - type: input
+    id: backend-version
+    attributes:
+      label: Backend and CLI version
+      description: Name the selected backend and its installed official CLI version.
+      placeholder: "backend-name, CLI x.y.z"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Command and reproduction steps
+      description: Provide a minimal command and the steps needed to reproduce the issue offline where possible.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exit code and sanitized error output.
+    validations:
+      required: true

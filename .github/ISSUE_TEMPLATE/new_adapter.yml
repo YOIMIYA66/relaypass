@@ -1,0 +1,47 @@
+name: New official CLI adapter
+description: Request support for an official non-interactive headless CLI backend
+title: "[Adapter]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Adapters require an official documented non-interactive protocol. Interactive scraping, unofficial APIs, private extensions, and hardcoded model catalogs are not accepted.
+  - type: input
+    id: cli-name
+    attributes:
+      label: Official CLI name
+      description: Provide the executable name and the vendor's project page.
+    validations:
+      required: true
+  - type: input
+    id: headless-docs
+    attributes:
+      label: Official non-interactive headless command documentation URL
+    validations:
+      required: true
+  - type: textarea
+    id: output-docs
+    attributes:
+      label: JSON or stream-JSON output documentation
+      description: Link to the official output schema documentation and summarize the events needed to recover responses and native session IDs.
+    validations:
+      required: true
+  - type: input
+    id: readonly-flag
+    attributes:
+      label: Read-only mode flag
+      description: Provide the exact official flag and documentation URL, or state that read-only mode is unsupported.
+    validations:
+      required: true
+  - type: input
+    id: resume-flag
+    attributes:
+      label: Native session resume flag
+      description: Provide the exact official flag and documentation URL, or state that resume is unsupported.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Describe installation, model selection without a hardcoded catalog, platform support, or offline contract-test fixtures.

@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  lint-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install lint and build tools
+        run: python -m pip install --upgrade pip ruff build
+      - name: Check internal imports and Python size limits
+        run: python -B -X utf8 scripts/check_limits.py
+      - name: Run Ruff
+        run: ruff check relaypass tests scripts
+      - name: Build and inspect distributions
+        run: |
+          python -m build
+          python -c "import glob, zipfile; wheels = glob.glob('dist/*.whl'); sdists = glob.glob('dist/*.tar.gz'); assert wheels and sdists, 'missing distribution artifact'; names = set(zipfile.ZipFile(wheels[0]).namelist()); assert {'relaypass/py.typed', 'relaypass/__main__.py'} <= names, names"
+
   test:
     strategy:
       fail-fast: false
@@ -34,7 +52,13 @@ jobs:
           VENV="$RUNNER_TEMP/relaypass-smoke"
           if [ -d "$VENV/Scripts" ]; then BIN="$VENV/Scripts"; else BIN="$VENV/bin"; fi
           "$BIN/python" -m pip install --no-deps .
-          "$BIN/relaypass" --version
+          CLI_VERSION="$("$BIN/relaypass" --version)"
+          MODULE_VERSION="$("$BIN/python" -m relaypass --version)"
+          printf '%s\n' "$CLI_VERSION"
+          if [ "$MODULE_VERSION" != "$CLI_VERSION" ]; then
+            echo "module version '$MODULE_VERSION' does not match CLI version '$CLI_VERSION'" >&2
+            exit 1
+          fi
           set +e
           OUT="$("$BIN/relaypass" cycle --bogus-flag)"
           CODE=$?
