@@ -30,9 +30,13 @@ on:
         required: false
         type: boolean
         default: false
+      publish_pypi:
+        description: "Publish built distributions to PyPI via OIDC Trusted Publishing (overrides PYPI_PUBLISH_ENABLED repo variable)"
+        required: false
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
@@ -53,6 +57,8 @@ jobs:
         run: python -m pip install --upgrade pip pytest
       - name: Run unit and integration test suite
         run: python -B -X utf8 -m pytest -q
+      - name: Check source size limits
+        run: python -B -X utf8 scripts/check_limits.py
       - name: Non-editable wheel install smoke test
         shell: bash
         run: |
@@ -61,19 +67,114 @@ jobs:
           VENV="$RUNNER_TEMP/relaypass-release-smoke"
           "$VENV/bin/python" -m pip install --no-deps .
           "$VENV/bin/relaypass" --version
+          "$VENV/bin/python" -m relaypass --version
 
-  release:
+  build:
     needs: verify
-    if: ${{ !cancelled() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') && !(github.event_name == 'workflow_dispatch' && inputs.edit_existing == true && inputs.publish_pypi != true) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Check out an existing requested tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$INPUT_TAG" >/dev/null; then
+            git checkout --detach "refs/tags/$INPUT_TAG"
+          fi
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Verify distribution version matches release tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          core = r"(?:0|[1-9]\d*)"
+          ident = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+          tag = (os.environ["REF_NAME"] if os.environ["EVENT_NAME"] == "push" else os.environ["INPUT_TAG"]).strip()
+          if not re.fullmatch(rf"v{core}\.{core}\.{core}(?:-{ident}(?:\.{ident})*)?", tag):
+              sys.exit(f"Invalid SemVer 2.0.0 tag {tag!r}.")
+          init_file = pathlib.Path("relaypass/__init__.py")
+          match = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', init_file.read_text(encoding="utf-8"), re.M)
+          if match is None or match.group(1) != tag[1:]:
+              actual = match.group(1) if match else None
+              sys.exit(f"Tag {tag} does not match {init_file} __version__={actual!r}.")
+          PY
+      - name: Install build tools
+        run: python -m pip install --upgrade pip build twine
+      - name: Build source and wheel distributions
+        run: python -m build
+      - name: Verify wheel contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheels = list(Path("dist").glob("*.whl"))
+          if len(wheels) != 1:
+              raise SystemExit(f"Expected exactly one wheel, found {len(wheels)}.")
+          with ZipFile(wheels[0]) as wheel:
+              names = set(wheel.namelist())
+          required = {"relaypass/py.typed", "relaypass/__main__.py"}
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"Wheel is missing required files: {', '.join(missing)}")
+          PY
+      - name: Check distribution metadata
+        run: python -m twine check --strict dist/*
+      - name: Generate distribution checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.tar.gz *.whl | sort -k2 > SHA256SUMS.txt
+      - name: Upload release distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+          retention-days: 7
+
+  release:
+    needs: [verify, build]
+    if: ${{ !cancelled() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download release distributions
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
 
       - name: Prepare and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          HAS_DIST: ${{ needs.build.result == 'success' }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
@@ -222,6 +323,15 @@ jobs:
               notes_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"release-notes-{tag}.md"
               notes_path.write_text(notes + "\n", encoding="utf-8")
 
+          assets: list[str] = []
+          if os.environ.get("HAS_DIST") == "true":
+              dist = pathlib.Path("dist")
+              assets = [
+                  str(path)
+                  for pattern in ("*.whl", "*.tar.gz", "SHA256SUMS.txt")
+                  for path in sorted(dist.glob(pattern))
+              ]
+
           exists = subprocess.run(
               ["gh", "release", "view", tag],
               stdout=subprocess.DEVNULL,
@@ -239,6 +349,8 @@ jobs:
               if notes_path is not None:
                   cmd += ["--notes-file", str(notes_path)]
               subprocess.run(cmd, check=True)
+              if assets:
+                  subprocess.run(["gh", "release", "upload", tag, *assets, "--clobber"], check=True)
           else:
               tag_exists = ref_exists(f"refs/tags/{tag}")
               cmd = ["gh", "release", "create", tag, "--title", title]
@@ -252,5 +364,30 @@ jobs:
                   cmd.append("--draft")
               if prerelease:
                   cmd.append("--prerelease")
+              cmd += assets
               subprocess.run(cmd, check=True)
           PY
+
+  publish-pypi:
+    needs: [verify, build, release]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.build.result == 'success' && needs.release.result == 'success' && inputs.draft != 'true' && (vars.PYPI_PUBLISH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi == true)) }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/relaypass
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+      - name: Remove checksum manifest from PyPI uploads
+        run: rm dist/SHA256SUMS.txt
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          verify-metadata: true
+          skip-existing: false
