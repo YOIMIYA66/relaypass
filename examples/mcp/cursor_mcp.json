@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "relaypass": {
+      "command": "relaypass",
+      "args": ["mcp", "--state-dir", "<path-to-state-dir>"]
+    }
+  }
+}
