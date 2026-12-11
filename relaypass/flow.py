@@ -8,13 +8,15 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence, TextIO
 
-from .core import DEFAULT_TIMEOUT_SECONDS, RelayError
+from .core import DEFAULT_TIMEOUT_SECONDS, RelayError, utc_now
+from .events import EventEmitter, load_flow_checkpoint, make_flow_id, save_flow_checkpoint, validate_flow_id
 from .runner import TERMINAL_STATES, accept_job, reply_job, revert_job, review_job, run_cycle, start_job
 from .store import JobStore
 
 _NOT_OK_STATES = frozenset({"error", "gate_failed", "blocked", "cancelled"})
+_RESUME_NOT_OK_STATES = _NOT_OK_STATES | {"verify_failed", "review_failed", "budget_exceeded", "need_input"}
 _SEQUENCE_FIELDS = frozenset({"allow", "deny", "audit_logs", "verify_cmds"})
 _WORKTREE_ATTEMPTS = 4
 
@@ -23,6 +25,10 @@ def _string_tuple(value: Sequence[str] | None) -> tuple[str, ...]:
     if not value:
         return ()
     return (value,) if isinstance(value, str) else tuple(value)
+
+
+def _stage_succeeded(stage: str, record: dict[str, Any]) -> bool:
+    return bool(stage) and bool(record.get("gate_passed")) and record.get("state") not in _RESUME_NOT_OK_STATES
 
 
 @dataclass(frozen=True)
@@ -203,13 +209,133 @@ class FlowContext:
     quiet: bool = True
     auto_revert_on_gate_fail: bool = False
     trace: list[dict[str, Any]] = field(default_factory=list)
+    flow_id: str | None = None
+    resume_from: str | None = None
+    persist: bool = False
+    event_stream: TextIO | None = field(default=None, repr=False, compare=False)
+    on_event: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False, compare=False)
+    ansi_progress: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _resumed_stages: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    _completed_stages: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    _created_at: str = field(init=False, repr=False, compare=False)
+    _emitter: EventEmitter = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.flow_id is not None:
+            validate_flow_id(self.flow_id)
+        previous: dict[str, Any] = {}
+        if self.resume_from is not None:
+            previous = load_flow_checkpoint(self.store.root, self.resume_from)
+        self.persist = self.persist or self.flow_id is not None or self.resume_from is not None
+        if self.persist and self.flow_id is None:
+            self.flow_id = self.resume_from or make_flow_id()
+        if self.flow_id is not None:
+            validate_flow_id(self.flow_id)
+        self._resumed_stages = {k: dict(v) for k, v in previous.get("completed_stages", {}).items()}
+        self._completed_stages = {k: dict(v) for k, v in self._resumed_stages.items()}
+        self._created_at = str(previous.get("created_at") or utc_now())
+        self._emitter = EventEmitter(stream=self.event_stream, on_event=self.on_event, ansi_progress=self.ansi_progress)
+        self._emit("flow_started", flow_id=self.flow_id, cwd=str(self.cwd), resumed_from=self.resume_from)
 
     def __enter__(self) -> "FlowContext":
         return self
 
     def __exit__(self, *_exc: Any) -> None:
-        return None
+        with self._lock:
+            self._persist_locked()
+        summary = self.summary()
+        summary.setdefault("flow_id", self.flow_id)
+        self._emit("flow_completed", **summary)
+
+    def _emit(self, event_type: str, **fields: Any) -> None:
+        self._emitter.emit(event_type, **fields)
+
+    def _persist_locked(self) -> None:
+        if not self.persist or self.flow_id is None:
+            return
+        save_flow_checkpoint(
+            self.store.root,
+            {
+                "flow_id": self.flow_id,
+                "cwd": str(self.cwd.resolve()),
+                "created_at": self._created_at,
+                "updated_at": utc_now(),
+                "resumed_from": self.resume_from,
+                "completed_stages": self._completed_stages,
+                "trace": self.trace,
+            },
+        )
+
+    def _begin_step(self, stage: str, kind: str, job_id: str | None = None) -> StepResult | None:
+        resumed = self._resume_result(stage, kind)
+        if resumed is None:
+            self._emit("step_started", flow_id=self.flow_id, stage=stage, kind=kind, job_id=job_id)
+        return resumed
+
+    def _resume_result(self, stage: str, kind: str) -> StepResult | None:
+        record = self._resumed_stages.get(stage)
+        if record is None or not _stage_succeeded(stage, record):
+            return None
+        result = StepResult(
+            job_id=str(record.get("job_id") or ""),
+            state=str(record.get("state") or ""),
+            status=str(record.get("status") or ""),
+            summary=str(record.get("summary") or ""),
+            response_text=(
+                str(record["response_text"])
+                if "response_text" in record and record["response_text"] is not None
+                else str(record.get("summary") or "")
+            ),
+            touched_files=list(record.get("touched_files") or []),
+            gate_passed=bool(record.get("gate_passed")),
+            patch_path=record.get("patch_path"),
+            worktree_path=record.get("worktree_path"),
+            raw=dict(record.get("raw") or {}),
+            ctx=self,
+            stage=stage,
+        )
+        entry = {
+            "stage": stage, "kind": kind, "job_id": result.job_id, "state": result.state,
+            "gate_passed": result.gate_passed, "duration_ms": 0,
+            "touched_files": list(result.touched_files), "resumed": True,
+        }
+        with self._lock:
+            self.trace.append(entry)
+            self._persist_locked()
+        self._emit(
+            "step_skipped_resumed",
+            flow_id=self.flow_id,
+            stage=stage,
+            kind=kind,
+            job_id=result.job_id,
+            resumed=True,
+        )
+        return result
+
+    def _record_failure(self, stage: str, kind: str, exc: Exception, job_id: str | None) -> None:
+        entry = {
+            "stage": stage, "kind": kind, "job_id": job_id or "", "state": "error",
+            "gate_passed": False, "duration_ms": 0, "touched_files": [], "error": str(exc),
+        }
+        with self._lock:
+            self.trace.append(entry)
+            self._persist_locked()
+        self._emit(
+            "step_failed", flow_id=self.flow_id, stage=stage, kind=kind, job_id=job_id, state="error", error=str(exc)
+        )
+
+    def _emit_result(self, result: StepResult, kind: str) -> None:
+        self._emit(
+            "step_completed" if result.ok else "step_failed",
+            flow_id=self.flow_id,
+            stage=result.stage,
+            kind=kind,
+            job_id=result.job_id,
+            state=result.state,
+            status=result.status,
+            gate_passed=result.gate_passed,
+        )
 
     def run(
         self, spec: AgentSpec, prompt: str, *, stage: str = "", job_id: str | None = None, **overrides: Any
@@ -219,37 +345,46 @@ class FlowContext:
         return self._start(eff, prompt, stage or eff.role, job_id)
 
     def _start(self, eff: AgentSpec, prompt: str, stage: str, job_id: str | None = None) -> StepResult:
+        resumed = self._begin_step(stage, "run", job_id)
+        if resumed is not None:
+            return resumed
         attempts = _WORKTREE_ATTEMPTS if eff.worktree else 1
-        for attempt in range(attempts):
-            try:
-                payload = start_job(
-                    self.store,
-                    cwd=self.cwd,
-                    brief=prompt,
-                    backend=eff.backend,
-                    role=eff.role,
-                    model=eff.model,
-                    effort=eff.effort,
-                    job_id=job_id,
-                    allow_globs=list(eff.allow),
-                    deny_globs=list(eff.deny),
-                    audit_logs=list(eff.audit_logs),
-                    verify_cmds=list(eff.verify_cmds),
-                    forbid_commit=eff.forbid_commit,
-                    allow_non_git=eff.allow_non_git,
-                    enforce_verify=eff.enforce_verify,
-                    use_worktree=eff.worktree,
-                    quiet=self.quiet,
-                    timeout=eff.timeout,
-                    binary=eff.binary,
-                )
-                break
-            except RelayError as exc:
-                # Concurrent `git worktree add` intermittently fails on Windows before any job state exists; it is transient.
-                if exc.code != "worktree_create_failed" or attempt + 1 >= attempts:
-                    raise
-                time.sleep(0.01 * (attempt + 1))
-        return self._finish(stage, "run", payload)
+        try:
+            for attempt in range(attempts):
+                try:
+                    payload = start_job(
+                        self.store,
+                        cwd=self.cwd,
+                        brief=prompt,
+                        backend=eff.backend,
+                        role=eff.role,
+                        model=eff.model,
+                        effort=eff.effort,
+                        job_id=job_id,
+                        allow_globs=list(eff.allow),
+                        deny_globs=list(eff.deny),
+                        audit_logs=list(eff.audit_logs),
+                        verify_cmds=list(eff.verify_cmds),
+                        forbid_commit=eff.forbid_commit,
+                        allow_non_git=eff.allow_non_git,
+                        enforce_verify=eff.enforce_verify,
+                        use_worktree=eff.worktree,
+                        quiet=self.quiet,
+                        timeout=eff.timeout,
+                        binary=eff.binary,
+                    )
+                    break
+                except RelayError as exc:
+                    # Concurrent `git worktree add` intermittently fails on Windows before any job state exists; it is transient.
+                    if exc.code != "worktree_create_failed" or attempt + 1 >= attempts:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+        except Exception as exc:
+            self._record_failure(stage, "run", exc, job_id)
+            raise
+        result = self._finish(stage, "run", payload)
+        self._emit_result(result, "run")
+        return result
 
     def _finish(self, stage: str, kind: str, payload: dict[str, Any], **extra: Any) -> StepResult:
         result = _to_result(self, stage, payload)
@@ -276,6 +411,23 @@ class FlowContext:
             entry["auto_reverted"] = True
         with self._lock:
             self.trace.append(entry)
+            if kind in ("run", "cycle", "reply") and _stage_succeeded(
+                stage, {"gate_passed": result.gate_passed, "state": result.state}
+            ):
+                self._completed_stages[stage] = {
+                    "job_id": result.job_id,
+                    "kind": kind,
+                    "state": result.state,
+                    "status": result.status,
+                    "summary": result.summary,
+                    "response_text": result.response_text,
+                    "touched_files": list(result.touched_files),
+                    "gate_passed": result.gate_passed,
+                    "patch_path": result.patch_path,
+                    "worktree_path": result.worktree_path,
+                    "raw": result.raw,
+                }
+            self._persist_locked()
         return result
 
     def _guard_parallel_writers(self, tasks: Sequence[tuple[str, AgentSpec, str]]) -> None:
@@ -325,34 +477,43 @@ class FlowContext:
         worktree: bool | None = None,
     ) -> StepResult:
         """Delegate to runner.run_cycle: gated worker, verify gate, zero-context review, bounded rework."""
-        payload = run_cycle(
-            self.store,
-            cwd=self.cwd,
-            brief=prompt,
-            backend=worker.backend,
-            model=worker.model,
-            effort=worker.effort,
-            reviewer_backend=reviewer.backend if reviewer else None,
-            reviewer_model=reviewer.model if reviewer else None,
-            reviewer_effort=reviewer.effort if reviewer else None,
-            job_id=job_id,
-            allow_globs=list(worker.allow),
-            deny_globs=list(worker.deny),
-            audit_logs=list(worker.audit_logs),
-            verify_cmds=list(worker.verify_cmds),
-            forbid_commit=worker.forbid_commit,
-            allow_non_git=worker.allow_non_git,
-            enforce_verify=worker.enforce_verify,
-            review=reviewer is not None,
-            use_worktree=worker.worktree if worktree is None else worktree,
-            quiet=self.quiet,
-            max_fix_rounds=max_fix_rounds,
-            timeout=worker.timeout,
-            worker_binary=worker.binary,
-            reviewer_binary=reviewer.binary if reviewer else None,
-        )
-        job = self.store.load_job(payload["job_id"])
-        return self._finish(stage, "cycle", {**payload, "rounds": job.get("rounds") or []})
+        resumed = self._begin_step(stage, "cycle", job_id)
+        if resumed is not None:
+            return resumed
+        try:
+            payload = run_cycle(
+                self.store,
+                cwd=self.cwd,
+                brief=prompt,
+                backend=worker.backend,
+                model=worker.model,
+                effort=worker.effort,
+                reviewer_backend=reviewer.backend if reviewer else None,
+                reviewer_model=reviewer.model if reviewer else None,
+                reviewer_effort=reviewer.effort if reviewer else None,
+                job_id=job_id,
+                allow_globs=list(worker.allow),
+                deny_globs=list(worker.deny),
+                audit_logs=list(worker.audit_logs),
+                verify_cmds=list(worker.verify_cmds),
+                forbid_commit=worker.forbid_commit,
+                allow_non_git=worker.allow_non_git,
+                enforce_verify=worker.enforce_verify,
+                review=reviewer is not None,
+                use_worktree=worker.worktree if worktree is None else worktree,
+                quiet=self.quiet,
+                max_fix_rounds=max_fix_rounds,
+                timeout=worker.timeout,
+                worker_binary=worker.binary,
+                reviewer_binary=reviewer.binary if reviewer else None,
+            )
+            job = self.store.load_job(payload["job_id"])
+        except Exception as exc:
+            self._record_failure(stage, "cycle", exc, job_id)
+            raise
+        result = self._finish(stage, "cycle", {**payload, "rounds": job.get("rounds") or []})
+        self._emit_result(result, "cycle")
+        return result
 
     def to_mermaid(self) -> str:
         """Render the trace as a valid `flowchart TD` with quoted, HTML-free node labels."""
@@ -369,12 +530,15 @@ class FlowContext:
     def summary(self) -> dict[str, Any]:
         with self._lock:
             trace = [dict(entry) for entry in self.trace]
-        return {
+        result: dict[str, Any] = {
             "total_steps": len(trace),
             "all_gates_passed": all(bool(entry.get("gate_passed")) for entry in trace),
             "total_duration_ms": sum(int(entry.get("duration_ms") or 0) for entry in trace),
             "trace": trace,
         }
+        if self.flow_id is not None:
+            result["flow_id"] = self.flow_id
+        return result
 
 
 def _format_votes(prompt: str, votes: Sequence[StepResult]) -> str:
@@ -391,7 +555,17 @@ def _format_votes(prompt: str, votes: Sequence[StepResult]) -> str:
 
 
 def flow(
-    cwd: Path | str, *, state_dir: Path | None = None, quiet: bool = True, auto_revert_on_gate_fail: bool = False
+    cwd: Path | str,
+    *,
+    state_dir: Path | None = None,
+    quiet: bool = True,
+    auto_revert_on_gate_fail: bool = False,
+    flow_id: str | None = None,
+    resume_from: str | None = None,
+    persist: bool = False,
+    event_stream: TextIO | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    ansi_progress: bool = False,
 ) -> FlowContext:
     """Build a FlowContext bound to `cwd`; usable as a context manager."""
     return FlowContext(
@@ -399,4 +573,10 @@ def flow(
         store=JobStore(state_dir),
         quiet=quiet,
         auto_revert_on_gate_fail=auto_revert_on_gate_fail,
+        flow_id=flow_id,
+        resume_from=resume_from,
+        persist=persist,
+        event_stream=event_stream,
+        on_event=on_event,
+        ansi_progress=ansi_progress,
     )
