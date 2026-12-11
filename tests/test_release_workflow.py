@@ -51,6 +51,8 @@ def test_verify_and_build_have_read_only_permissions() -> None:
         assert re.search(r"^    permissions:\n      contents: read$", job, re.MULTILINE)
         assert "contents: write" not in job
         assert "id-token: write" not in job
+        assert 'git checkout --detach "refs/tags/$INPUT_TAG"' in job
+    assert "inputs.publish_pypi == true" in job_block("verify")
     assert "id-token: write" not in job_block("release")
 
 

@@ -44,12 +44,24 @@ concurrency:
 
 jobs:
   verify:
-    if: github.event_name == 'push' || inputs.edit_existing != true
+    if: github.event_name == 'push' || inputs.edit_existing != true || inputs.publish_pypi == true
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check out an existing requested tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$INPUT_TAG" >/dev/null; then
+            git checkout --detach "refs/tags/$INPUT_TAG"
+          fi
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
