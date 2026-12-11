@@ -41,7 +41,7 @@ Every path preserves native session handoff where supported. Inspect the resulti
 
 ## Locating the CLI
 
-Resolve `relaypass` from `PATH`, or invoke `<relaypass-root>/bin/relaypass.cmd` (Windows) / `python -X utf8 -m relaypass.cli` (cross-platform).
+Resolve `relaypass` from `PATH`, invoke `<relaypass-root>/bin/relaypass.cmd` (Windows), or run `python -m relaypass` (cross-platform); the module entry point accepts the same commands and arguments as the executable.
 
 Before first use in a session, probe installed official CLIs:
 
@@ -111,6 +111,12 @@ For single-step back-and-forth without triggering review yet, use `relaypass rep
   ```bash
   relaypass accept <job_id> --note "Inspected and accepted"
   ```
+- Preview or apply fail-closed cleanup of inactive job state (defaults: keep 20 newest and prune eligible jobs older than 7 days):
+  ```bash
+  relaypass prune --dry-run
+  relaypass prune --keep-last 50 --older-than-days 30
+  ```
+  The retention filters are independent and combine by union; active slots, live worktrees, running/cancelling jobs, recent unreadable directories, and symlinks are protected.
 
 ## Exit Codes & Next Actions
 

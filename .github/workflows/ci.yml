@@ -17,11 +17,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install lint and build tools
-        run: python -m pip install --upgrade pip ruff build
+        run: python -m pip install --upgrade pip ruff mypy build
       - name: Check internal imports and Python size limits
         run: python -B -X utf8 scripts/check_limits.py
       - name: Run Ruff
         run: ruff check relaypass tests scripts
+      - name: Type-check on Linux
+        run: python -m mypy --ignore-missing-imports relaypass
+      - name: Type-check with Windows typeshed
+        run: python -m mypy --ignore-missing-imports --platform win32 relaypass
       - name: Build and inspect distributions
         run: |
           python -m build

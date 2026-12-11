@@ -7,21 +7,8 @@ from pathlib import Path
 
 MAX_FILE_LINES = 600
 MAX_FUNCTION_LINES = 120
-FILE_RATCHET = {
-    "relaypass/adapters/agy.py": 610,
-    "relaypass/policy.py": 820,
-    "relaypass/runner.py": 1187,
-}
-FUNCTION_RATCHET = {
-    "relaypass/adapters/agy.py:parse_agy_output": 134,
-    "relaypass/adapters/agy.py:run_round": 134,
-    "relaypass/adapters/qoder.py:run_round": 175,
-    "relaypass/cli.py:main": 206,
-    "relaypass/runner.py:reply_job": 162,
-    "relaypass/runner.py:review_job": 179,
-    "relaypass/runner.py:run_cycle": 194,
-    "relaypass/runner.py:start_job": 230,
-}
+FILE_RATCHET = {}
+FUNCTION_RATCHET = {}
 
 
 def effective_lines(lines: list[str]) -> int:
@@ -88,8 +75,8 @@ def find_cycle(graph: dict[str, set[str]]) -> list[str] | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check internal imports and Python size limits")
-    parser.add_argument("--strict", action="store_true", help="Ignore grandfathered size baselines")
-    args = parser.parse_args()
+    parser.add_argument("--strict", action="store_true", help="Deprecated compatibility flag; has no effect")
+    parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     package = repo / "relaypass"
     paths = sorted(package.rglob("*.py"))
@@ -104,18 +91,16 @@ def main() -> int:
         graph[module] = imported_modules(tree, module, path.name == "__init__.py")
         lines = source.splitlines()
         count = effective_lines(lines)
-        file_limit = MAX_FILE_LINES if args.strict else FILE_RATCHET.get(relative, MAX_FILE_LINES)
-        if count > file_limit:
-            failures.append(f"{relative}: {count} effective lines exceeds {file_limit}")
+        if count > MAX_FILE_LINES:
+            failures.append(f"{relative}: {count} effective lines exceeds {MAX_FILE_LINES}")
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             function_lines = lines[node.lineno - 1 : node.end_lineno]
             count = effective_lines(function_lines)
             key = f"{relative}:{node.name}"
-            limit = MAX_FUNCTION_LINES if args.strict else FUNCTION_RATCHET.get(key, MAX_FUNCTION_LINES)
-            if count > limit:
-                failures.append(f"{key}: {count} effective lines exceeds {limit}")
+            if count > MAX_FUNCTION_LINES:
+                failures.append(f"{key}: {count} effective lines exceeds {MAX_FUNCTION_LINES}")
 
     cycle = find_cycle(graph)
     if cycle:
