@@ -35,6 +35,11 @@ on:
         required: false
         type: boolean
         default: false
+      attestations:
+        description: "Generate PEP 740 Sigstore attestations during PyPI publish (disable only during Sigstore Rekor outages)"
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -403,3 +408,4 @@ jobs:
           packages-dir: dist/
           verify-metadata: true
           skip-existing: false
+          attestations: ${{ github.event_name == 'push' || inputs.attestations }}

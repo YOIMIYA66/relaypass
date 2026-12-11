@@ -33,6 +33,7 @@ def test_publish_pypi_uses_oidc_and_safe_rollout_gate() -> None:
         "packages-dir: dist/",
         "verify-metadata: true",
         "skip-existing: false",
+        "attestations: ${{ github.event_name == 'push' || inputs.attestations }}",
         "!cancelled()",
         "needs.verify.result == 'success'",
         "needs.build.result == 'success'",
