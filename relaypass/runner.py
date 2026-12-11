@@ -272,6 +272,8 @@ def run_cycle(
     reviewer_binary: str | None = None,
     max_output_tokens: int | None = None,
     max_model_request_retries: int | None = None,
+    max_credits: float | None = None,
+    max_cost_usd: float | None = None,
 ) -> dict[str, Any]:
     _bind_cycle()
     _forward(_runner_cycle, ("start_job", "reply_job", "review_job"))
@@ -305,6 +307,8 @@ def run_cycle(
         reviewer_binary=reviewer_binary,
         max_output_tokens=max_output_tokens,
         max_model_request_retries=max_model_request_retries,
+        max_credits=max_credits,
+        max_cost_usd=max_cost_usd,
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -381,6 +382,35 @@ def _review_fix_prompt(job: dict[str, Any], attempt: int, max_fixes: int) -> str
     )
 
 
+def _check_budget(job: dict[str, Any], max_credits: float | None, max_cost_usd: float | None) -> dict[str, Any] | None:
+    summary = job.get("credits_summary") or {}
+    total_credits, total_cost_usd = summary.get("total_credits"), summary.get("total_cost_usd")
+    reason = None
+    if max_credits is not None and total_credits is not None and total_credits >= max_credits:
+        reason = "max_credits"
+    elif max_cost_usd is not None and total_cost_usd is not None and total_cost_usd >= max_cost_usd:
+        reason = "max_cost_usd"
+    if reason is None:
+        return None
+    return {
+        "exceeded": True, "reason": reason, "total_credits": total_credits, "max_credits": max_credits,
+        "total_cost_usd": total_cost_usd, "max_cost_usd": max_cost_usd,
+    }
+
+
+def _stop_if_budget_exceeded(
+    store: JobStore, job: dict[str, Any], max_credits: float | None, max_cost_usd: float | None
+) -> dict[str, Any] | None:
+    budget = _check_budget(job, max_credits, max_cost_usd)
+    if budget is None:
+        return None
+    job["budget"] = budget
+    store.save_job(job)
+    _set_cycle_state(store, job["job_id"], "budget_exceeded")
+    job["state"] = "budget_exceeded"
+    return _compact_payload(job, extra={"budget": budget})
+
+
 def _cycle_loop(
     store: JobStore,
     active_job_id: str,
@@ -398,12 +428,17 @@ def _cycle_loop(
     timeout: int,
     worker_binary: str | None,
     reviewer_binary: str | None,
+    max_credits: float | None,
+    max_cost_usd: float | None,
 ) -> dict[str, Any]:
     if step["state"] != "awaiting_review":
         return step
     fix_attempts = 0
     while True:
         job = store.load_job(active_job_id)
+        stopped = _stop_if_budget_exceeded(store, job, max_credits, max_cost_usd)
+        if stopped is not None:
+            return stopped
         effective_verify = list(verify_cmds) if verify_cmds else list(job.get("verify_cmds") or [])
         effective_enforce = bool(job.get("enforce_verify")) if enforce_verify is None else bool(enforce_verify)
         if effective_enforce and effective_verify:
@@ -447,6 +482,9 @@ def _cycle_loop(
         if review_result["state"] != "review_failed" or fix_attempts >= max_fixes:
             return review_result
         job = store.load_job(active_job_id)
+        stopped = _stop_if_budget_exceeded(store, job, max_credits, max_cost_usd)
+        if stopped is not None:
+            return stopped
         if not job.get("native_session_id"):
             return review_result
         fix_attempts += 1
@@ -493,7 +531,12 @@ def run_cycle(
     reviewer_binary: str | None = None,
     max_output_tokens: int | None = None,
     max_model_request_retries: int | None = None,
+    max_credits: float | None = None,
+    max_cost_usd: float | None = None,
 ) -> dict[str, Any]:
+    for name, limit in (("max_credits", max_credits), ("max_cost_usd", max_cost_usd)):
+        if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0):
+            raise RelayError("invalid_args", f"{name} must be a finite number greater than zero")
     resume_job = store.load_job(resume_job_id) if resume_job_id else None
     eff_review = True if review is None else bool(review)
     if resume_job is not None:
@@ -560,4 +603,6 @@ def run_cycle(
         timeout=timeout,
         worker_binary=worker_binary,
         reviewer_binary=reviewer_binary,
+        max_credits=max_credits,
+        max_cost_usd=max_cost_usd,
     )
