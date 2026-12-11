@@ -1,0 +1,123 @@
+# relaypass
+
+**Vendor-Neutral Multi-CLI Delegation, Bidirectional Handoff & Mechanical Safety Gates.**
+
+`relaypass` drives the official local coding-agent CLIs you already have installed (`agy`, `claude`, `codex`, `copilot`, `cursor`, `dsh`, `gemini`, `grok`, `kiro`, `opencode`, `qoder`) through composable primitives: single-agent delegation, read-only exploration, local verification, and independent zero-context review.
+
+- Zero reverse proxies, zero token scraping — existing official CLI logins only.
+- Native multi-turn session resume for true bidirectional handoff (`NEED_INPUT` → `reply`).
+- Mechanical safety gates: allow/deny globs, `HEAD` guard, audit-log SHA-256 invariance, fail-closed reviewers.
+- Isolated `--worktree` execution with exported `changes.patch`, bounded parallelism, and one-click safe `revert`.
+- Zero runtime dependencies — Python 3.11+ standard library only.
+
+## Installation
+
+```bash
+pip install relaypass
+# or run without installing globally:
+uvx relaypass doctor --pretty
+```
+
+`relaypass` declares no runtime dependencies, so `pip install relaypass` pulls in nothing else.
+
+## Why `relaypass`
+
+- **Official CLIs only** — 11 native local CLIs over your existing logins; no proxied or scraped credentials.
+- **True bidirectional handoff** — agents can pause with `NEED_INPUT`; `reply` or `cycle --resume-job` resumes the exact native backend session.
+- **Composable automation** — `cycle` composes worker → mechanical gate → optional verify gate → optional independent reviewer → auto-fix.
+- **Mechanical gates + safe `revert`** — scope allowlists, forbidden paths, no unauthorized commits, and per-job undo that preserves unrelated work in progress.
+- **Zero dependencies** — pure Python 3.11+ standard library (`tomllib`), with a native Windows `.cmd` launcher.
+
+| Dimension | `relaypass` | Manual terminal switching | Single-vendor SDKs | Unofficial API proxies |
+| :--- | :--- | :--- | :--- | :--- |
+| Official CLI-only (zero ban risk) | Yes — 11 official local CLIs | Yes — driven by hand | No — vendor SDK/API | No — proxied credentials |
+| Cross-vendor backends | Yes — every backend is an equal peer | Partial — per-CLI babysitting | No — single vendor | Partial — proxy surface only |
+| Native multi-turn resume | Yes — exact native session | No — manual context copying | Partial — vendor thread APIs | No — stateless or emulated |
+| Mechanical write/commit/verify gates | Yes — allow/deny, HEAD guard, verify gate | No — human discipline only | No — not provided | No — not provided |
+| Independent zero-context review | Yes — fail-closed reviewer verdict | No — same-session self-review | Partial — build it yourself | No — not provided |
+
+## Supported Official Backends
+
+| Backend | Official CLI & headless transport | Native session resume | Verification |
+| :--- | :--- | :--- | :--- |
+| `agy` | `agy` (`1.5.25+`), stdin `stream-json` | `--conversation <conversation_id>` | Verified end-to-end |
+| `claude` | `claude -p --output-format json` | `--resume <session_id>` | Contract-tested offline |
+| `codex` | `codex exec --json` with piped stdin | `codex exec resume <thread_id>` | Contract-tested offline |
+| `copilot` | `copilot --output-format json --silent` | `--resume=<session_id>` | Verified end-to-end |
+| `cursor` | `cursor-agent -p --output-format stream-json` | `--resume <session_id>` | Contract-tested offline |
+| `dsh` | `dsh --profile headless --json -` | `--session-id <session_id>` | Contract-tested offline |
+| `gemini` | `gemini --output-format stream-json` | `--resume <session_id>` | Contract-tested offline |
+| `grok` | `grok -p --output-format streaming-json` | `--resume <session_id>` | Contract-tested offline |
+| `kiro` | `kiro-cli chat --no-interactive --output-format stream-json` | `--resume-id <session_id>` | Verified end-to-end |
+| `opencode` | `opencode run --format json` | `--session <session_id>` | Contract-tested offline |
+| `qoder` | `qodercli --print --output-format stream-json` | `--resume <uuid>` | Verified end-to-end |
+
+Verification tiers are intentionally explicit: `agy`, `copilot`, `kiro`, and `qoder` are verified end-to-end on real local CLIs; `claude`, `codex`, `cursor`, `dsh`, `gemini`, `grok`, and `opencode` are covered by offline contract tests and are not claimed as live end-to-end verification. A built-in `fake` backend provides deterministic scripted turns for offline testing.
+
+## Quick CLI Usage
+
+```bash
+# Probe and diagnose installed official CLIs
+relaypass probe
+relaypass doctor --pretty
+
+# Direct single-agent delegation with mechanical allow/deny/audit/git gates
+relaypass start --cwd "<repo>" --backend claude --model "<model>" \
+  --allow "src/module.py" --brief "Fix edge case X in src/module.py."
+relaypass reply <job_id> --message "Keep the public signature unchanged."
+
+# Read-only exploration or audit
+relaypass start --cwd "<repo>" --backend codex --model "<model>" \
+  --role readonly --brief "Inspect error handling and report findings."
+
+# Automated worker + gates + verify-only auto-fix loop
+relaypass cycle --cwd "<repo>" --backend copilot --model "<model>" \
+  --allow "src/module.py" --verify-cmd "python -m pytest -q tests/test_module.py" \
+  --enforce-verify --no-review --brief "Fix edge case X and add a regression test."
+
+# Independent same- or cross-backend review
+relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
+  --reviewer-backend claude --reviewer-model "<model>" \
+  --allow "src/module.py" --brief "Fix edge case X."
+
+# Land or inspect an isolated worktree patch, then accept
+relaypass apply <job_id> --check
+relaypass apply <job_id> --accept
+
+# Undo only one job's touched files (preserves unrelated work in progress)
+relaypass revert <job_id> --reason "gate_failed cleanup"
+
+# Preview the fail-closed inactive job-state cleanup
+relaypass prune --dry-run
+```
+
+`relaypass.flow` composes the same native sessions and mechanical gates from Python:
+
+```python
+from relaypass.flow import agent, flow
+
+writer = agent("codex", "<model>", allow=["src/**"], worktree=True)
+reviewer = agent("codex", "<model>", role="readonly")
+
+with flow("<repo>", auto_revert_on_gate_fail=True) as ctx:
+    implementations = ctx.parallel([
+        ("option-a", writer, "Implement option A in src/."),
+        ("option-b", writer, "Implement option B in src/."),
+    ])
+    summaries = "\n".join(f"{item.stage}: {item.summary}" for item in implementations)
+    _, comparison = ctx.synthesize(summaries, agents=[reviewer, reviewer], synthesizer=reviewer)
+    print(comparison.response_text)
+```
+
+## Documentation & Links
+
+- [Repository](https://github.com/YOIMIYA66/relaypass)
+- [README (English)](https://github.com/YOIMIYA66/relaypass/blob/main/README.md)
+- [简体中文文档](https://github.com/YOIMIYA66/relaypass/blob/main/README.zh-CN.md)
+- [Changelog](https://github.com/YOIMIYA66/relaypass/blob/main/CHANGELOG.md)
+- [Publishing Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/PUBLISHING.md)
+- [Issues](https://github.com/YOIMIYA66/relaypass/issues)
+
+## License
+
+Released under the [MIT License](https://github.com/YOIMIYA66/relaypass/blob/main/LICENSE).
