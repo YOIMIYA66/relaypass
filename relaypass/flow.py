@@ -141,35 +141,42 @@ class StepResult:
     def ok(self) -> bool:
         return bool(self.gate_passed) and self.state not in _NOT_OK_STATES
 
+    def _require_context(self) -> "FlowContext":
+        if self.ctx is None:
+            raise RelayError("flow_context_required", "This step result is detached from its flow context")
+        return self.ctx
+
     def reply(self, message: str, *, timeout: int | None = None) -> "StepResult":
+        ctx = self._require_context()
         payload = reply_job(
-            self.ctx.store,
+            ctx.store,
             job_id=self.job_id,
             message=message,
-            quiet=self.ctx.quiet,
+            quiet=ctx.quiet,
             timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
         )
-        return self.ctx._finish(self.stage, "reply", payload)
+        return ctx._finish(self.stage, "reply", payload)
 
     def review(self, reviewer: AgentSpec, *, brief: str = "", timeout: int | None = None) -> "StepResult":
         """Run a zero-context review; the reviewer sees the job's stored brief (`brief` is a trace note only)."""
+        ctx = self._require_context()
         payload = review_job(
-            self.ctx.store,
+            ctx.store,
             job_id=self.job_id,
             reviewer_backend=reviewer.backend,
             reviewer_model=reviewer.model,
             reviewer_effort=reviewer.effort,
-            quiet=self.ctx.quiet,
+            quiet=ctx.quiet,
             timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
             binary=reviewer.binary,
         )
-        return self.ctx._finish(self.stage, "review", payload, **({"brief": brief} if brief else {}))
+        return ctx._finish(self.stage, "review", payload, **({"brief": brief} if brief else {}))
 
     def accept(self, note: str = "", *, keep_worktree: bool = False) -> dict[str, Any]:
-        return accept_job(self.ctx.store, job_id=self.job_id, note=note, keep_worktree=keep_worktree)
+        return accept_job(self._require_context().store, job_id=self.job_id, note=note, keep_worktree=keep_worktree)
 
     def revert(self, reason: str = "") -> dict[str, Any]:
-        return revert_job(self.ctx.store, job_id=self.job_id, reason=reason)
+        return revert_job(self._require_context().store, job_id=self.job_id, reason=reason)
 
 
 def _duration_ms(payload: dict[str, Any]) -> int:

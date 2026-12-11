@@ -108,7 +108,6 @@ jobs:
           version = tag[1:]
           edit_existing = is_dispatch and os.environ.get("INPUT_EDIT_EXISTING") == "true"
           title = os.environ.get("INPUT_TITLE", "").strip() if is_dispatch else ""
-          title = title or tag
 
           def tri_state(name: str) -> str | None:
               value = os.environ.get(name, "").strip().lower()
@@ -170,6 +169,20 @@ jobs:
                   body.append(ln)
               return "\n".join(body).strip()
 
+          def changelog_theme(ver: str) -> str:
+              ch = pathlib.Path("CHANGELOG.md")
+              if not ch.is_file():
+                  return ""
+              heading = re.compile(
+                  rf"^##\s+\[?v?{re.escape(ver)}\]?\s+-\s+"
+                  rf"\d{{4}}-\d{{2}}-\d{{2}}\s*(?:—|--)\s*(\S.*?)\s*$"
+              )
+              for line in ch.read_text(encoding="utf-8").splitlines():
+                  match = heading.match(line)
+                  if match:
+                      return match.group(1).strip()
+              return ""
+
           def semver_key(t: str) -> tuple:
               core, _, pre = t[1:].partition("-")
               major, minor, patch = (int(x) for x in core.split("."))
@@ -184,6 +197,17 @@ jobs:
               tags = [t.strip() for t in out.splitlines() if SEMVER_TAG_RE.fullmatch(t.strip())]
               older = [t for t in tags if semver_key(t) < semver_key(cur)]
               return max(older, key=semver_key) if older else None
+
+          if not title:
+              theme = changelog_theme(version)
+              if theme:
+                  title = f"{tag} — {theme}"
+          if not title:
+              subject = git_output("tag", "-l", "--format=%(contents:subject)", tag)
+              generic_subject = re.fullmatch(rf"Release\s+v?{re.escape(version)}", subject)
+              if subject and subject != tag and not generic_subject:
+                  title = subject if subject.startswith(f"{tag} ") else f"{tag} — {subject}"
+          title = title or tag
 
           notes = extract_changelog(version)
           notes_path: pathlib.Path | None = None

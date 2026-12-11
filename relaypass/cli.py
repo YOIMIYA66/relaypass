@@ -17,7 +17,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from . import __version__
 from .adapters import list_backends
@@ -49,7 +49,7 @@ STATE_EXIT_CODES: dict[str, int] = {
 
 
 class _RelayArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         # argparse's default sys.exit(2) would collide with the need_input exit code.
         raise RelayError("invalid_args", message)
 
@@ -347,6 +347,177 @@ def _emit(data: dict[str, Any], *, pretty: bool = False) -> None:
     sys.stdout.flush()
 
 
+def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    merged = merge_cli_overrides(
+        eff,
+        {
+            "backend": args.backend,
+            "model": args.model,
+            "effort": args.effort,
+            "allow": args.allow,
+            "deny": args.deny,
+            "audit_logs": args.audit_log_unchanged,
+            "verify_cmds": args.verify_cmd,
+            "forbid_commit": (not args.allow_commit) if args.allow_commit is not None else None,
+            "allow_opaque": args.allow_opaque,
+            "allow_non_git": args.allow_non_git,
+            "worktree": args.worktree,
+            "quiet": args.quiet,
+            "timeout": args.timeout,
+            "max_output_tokens": args.max_output_tokens,
+            "max_model_request_retries": args.max_model_request_retries,
+        },
+    )
+    brief = _read_text_arg(args.brief, args.brief_file, "brief") or ""
+    return start_job(
+        store,
+        cwd=args.cwd,
+        brief=brief,
+        backend=merged["backend"],
+        role=args.role,
+        model=merged["model"],
+        effort=merged["effort"],
+        job_id=args.job_id,
+        allow_globs=merged["allow"],
+        deny_globs=merged["deny"],
+        audit_logs=merged["audit_logs"],
+        verify_cmds=merged["verify_cmds"],
+        forbid_commit=bool(merged["forbid_commit"]),
+        allow_opaque=bool(merged["allow_opaque"]),
+        allow_non_git=bool(merged["allow_non_git"]),
+        enforce_verify=bool(merged["enforce_verify"]),
+        review=bool(merged["review"]),
+        use_worktree=bool(merged["worktree"]),
+        quiet=bool(merged["quiet"]),
+        timeout=int(merged["timeout"]),
+        binary=args.binary,
+        max_output_tokens=merged["max_output_tokens"],
+        max_model_request_retries=merged["max_model_request_retries"],
+        reviewer_backend=merged["reviewer_backend"],
+        reviewer_model=merged["reviewer_model"],
+        reviewer_effort=merged["reviewer_effort"],
+        max_fix_rounds=int(merged["max_fix_rounds"]),
+    )
+
+
+def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    merged = merge_cli_overrides(
+        eff,
+        {
+            "backend": args.backend,
+            "model": args.model,
+            "effort": args.effort,
+            "reviewer_backend": args.reviewer_backend,
+            "reviewer_model": args.reviewer_model,
+            "reviewer_effort": args.reviewer_effort,
+            "allow": args.allow,
+            "deny": args.deny,
+            "audit_logs": args.audit_log_unchanged,
+            "verify_cmds": args.verify_cmd,
+            "forbid_commit": (not args.allow_commit) if args.allow_commit is not None else None,
+            "allow_opaque": args.allow_opaque,
+            "allow_non_git": args.allow_non_git,
+            "enforce_verify": args.enforce_verify,
+            "review": args.review,
+            "worktree": args.worktree,
+            "quiet": args.quiet,
+            "max_fix_rounds": args.max_fix_rounds,
+            "timeout": args.timeout,
+            "max_output_tokens": args.max_output_tokens,
+            "max_model_request_retries": args.max_model_request_retries,
+        },
+    )
+    brief = _read_text_arg(args.brief, args.brief_file, "brief")
+    msg = _read_text_arg(args.message, args.message_file, "message")
+    return run_cycle(
+        store,
+        cwd=args.cwd,
+        brief=brief,
+        resume_job_id=args.resume_job,
+        reply_message=msg,
+        backend=merged["backend"],
+        model=merged["model"],
+        effort=merged["effort"],
+        reviewer_backend=(
+            args.reviewer_backend if args.reviewer_backend is not None or args.resume_job else merged["reviewer_backend"]
+        ),
+        reviewer_model=(
+            args.reviewer_model if args.reviewer_model is not None or args.resume_job else merged["reviewer_model"]
+        ),
+        reviewer_effort=(
+            args.reviewer_effort if args.reviewer_effort is not None or args.resume_job else merged["reviewer_effort"]
+        ),
+        job_id=args.job_id,
+        allow_globs=merged["allow"],
+        deny_globs=merged["deny"],
+        audit_logs=merged["audit_logs"],
+        verify_cmds=merged["verify_cmds"],
+        forbid_commit=bool(merged["forbid_commit"]),
+        allow_opaque=bool(merged["allow_opaque"]),
+        allow_non_git=bool(merged["allow_non_git"]),
+        enforce_verify=(
+            args.enforce_verify if args.enforce_verify is not None else (True if merged["enforce_verify"] else None)
+        ),
+        review=args.review if args.review is not None else (None if args.resume_job else bool(merged["review"])),
+        use_worktree=bool(merged["worktree"]),
+        quiet=bool(merged["quiet"]),
+        max_fix_rounds=None if args.resume_job and args.max_fix_rounds is None else int(merged["max_fix_rounds"]),
+        timeout=int(merged["timeout"]),
+        worker_binary=args.worker_binary,
+        reviewer_binary=args.reviewer_binary,
+        max_output_tokens=merged["max_output_tokens"],
+        max_model_request_retries=merged["max_model_request_retries"],
+    )
+
+
+def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    if args.command == "start":
+        return _start_command(args, store, eff)
+    if args.command == "reply":
+        msg = _read_text_arg(args.message, args.message_file, "message") or ""
+        return reply_job(
+            store,
+            job_id=args.job_id,
+            message=msg,
+            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+            timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
+            binary=args.binary,
+        )
+    if args.command == "review":
+        return review_job(
+            store,
+            job_id=args.job_id,
+            reviewer_backend=args.backend or eff["reviewer_backend"],
+            reviewer_model=args.model or eff["reviewer_model"],
+            reviewer_effort=args.effort or eff["reviewer_effort"],
+            verify_cmds=args.verify_cmd,
+            allow_opaque=bool(args.allow_opaque if args.allow_opaque is not None else eff["allow_opaque"]),
+            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+            timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
+            binary=args.binary,
+        )
+    if args.command == "cycle":
+        return _cycle_command(args, store, eff)
+    if args.command == "status":
+        return show_status(store, job_id=args.job_id)
+    if args.command == "jobs":
+        return list_jobs_summary(store, limit=args.limit)
+    if args.command == "accept":
+        return accept_job(store, job_id=args.job_id, note=args.note, keep_worktree=args.keep_worktree)
+    if args.command == "cancel":
+        return cancel_job(store, job_id=args.job_id, reason=args.reason, keep_worktree=args.keep_worktree)
+    if args.command == "revert":
+        return revert_job(store, job_id=args.job_id, reason=args.reason)
+    if args.command == "prune":
+        return prune_jobs(
+            store,
+            keep_last=args.keep_last,
+            older_than_days=args.older_than_days,
+            dry_run=bool(args.dry_run),
+        )
+    raise RelayError("unknown_command", f"Unsupported command: {args.command}")
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_utf8_stdio()
     parser = build_parser()
@@ -371,187 +542,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
-        # Resolve layered .relaypass.toml + global config when applicable
         store, eff = _resolve_store(args)
-
-        if args.command == "start":
-            merged = merge_cli_overrides(
-                eff,
-                {
-                    "backend": args.backend,
-                    "model": args.model,
-                    "effort": args.effort,
-                    "allow": args.allow,
-                    "deny": args.deny,
-                    "audit_logs": args.audit_log_unchanged,
-                    "verify_cmds": args.verify_cmd,
-                    "forbid_commit": (not args.allow_commit) if args.allow_commit is not None else None,
-                    "allow_opaque": args.allow_opaque,
-                    "allow_non_git": args.allow_non_git,
-                    "worktree": args.worktree,
-                    "quiet": args.quiet,
-                    "timeout": args.timeout,
-                    "max_output_tokens": args.max_output_tokens,
-                    "max_model_request_retries": args.max_model_request_retries,
-                },
-            )
-            brief = _read_text_arg(args.brief, args.brief_file, "brief") or ""
-            out = start_job(
-                store,
-                cwd=args.cwd,
-                brief=brief,
-                backend=merged["backend"],
-                role=args.role,
-                model=merged["model"],
-                effort=merged["effort"],
-                job_id=args.job_id,
-                allow_globs=merged["allow"],
-                deny_globs=merged["deny"],
-                audit_logs=merged["audit_logs"],
-                verify_cmds=merged["verify_cmds"],
-                forbid_commit=bool(merged["forbid_commit"]),
-                allow_opaque=bool(merged["allow_opaque"]),
-                allow_non_git=bool(merged["allow_non_git"]),
-                enforce_verify=bool(merged["enforce_verify"]),
-                review=bool(merged["review"]),
-                use_worktree=bool(merged["worktree"]),
-                quiet=bool(merged["quiet"]),
-                timeout=int(merged["timeout"]),
-                binary=args.binary,
-                max_output_tokens=merged["max_output_tokens"],
-                max_model_request_retries=merged["max_model_request_retries"],
-                reviewer_backend=merged["reviewer_backend"],
-                reviewer_model=merged["reviewer_model"],
-                reviewer_effort=merged["reviewer_effort"],
-                max_fix_rounds=int(merged["max_fix_rounds"]),
-            )
-        elif args.command == "reply":
-            msg = _read_text_arg(args.message, args.message_file, "message") or ""
-            out = reply_job(
-                store,
-                job_id=args.job_id,
-                message=msg,
-                quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
-                timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
-                binary=args.binary,
-            )
-        elif args.command == "review":
-            out = review_job(
-                store,
-                job_id=args.job_id,
-                reviewer_backend=args.backend or eff["reviewer_backend"],
-                reviewer_model=args.model or eff["reviewer_model"],
-                reviewer_effort=args.effort or eff["reviewer_effort"],
-                verify_cmds=args.verify_cmd,
-                allow_opaque=bool(args.allow_opaque if args.allow_opaque is not None else eff["allow_opaque"]),
-                quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
-                timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
-                binary=args.binary,
-            )
-        elif args.command == "cycle":
-            merged = merge_cli_overrides(
-                eff,
-                {
-                    "backend": args.backend,
-                    "model": args.model,
-                    "effort": args.effort,
-                    "reviewer_backend": args.reviewer_backend,
-                    "reviewer_model": args.reviewer_model,
-                    "reviewer_effort": args.reviewer_effort,
-                    "allow": args.allow,
-                    "deny": args.deny,
-                    "audit_logs": args.audit_log_unchanged,
-                    "verify_cmds": args.verify_cmd,
-                    "forbid_commit": (not args.allow_commit) if args.allow_commit is not None else None,
-                    "allow_opaque": args.allow_opaque,
-                    "allow_non_git": args.allow_non_git,
-                    "enforce_verify": args.enforce_verify,
-                    "review": args.review,
-                    "worktree": args.worktree,
-                    "quiet": args.quiet,
-                    "max_fix_rounds": args.max_fix_rounds,
-                    "timeout": args.timeout,
-                    "max_output_tokens": args.max_output_tokens,
-                    "max_model_request_retries": args.max_model_request_retries,
-                },
-            )
-            brief = _read_text_arg(args.brief, args.brief_file, "brief")
-            msg = _read_text_arg(args.message, args.message_file, "message")
-            out = run_cycle(
-                store,
-                cwd=args.cwd,
-                brief=brief,
-                resume_job_id=args.resume_job,
-                reply_message=msg,
-                backend=merged["backend"],
-                model=merged["model"],
-                effort=merged["effort"],
-                reviewer_backend=(
-                    args.reviewer_backend
-                    if args.reviewer_backend is not None or args.resume_job
-                    else merged["reviewer_backend"]
-                ),
-                reviewer_model=(
-                    args.reviewer_model
-                    if args.reviewer_model is not None or args.resume_job
-                    else merged["reviewer_model"]
-                ),
-                reviewer_effort=(
-                    args.reviewer_effort
-                    if args.reviewer_effort is not None or args.resume_job
-                    else merged["reviewer_effort"]
-                ),
-                job_id=args.job_id,
-                allow_globs=merged["allow"],
-                deny_globs=merged["deny"],
-                audit_logs=merged["audit_logs"],
-                verify_cmds=merged["verify_cmds"],
-                forbid_commit=bool(merged["forbid_commit"]),
-                allow_opaque=bool(merged["allow_opaque"]),
-                allow_non_git=bool(merged["allow_non_git"]),
-                # Explicit CLI --no-enforce-verify must beat a job's stored enforce_verify=True;
-                # config true forces verification, config default defers (None) to the job on resume.
-                enforce_verify=(
-                    args.enforce_verify
-                    if args.enforce_verify is not None
-                    else (True if merged["enforce_verify"] else None)
-                ),
-                review=(
-                    args.review
-                    if args.review is not None
-                    else (None if args.resume_job else bool(merged["review"]))
-                ),
-                use_worktree=bool(merged["worktree"]),
-                quiet=bool(merged["quiet"]),
-                max_fix_rounds=(
-                    None if args.resume_job and args.max_fix_rounds is None else int(merged["max_fix_rounds"])
-                ),
-                timeout=int(merged["timeout"]),
-                worker_binary=args.worker_binary,
-                reviewer_binary=args.reviewer_binary,
-                max_output_tokens=merged["max_output_tokens"],
-                max_model_request_retries=merged["max_model_request_retries"],
-            )
-        elif args.command == "status":
-            out = show_status(store, job_id=args.job_id)
-        elif args.command == "jobs":
-            out = list_jobs_summary(store, limit=args.limit)
-        elif args.command == "accept":
-            out = accept_job(store, job_id=args.job_id, note=args.note, keep_worktree=args.keep_worktree)
-        elif args.command == "cancel":
-            out = cancel_job(store, job_id=args.job_id, reason=args.reason, keep_worktree=args.keep_worktree)
-        elif args.command == "revert":
-            out = revert_job(store, job_id=args.job_id, reason=args.reason)
-        elif args.command == "prune":
-            out = prune_jobs(
-                store,
-                keep_last=args.keep_last,
-                older_than_days=args.older_than_days,
-                dry_run=bool(args.dry_run),
-            )
-        else:
-            raise RelayError("unknown_command", f"Unsupported command: {args.command}")
-
+        out = _dispatch_command(args, store, eff)
         _emit(out, pretty=pretty)
         return STATE_EXIT_CODES.get(str(out.get("state") or ""), 0)
 

@@ -1894,6 +1894,27 @@ def test_revert_reports_incomplete_on_remaining_git_config_drift_until_restored(
     assert second["revert"]["skipped"] == []
 
 
+def test_accept_rejects_cancelling_job(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "stopping-accept",
+        "state": "cancelling",
+        "cwd": str(repo),
+        "role": "worker",
+        "backend": "fake",
+        "model": "fake-worker",
+        "effort": "high",
+    })
+
+    with pytest.raises(RelayError) as exc:
+        runner_mod.accept_job(store, job_id="stopping-accept")
+
+    assert exc.value.code == "job_cancelling"
+    assert store.load_job("stopping-accept")["state"] == "cancelling"
+
+
 def test_revert_refuses_terminal_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = tmp_path / "repo"
     _init_repo(repo)
