@@ -27,6 +27,7 @@ from .core import RelayError
 from .doctor import run_doctor
 from .flow_spec import load_flow_spec, run_flow_spec
 from .flows_admin import list_flows, prune_flows, show_flow
+from .init_cmd import run_init
 from .mcp_server import RelaypassMcpServer, serve_stdio
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
@@ -44,6 +45,7 @@ from .runner import (
     start_job,
 )
 from .store import JobStore, default_state_dir
+from .watch import watch_loop
 
 STATE_EXIT_CODES: dict[str, int] = {
     "need_input": 2,
@@ -228,6 +230,32 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
     )
 
 
+def _init_command(args: argparse.Namespace, store: JobStore) -> dict[str, Any]:
+    return run_init(
+        store,
+        cwd=args.cwd,
+        profile_out=args.profile_out,
+        mcp_client=args.mcp,
+        mcp_out=args.mcp_out,
+        write=bool(args.write),
+        force=bool(args.force),
+        use_cache=not args.no_cache,
+    )
+
+
+def _watch_command(args: argparse.Namespace, store: JobStore) -> int:
+    return watch_loop(
+        store,
+        once=bool(args.once),
+        interval=args.interval,
+        limit=args.limit,
+        flow_limit=args.flow_limit,
+        fmt=args.format,
+        no_color=bool(args.no_color),
+        max_ticks=args.max_ticks,
+    )
+
+
 def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
     if args.command == "doctor":
         return run_doctor(store, cwd=args.cwd, backends=args.backend, use_cache=not args.no_cache)
@@ -325,6 +353,12 @@ def main(argv: list[str] | None = None) -> int:
             raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
         store, eff = _resolve_store(args)
+        if args.command == "init":
+            out = _init_command(args, store)
+            _emit(out, pretty=pretty)
+            return 0
+        if args.command == "watch":
+            return _watch_command(args, store)
         if args.command == "bench":
             if args.raw and args.output is not None:
                 raise RelayError("conflicting_args", "--raw cannot be combined with --output")

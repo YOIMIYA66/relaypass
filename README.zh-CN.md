@@ -140,6 +140,18 @@ relaypass doctor --no-cache --cwd "<repo>" --backend copilot --backend kiro
 
 `relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。成功探测结果使用二进制指纹缓存；`probe` 与 `doctor` 均可传入 `--no-cache`，跳过缓存读写并执行实时探测。
 
+### 初始化项目与 MCP 客户端
+
+```bash
+# 默认仅预览，不写入文件
+relaypass init --cwd .
+
+# 写入 .relaypass.toml 与 .cursor/mcp.json
+relaypass init --cwd . --mcp cursor --write
+```
+
+初始化向导会探测已安装的 CLI，并在 JSON 预览中返回生成的 TOML。覆盖已有输出需加 `--force`；可用 `--profile-out` / `--mcp-out` 自定义目标路径，或用 `--no-cache` 实时探测。
+
 注册通用 Agent Skill（适用于全部受支持官方 CLI 及各类通用 Skill 管理工具）：
 
 ```bash
@@ -247,6 +259,19 @@ relaypass prune --keep-last 50 --older-than-days 30
 ```
 
 `--keep-last` 与 `--older-than-days` 是独立过滤器；同时设置时，符合任一条件的任务都会被清理。清理采用 fail-closed 策略：活动槽位、存活 worktree、运行中/取消中任务、近期不可读目录与符号链接均受保护。使用 `--dry-run` 可查看 JSON 清理计划而不删除任何内容。
+
+### 实时监控与静态文档站
+
+```bash
+# 输出一次终端快照，或一行机器可读 NDJSON 快照
+relaypass watch --once --no-color
+relaypass watch --once --format json
+
+# 构建可搜索的零依赖静态文档站
+python scripts/build_docs_site.py --out site
+```
+
+不带 `--once` 时，`relaypass watch` 默认每秒刷新；可用 `--interval`、`--limit` 与 `--flow-limit` 调整。文档构建器仅使用 Python 标准库，`.github/workflows/docs.yml` 提供可选启用的 GitHub Pages 部署流程。
 
 ## MCP 服务与审计报告
 

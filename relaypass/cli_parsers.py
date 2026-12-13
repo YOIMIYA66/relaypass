@@ -256,6 +256,40 @@ def _add_bench_parser(sub: Any) -> None:
     )
 
 
+def _add_init_parser(sub: Any) -> None:
+    p_init = sub.add_parser("init", help="Generate a starter project profile and optional MCP client config")
+    _add_common_store_args(p_init)
+    p_init.add_argument("--cwd", type=Path, default=Path("."))
+    p_init.add_argument("--profile-out", type=Path, default=None)
+    p_init.add_argument("--mcp", choices=("claude-desktop", "cursor", "generic"), default=None)
+    p_init.add_argument("--mcp-out", type=Path, default=None)
+    p_init.add_argument(
+        "--write", action="store_true", default=False, help="Write generated files to disk (default: dry-run preview)"
+    )
+    p_init.add_argument(
+        "--force", action="store_true", default=False, help="Overwrite existing files when combined with --write"
+    )
+    p_init.add_argument(
+        "--no-cache", action="store_true", default=False, help="Bypass probe cache when detecting installed CLIs"
+    )
+
+
+def _add_watch_parser(sub: Any) -> None:
+    p_watch = sub.add_parser("watch", help="Monitor active jobs and flow checkpoints")
+    _add_common_store_args(p_watch)
+    p_watch.add_argument("--once", action="store_true", default=False, help="Render one snapshot and exit")
+    p_watch.add_argument("--interval", type=float, default=1.0, help="Refresh interval in seconds (default: 1.0)")
+    p_watch.add_argument("--limit", type=_positive_int, default=15, help="Maximum recent jobs to show")
+    p_watch.add_argument("--flow-limit", type=_positive_int, default=10, help="Maximum recent flow checkpoints to show")
+    p_watch.add_argument(
+        "--format", choices=("table", "json"), default="table", help="Output format: table (default) or json (NDJSON)"
+    )
+    p_watch.add_argument(
+        "--no-color", action="store_true", default=False, help="Disable ANSI colors and screen clearing"
+    )
+    p_watch.add_argument("--max-ticks", type=_positive_int, default=None, help="Stop after N ticks (optional)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     backend_names = "|".join(list_backends())
     parser = _RelayArgumentParser(
@@ -387,6 +421,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_prune_parser(sub)
     _add_flows_parser(sub)
     _add_doctor_parser(sub)
+    _add_init_parser(sub)
+    _add_watch_parser(sub)
     _add_apply_parser(sub)
     _add_mcp_parser(sub)
     _add_report_parser(sub)

@@ -4,6 +4,16 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-13 — Init Wizard, Live Watch Dashboard & Static Docs Site
+
+### Added
+- **Project init wizard**: `relaypass init` previews or writes a starter `.relaypass.toml` plus optional Claude Desktop, Cursor, or generic MCP client configuration.
+- **Live watch dashboard**: `relaypass watch` renders active slots, recent jobs, and flow checkpoints as an ANSI-aware terminal table or NDJSON snapshots.
+- **Zero-dependency static docs site**: `scripts/build_docs_site.py` builds searchable offline HTML from repository Markdown, with an opt-in GitHub Pages workflow.
+
+### Fixed
+- **Init and docs hardening**: init rejects linked output ancestors and conflicting output arguments; docs links resolve to repository files and duplicate heading anchors match GitHub.
+
 ## [1.2.0] - 2026-12-13 — Full-Spec MCP, Declarative TOML DAGs & Built-In Benchmarks
 
 ### Added
@@ -159,6 +169,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[1.3.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.9.0...v1.0.0
