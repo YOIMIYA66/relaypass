@@ -41,6 +41,7 @@ from .runner_common import (
     _save_round_job,
     _state_from_worker_round,
     _sync_worktree_patch,
+    attach_events_log,
 )
 from .store import JobStore
 
@@ -372,7 +373,8 @@ def start_job(
         )
         store.create_job(job)
         job_created = True
-        return _run_start_round(store, job, adapter, before, peer_before, quiet, timeout, on_event)
+        tracked_on_event = attach_events_log(store.job_dir(jid) / "events.jsonl", on_event)
+        return _run_start_round(store, job, adapter, before, peer_before, quiet, timeout, tracked_on_event)
     except BaseException:
         if worktree_info and not job_created:
             with contextlib.suppress(Exception):
@@ -555,7 +557,8 @@ def reply_job(
         if not job.get("native_session_id"):
             raise RelayError("session_unresumable", f"Job {job_id!r} has no recorded native_session_id; cannot resume")
         adapter = get_adapter(job["backend"])
-        return _run_reply_round(store, job, adapter, message, quiet, timeout, binary, on_event)
+        tracked_on_event = attach_events_log(store.job_dir(job_id) / "events.jsonl", on_event)
+        return _run_reply_round(store, job, adapter, message, quiet, timeout, binary, tracked_on_event)
     finally:
         store.release_slot(job_id, pid=os.getpid())
         _finalize_cancel_if_requested(store, job_id)

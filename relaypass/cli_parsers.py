@@ -111,6 +111,24 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional model-request retry limit passed through to backends that support it",
     )
+    p.add_argument(
+        "--max-files-changed",
+        type=_positive_int,
+        default=None,
+        help="Mechanical gate limit on maximum touched files per job (integer >= 1)",
+    )
+    p.add_argument(
+        "--max-diff-lines",
+        type=_positive_int,
+        default=None,
+        help="Mechanical gate limit on total added+removed diff lines per job (integer >= 1)",
+    )
+    p.add_argument(
+        "--block-secrets",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Fail the mechanical gate if newly added lines contain high-confidence secret patterns",
+    )
 
 
 def _add_probe_parser(sub: Any, backend_names: str) -> None:
@@ -216,6 +234,20 @@ def _add_flows_parser(sub: Any) -> None:
     )
     p_flows_run.add_argument("--max-workers", type=_positive_int, default=4)
 
+    p_flows_graph = flows_sub.add_parser("graph", help="Render a declarative TOML flow DAG as ASCII, Mermaid, or JSON")
+    p_flows_graph.add_argument(
+        "spec_file", type=Path, metavar="FILE", help="Path to a declarative .toml flow specification"
+    )
+    p_flows_graph.add_argument(
+        "--format", choices=("ascii", "mermaid", "json"), default="ascii", help="Output format: ascii, mermaid, or json"
+    )
+    p_flows_graph.add_argument(
+        "--raw", action="store_true", default=False, help="Write raw graph text directly to stdout"
+    )
+    p_flows_graph.add_argument(
+        "--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)"
+    )
+
     p_prune = flows_sub.add_parser("prune", help="Delete flow checkpoints outside a retention policy")
     _add_common_store_args(p_prune)
     p_prune.add_argument("--keep-last", type=_non_negative_int, default=None, help="Keep the newest N flows")
@@ -250,14 +282,14 @@ def _add_mcp_parser(sub: Any) -> None:
 
 
 def _add_report_parser(sub: Any) -> None:
-    p_report = sub.add_parser("report", help="Render a standalone Markdown or HTML job audit report")
+    p_report = sub.add_parser("report", help="Render a standalone Markdown, HTML, or SARIF 2.1.0 job audit report")
     _add_common_store_args(p_report)
     p_report.add_argument("job_id", metavar="JOB_ID")
     p_report.add_argument(
         "--format",
         default="markdown",
-        choices=("markdown", "md", "html"),
-        help="Output format: markdown (default) or html",
+        choices=("markdown", "md", "html", "sarif"),
+        help="Output format: markdown (default), html, or sarif",
     )
     p_report.add_argument(
         "--output", type=Path, default=None, help="Write rendered report directly to this file path"
@@ -272,7 +304,7 @@ def _add_report_parser(sub: Any) -> None:
         "--raw",
         action="store_true",
         default=False,
-        help="Write raw Markdown/HTML content to stdout instead of JSON envelope",
+        help="Write raw Markdown/HTML/SARIF content to stdout instead of JSON envelope",
     )
 
 
@@ -327,6 +359,10 @@ def _add_watch_parser(sub: Any) -> None:
         "--no-color", action="store_true", default=False, help="Disable ANSI colors and screen clearing"
     )
     p_watch.add_argument("--max-ticks", type=_positive_int, default=None, help="Stop after N ticks (optional)")
+    p_watch.add_argument("--job", default=None, help="Track a single job ID and its phase-event timeline")
+    p_watch.add_argument(
+        "--event-limit", type=_positive_int, default=20, help="Maximum recent phase events shown with --job (default: 20)"
+    )
 
 
 def _add_stats_parser(sub: Any) -> None:
@@ -364,6 +400,22 @@ def _add_schema_parser(sub: Any) -> None:
         "--output", type=Path, default=None, help="Write generated *.schema.json file(s) into this directory"
     )
     p_schema.add_argument(
+        "--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)"
+    )
+
+
+def _add_validate_parser(sub: Any) -> None:
+    p_val = sub.add_parser("validate", help="Validate a config, flow, or job file against schema and semantic rules")
+    p_val.add_argument("file", type=Path, metavar="FILE", help="Path to .relaypass.toml, flow.toml, or job.json")
+    p_val.add_argument(
+        "--target",
+        choices=("auto", "config", "flow", "job"),
+        default="auto",
+        help="Validation target: auto (default), config, flow, or job",
+    )
+    p_val.add_argument("--strict", action="store_true", default=False, help="Treat warnings as validation errors")
+    p_val.add_argument("--raw", action="store_true", default=False, help="Write human-readable text instead of JSON")
+    p_val.add_argument(
         "--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)"
     )
 
@@ -508,5 +560,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_bench_parser(sub)
     _add_stats_parser(sub)
     _add_schema_parser(sub)
+    _add_validate_parser(sub)
 
     return parser

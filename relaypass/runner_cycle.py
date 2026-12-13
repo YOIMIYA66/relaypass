@@ -25,6 +25,7 @@ from .runner_common import (
     _stop_if_budget_exceeded,
     _sync_worktree_patch,
     _without_completed,
+    attach_events_log,
 )
 from . import runner_cycle_review as _review
 from .runner_cycle_review import (
@@ -36,9 +37,6 @@ from .runner_cycle_review import (
 )
 from .runner_worker import reply_job, start_job
 from .store import JobStore
-
-# runner.py forwards a start_job wrapper lacking the content-gate kwargs (and its worker rebinding) into this module.
-_start_job_impl = start_job
 
 
 def review_job(store: JobStore, **kwargs: Any) -> dict[str, Any]:
@@ -86,7 +84,7 @@ def _begin_cycle(
     block_secrets: bool,
     on_event: PhaseEventCallback | None,
 ) -> tuple[dict[str, Any], str]:
-    event_kwargs = {"on_event": on_event} if on_event is not None else {}
+    event_kwargs: dict[str, Any] = {"on_event": on_event} if on_event is not None else {}
     if resume_job_id:
         if not reply_message or not reply_message.strip():
             raise RelayError("empty_message", "--resume-job requires --message/--message-file")
@@ -102,11 +100,12 @@ def _begin_cycle(
         return step, resume_job_id
     if cwd is None or not brief or not brief.strip():
         raise RelayError("missing_cycle_args", "cycle requires either (--cwd and --brief) or (--resume-job and --message)")
-    content_kwargs = (
-        {"max_files_changed": max_files_changed, "max_diff_lines": max_diff_lines, "block_secrets": block_secrets}
-        if max_files_changed is not None or max_diff_lines is not None or block_secrets else {}
-    )
-    step = (_start_job_impl if content_kwargs else start_job)(
+    extra_kwargs: dict[str, Any] = dict(event_kwargs)
+    if max_files_changed is not None or max_diff_lines is not None or block_secrets:
+        extra_kwargs.update(
+            max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets
+        )
+    step = start_job(
         store,
         cwd=cwd,
         brief=brief,
@@ -134,8 +133,7 @@ def _begin_cycle(
         reviewer_model=reviewer_model,
         reviewer_effort=reviewer_effort,
         max_fix_rounds=max_fixes,
-        **content_kwargs,
-        **event_kwargs,
+        **extra_kwargs,
     )
     return step, step["job_id"]
 
@@ -281,6 +279,19 @@ def _cycle_loop(
             return step
 
 
+def _suppress_step_completed(on_event: PhaseEventCallback | None) -> PhaseEventCallback:
+    if on_event is not None:
+        wrapped = _without_completed(on_event)
+        assert wrapped is not None
+        return wrapped
+
+    def noop(_event: dict[str, Any]) -> None:
+        return None
+
+    noop._suppress_completed = True  # type: ignore[attr-defined]
+    return noop
+
+
 def run_cycle(
     store: JobStore,
     *,
@@ -319,7 +330,7 @@ def run_cycle(
     block_secrets: bool = False,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
-    step_on_event = _without_completed(on_event)
+    step_on_event = _suppress_step_completed(on_event)
     for name, limit in (("max_credits", max_credits), ("max_cost_usd", max_cost_usd)):
         if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0):
             raise RelayError("invalid_args", f"{name} must be a finite number greater than zero")
@@ -377,6 +388,8 @@ def run_cycle(
             job["max_fix_rounds"] = max_fixes
             job["review"] = eff_review
             store.save_job(job)
+    cycle_on_event = attach_events_log(store.job_dir(active_job_id) / "events.jsonl", on_event)
+    loop_on_event = _without_completed(cycle_on_event)
     payload = _cycle_loop(
         store,
         active_job_id,
@@ -395,7 +408,7 @@ def run_cycle(
         reviewer_binary=reviewer_binary,
         max_credits=max_credits,
         max_cost_usd=max_cost_usd,
-        on_event=step_on_event,
+        on_event=loop_on_event,
     )
-    _emit_completed(on_event, active_job_id, "cycle", payload)
+    _emit_completed(cycle_on_event, active_job_id, "cycle", payload)
     return payload

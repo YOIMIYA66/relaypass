@@ -29,6 +29,7 @@ from .runner_common import (
     _save_round_artifacts,
     _save_round_job,
     _sync_worktree_patch,
+    attach_events_log,
 )
 from .store import JobStore
 
@@ -219,7 +220,10 @@ def review_job(
                 f"Job {job_id!r} failed mechanical safety gates; fix via `reply` or clean up with `revert` before reviewing",
             )
         _reject_ungated_worker_error(job)
-        return _run_review_round(store, job, adapter, model, effort, use_binary, effective_verify, quiet, timeout, on_event)
+        tracked_on_event = attach_events_log(store.job_dir(job_id) / "events.jsonl", on_event)
+        return _run_review_round(
+            store, job, adapter, model, effort, use_binary, effective_verify, quiet, timeout, tracked_on_event
+        )
     finally:
         store.release_slot(job_id, pid=os.getpid())
         _finalize_cancel_if_requested(store, job_id)

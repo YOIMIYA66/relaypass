@@ -30,7 +30,7 @@
 - **只调官方原生 CLI**：直接复用 `agy`、`claude`、`codex`、`copilot`、`cursor-agent`、`dsh`、`gemini`、`grok`、`kiro-cli`、`opencode`、`qodercli` 共 11 个本机官方登录态；零反代、零提取 Token、零伪造协议。
 - **真正的双向多轮交棒**：Agent 遇到歧义可用 `NEED_INPUT` 暂停发问，用 `reply` 或 `cycle --resume-job` 续接**同一原生会话 ID**，上下文零丢失。
 - **可组合自动循环（`cycle`）**：按需组合 `Worker 执行 → 机械门禁 → 可选本地验证门禁 → 可选独立 Reviewer → 自动复修`。使用 `--no-review` 可仅运行执行与验证，也可用独立 `review` 命令显式复核。
-- **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
+- **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、`--max-files-changed` / `--max-diff-lines` / `--block-secrets` 内容门禁、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
 - **有界多开并发 + `--worktree` 隔离写**：默认支持 4 并发（纯 Python 标准库锁：Windows 使用 `msvcrt`，POSIX 使用 `fcntl`）；只读/复核自由并行，写任务既支持 `--allow` 不相交并行，也支持 `--worktree` 自动创建独立隔离 worktree 并导出 `changes.patch`。
 - **声明式 TOML DAG + 零额度基准测试**：预览或执行经过校验的 run/cycle/synthesize 工作流，支持检查点与 Mermaid 轨迹；无需消耗模型额度即可测量探测缓存、快照与 fake 门禁循环性能。
 - **完整 MCP 协议面**：通过 stdio 提供 15 个工具、flow 检查点资源、资源模板、内置提示词与可选实时进度通知。
@@ -238,9 +238,15 @@ relaypass stats --format csv --output stats.csv
 relaypass schema config --pretty
 relaypass schema --output ./schemas
 
-# 通过 --stream-events 在 stderr 输出纯 NDJSON 细粒度阶段进度流（stdout 保持严格 JSON）
+# 运行静态 Schema + 语义预检，并预览声明式 Flow 的 ASCII / Mermaid DAG 图
+relaypass validate .relaypass.toml --strict --raw
+relaypass validate examples/flow_pipeline.toml --pretty
+relaypass flows graph examples/flow_pipeline.toml --format ascii --raw
+
+# 启用 Diff 规模 / 凭据防泄漏机械门禁，并在 stderr 输出纯 NDJSON 细粒度阶段进度流
 relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
-  --allow "src/module.py" --stream-events --brief "修复边界问题。"
+  --allow "src/module.py" --max-files-changed 5 --max-diff-lines 200 --block-secrets \
+  --stream-events --brief "修复边界问题。"
 ```
 
 示例流程使用内置 `fake` 后端；去掉 `--dry-run` 即可执行并行只读分析与最终综合。`relaypass bench` 与 `relaypass stats` 均支持 `--format markdown --raw`（`stats` 亦支持 `csv`）与 `--output <path>` 导出。`docs/schemas/` 提供静态 IDE Schema（`relaypass-config.schema.json` 与 `flow-spec.schema.json`），可直接用于编辑器 TOML 校验；`start`/`reply`/`review`/`cycle` 均支持 `--stream-events`（以及 MCP `notifications/progress` 细粒度阶段进度推送）。
@@ -284,9 +290,10 @@ relaypass prune --keep-last 50 --older-than-days 30
 ### 实时监控与静态文档站
 
 ```bash
-# 输出一次终端快照，或一行机器可读 NDJSON 快照
+# 输出一次终端快照（含实时 PHASE 列）、NDJSON 快照，或单任务阶段时间线跟踪
 relaypass watch --once --no-color
 relaypass watch --once --format json
+relaypass watch --job <job_id> --once --no-color
 
 # 构建可搜索的零依赖静态文档站
 python scripts/build_docs_site.py --out site

@@ -51,9 +51,9 @@ def _read_regular_file(path: Path) -> tuple[Path, str]:
 
 
 def _resolve_target(path: Path, target: str) -> str:
-    if target == "auto":
-        return infer_target(path)
     normalized = target.strip().lower()
+    if normalized == "auto":
+        return infer_target(path)
     if normalized not in SCHEMA_TARGETS:
         raise RelayError(
             "invalid_args",
@@ -134,8 +134,9 @@ def _flow_semantic(path: Path, known_backends: set[str]) -> tuple[list[str], lis
 
 def validate_file(path: Path, *, target: str = "auto", strict: bool = False) -> dict[str, Any]:
     """Validate a config, flow, or job file against its schema plus semantic advisory rules."""
-    resolved_target = _resolve_target(path, target)
-    resolved_path, text = _read_regular_file(Path(path))
+    file_path = Path(path)
+    resolved_target = _resolve_target(file_path, target)
+    resolved_path, text = _read_regular_file(file_path)
     data, parse_error = _parse(text, resolved_target)
     schema_errors = validate_against_schema(data, get_schema(resolved_target)) if data is not None else []
     semantic_errors = [parse_error] if parse_error else []

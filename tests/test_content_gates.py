@@ -327,16 +327,20 @@ def test_run_cycle_passes_content_gates_to_start(tmp_path: Path, monkeypatch: py
     assert "Touched file count 2 exceeds --max-files-changed 1" in job["rounds"][-1]["gate"]["violations"]
 
 
-def test_run_cycle_content_gates_ignore_runner_forwarded_start_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_runner_run_cycle_forwards_content_gates_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from relaypass.runner import run_cycle as public_run_cycle
+
     repo = tmp_path / "repo"
     _init_repo(repo)
     monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(_fake_script(tmp_path, [{
         "writes": {"one.txt": "one\n", "two.txt": "two\n"}, "response": _DONE,
     }])))
-    monkeypatch.setattr(cycle_mod, "start_job", lambda *args, **kwargs: pytest.fail("wrapper lacks content-gate kwargs"))
     store = JobStore(tmp_path / "state")
 
-    result = run_cycle(store, cwd=repo, brief="write", backend="fake", job_id="cycle-forwarded", review=False, quiet=True, max_files_changed=1)
+    result = public_run_cycle(
+        store, cwd=repo, brief="write", backend="fake", job_id="cycle-forwarded",
+        review=False, quiet=True, max_files_changed=1,
+    )
 
     assert result["state"] == "gate_failed"
 

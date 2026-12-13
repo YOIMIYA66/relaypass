@@ -110,7 +110,8 @@ def _job_telemetry(job: dict[str, Any], events: list[dict[str, Any]]) -> dict[st
         duration = record.get("duration_ms") if isinstance(record, dict) else None
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
             duration_ms += max(0, int(duration))
-    summary = job.get("credits_summary") if isinstance(job.get("credits_summary"), dict) else {}
+    raw_summary = job.get("credits_summary")
+    summary: dict[str, Any] = raw_summary if isinstance(raw_summary, dict) else {}
     latest = events[-1] if events else {}
     return {
         "phase": _optional_text(latest.get("event")),
@@ -340,7 +341,7 @@ def watch_loop(
         while ticks is None or rendered < ticks:
             snapshot = (
                 collect_job_watch_snapshot(store, job_id, event_limit=event_limit)
-                if single
+                if job_id is not None
                 else collect_watch_snapshot(store, limit=limit, flow_limit=flow_limit)
             )
             _write_frame(

@@ -35,13 +35,33 @@ SCALAR_KEYS = frozenset({
     "timeout",
     "max_output_tokens",
     "max_model_request_retries",
+    "max_files_changed",
+    "max_diff_lines",
+    "block_secrets",
     "state_dir",
 })
 
 LIST_KEYS = frozenset({"allow", "deny", "audit_logs", "verify_cmds"})
 
-BOOL_KEYS = frozenset({"forbid_commit", "allow_opaque", "allow_non_git", "enforce_verify", "review", "worktree", "quiet"})
-INT_KEYS = frozenset({"max_fix_rounds", "max_concurrent", "timeout", "max_output_tokens", "max_model_request_retries"})
+BOOL_KEYS = frozenset({
+    "forbid_commit",
+    "allow_opaque",
+    "allow_non_git",
+    "enforce_verify",
+    "review",
+    "worktree",
+    "quiet",
+    "block_secrets",
+})
+INT_KEYS = frozenset({
+    "max_fix_rounds",
+    "max_concurrent",
+    "timeout",
+    "max_output_tokens",
+    "max_model_request_retries",
+    "max_files_changed",
+    "max_diff_lines",
+})
 STR_KEYS = frozenset({"backend", "model", "effort", "reviewer_backend", "reviewer_model", "reviewer_effort", "state_dir"})
 
 KEY_ALIASES: dict[str, str] = {
@@ -74,6 +94,9 @@ BUILTIN_DEFAULTS: dict[str, Any] = {
     "timeout": DEFAULT_TIMEOUT_SECONDS,
     "max_output_tokens": None,
     "max_model_request_retries": None,
+    "max_files_changed": None,
+    "max_diff_lines": None,
+    "block_secrets": False,
     "state_dir": None,
 }
 

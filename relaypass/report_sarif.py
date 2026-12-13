@@ -44,7 +44,7 @@ _VIOLATION_PATH_RES = (
     re.compile(r"Modified path outside --allow whitelist: (?P<path>.+)$"),
     re.compile(r"Modified forbidden path: (?P<path>.+)$"),
     re.compile(r"Protected audit log changed during run: (?P<path>.+?)(?: \(.*\))?$"),
-    re.compile(r"Potential secret detected \([^)]*\): (?P<path>.+)$"),
+    re.compile(r"Potential secret detected \([^)]*\)(?: in added line)?: (?P<path>.+)$"),
 )
 _PATH_LINE_RE = re.compile(r"(?P<path>[^\s:]*[^\s:/\\]+\.[A-Za-z0-9]{1,8}):(?P<line>\d+)(?!\d)")
 _FINDING_RE = re.compile(

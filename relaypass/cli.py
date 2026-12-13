@@ -26,6 +26,7 @@ from .completions import completion_install_hint, generate_completion
 from .config import merge_cli_overrides, resolve_config
 from .core import RelayError
 from .doctor import run_doctor
+from .flow_graph import render_flow_graph
 from .flow_spec import load_flow_spec, run_flow_spec
 from .flows_admin import list_flows, prune_flows, show_flow
 from .init_cmd import run_init
@@ -49,6 +50,7 @@ from .runner_common import make_stderr_event_callback
 from .schemas import export_schemas, get_schema
 from .stats import collect_stats, format_stats_output
 from .store import JobStore, default_state_dir
+from .validate import render_validation_text, validate_file
 from .watch import watch_loop
 
 STATE_EXIT_CODES: dict[str, int] = {
@@ -135,6 +137,9 @@ def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
             "timeout": args.timeout,
             "max_output_tokens": args.max_output_tokens,
             "max_model_request_retries": args.max_model_request_retries,
+            "max_files_changed": args.max_files_changed,
+            "max_diff_lines": args.max_diff_lines,
+            "block_secrets": args.block_secrets,
         },
     )
     brief = _read_text_arg(args.brief, args.brief_file, "brief") or ""
@@ -166,6 +171,9 @@ def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         reviewer_model=merged["reviewer_model"],
         reviewer_effort=merged["reviewer_effort"],
         max_fix_rounds=int(merged["max_fix_rounds"]),
+        max_files_changed=merged["max_files_changed"],
+        max_diff_lines=merged["max_diff_lines"],
+        block_secrets=bool(merged["block_secrets"]),
         **event_kwargs,
     )
 
@@ -196,6 +204,9 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
             "timeout": args.timeout,
             "max_output_tokens": args.max_output_tokens,
             "max_model_request_retries": args.max_model_request_retries,
+            "max_files_changed": args.max_files_changed,
+            "max_diff_lines": args.max_diff_lines,
+            "block_secrets": args.block_secrets,
         },
     )
     brief = _read_text_arg(args.brief, args.brief_file, "brief")
@@ -240,6 +251,9 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         max_model_request_retries=merged["max_model_request_retries"],
         max_credits=args.max_credits,
         max_cost_usd=args.max_cost_usd,
+        max_files_changed=merged["max_files_changed"],
+        max_diff_lines=merged["max_diff_lines"],
+        block_secrets=bool(merged["block_secrets"]),
         **event_kwargs,
     )
 
@@ -267,6 +281,8 @@ def _watch_command(args: argparse.Namespace, store: JobStore) -> int:
         fmt=args.format,
         no_color=bool(args.no_color),
         max_ticks=args.max_ticks,
+        job_id=args.job,
+        event_limit=args.event_limit,
     )
 
 
@@ -287,6 +303,16 @@ def _schema_command(args: argparse.Namespace, *, pretty: bool) -> int:
         return 0
     _emit(export_schemas(None, output_dir=None), pretty=pretty)
     return 0
+
+
+def _validate_command(args: argparse.Namespace, *, pretty: bool) -> int:
+    report = validate_file(args.file, target=args.target, strict=bool(args.strict))
+    if args.raw:
+        sys.stdout.write(render_validation_text(report))
+        sys.stdout.flush()
+    else:
+        _emit(report, pretty=pretty)
+    return 0 if report["valid"] else 1
 
 
 def _stats_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
@@ -320,6 +346,16 @@ def _bench_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -
         include_cycle=not args.no_cycle,
     )
     out = format_benchmark_output(report, fmt=args.format, output_path=args.output)
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _flows_graph_command(args: argparse.Namespace, *, pretty: bool) -> int:
+    out = render_flow_graph(load_flow_spec(args.spec_file), fmt=args.format)
     if args.raw:
         sys.stdout.write(str(out.get("content") or ""))
         sys.stdout.flush()
@@ -503,6 +539,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "schema":
             return _schema_command(args, pretty=pretty)
+
+        if args.command == "validate":
+            return _validate_command(args, pretty=pretty)
+
+        if args.command == "flows" and args.flows_command == "graph":
+            return _flows_graph_command(args, pretty=pretty)
 
         store, eff = _resolve_store(args)
         if args.command == "init":
