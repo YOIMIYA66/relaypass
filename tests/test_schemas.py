@@ -217,6 +217,10 @@ def test_validator_boolean_and_numeric_semantics() -> None:
     assert validate_against_schema(True, {"type": "number"})
     assert validate_against_schema(1, {"const": True})
     assert validate_against_schema(math.inf, {"type": "number", "minimum": 0})
+    assert validate_against_schema(math.nan, {"type": "number"})
+    sibling_schema = {"$defs": {"s": {"type": "string"}}, "$ref": "#/$defs/s", "minLength": 3}
+    assert validate_against_schema("ok", sibling_schema)
+    assert validate_against_schema("okay", sibling_schema) == []
 
 
 def test_get_schema_normalizes_target_and_rejects_unknown() -> None:

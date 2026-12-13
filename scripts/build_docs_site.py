@@ -80,6 +80,8 @@ def rewrite_href(target: str, source: str, root: Path = REPO_ROOT) -> str:
         rewritten = mapped
     elif normalized.startswith("docs/assets/"):
         rewritten = normalized
+    elif normalized.startswith("docs/schemas/"):
+        rewritten = normalized.removeprefix("docs/")
     elif path and (root / normalized).exists():
         rewritten = f"{REPO_BLOB_ROOT}/{normalized}"
     else:
@@ -388,6 +390,14 @@ def copy_assets(root: Path, out_dir: Path) -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
             count += 1
+    schemas_dir = root / "docs" / "schemas"
+    if schemas_dir.is_dir():
+        for path in sorted(schemas_dir.rglob("*.json")):
+            if path.is_file():
+                target = out_dir / "schemas" / path.relative_to(schemas_dir)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+                count += 1
     return count
 
 

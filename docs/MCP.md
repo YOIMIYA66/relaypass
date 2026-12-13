@@ -100,8 +100,11 @@ non-default slot budget or a named configuration profile.
 
 Notifications (requests without an `id`) are accepted and answered with nothing, as JSON-RPC requires. For `tools/call`,
 a non-empty string or integer `_meta.progressToken` enables `notifications/progress` in the same stdio framing as the
-request. The server streams progress `0` when the tool starts and progress `100` with a completion or failure message
-before the final response; requests without a valid token emit no progress notifications.
+request. The server streams progress `0` when the tool starts, monotonic intermediate progress ticks (`1..95`) across
+lifecycle phases for `relaypass_start`, `relaypass_reply`, `relaypass_review`, `relaypass_cycle`, and
+`relaypass_flow_run` (`worker_started`, `gate_checked`, `verify_started`, `verify_completed`, `review_started`,
+`review_completed`, `fix_round_started`, `completed`, and flow step milestones), and progress `100` with a completion
+or failure message before the final response; requests without a valid token emit no progress notifications.
 
 ## Framing
 

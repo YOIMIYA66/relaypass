@@ -480,6 +480,21 @@ def test_empty_trace_flow_counts_as_all_gates_passed(tmp_path: Path) -> None:
     assert (summary["total_flows"], summary["flows_all_gates_passed"], summary["flows_total_steps"]) == (3, 2, 1)
 
 
+def test_malformed_flow_trace_entries_count_as_steps_and_fail_gate(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _write_flow(
+        store,
+        "flow-malformed",
+        {
+            "flow_id": "flow-malformed",
+            "completed_stages": {},
+            "trace": [{"backend": "alpha", "gate_passed": True}, "corrupt"],
+        },
+    )
+    summary = collect_stats(store, backend="alpha", now=NOW)["summary"]
+    assert (summary["total_flows"], summary["flows_all_gates_passed"], summary["flows_total_steps"]) == (1, 0, 2)
+
+
 # ---- Rendering ----
 
 

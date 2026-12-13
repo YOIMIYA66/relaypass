@@ -46,6 +46,8 @@ from .runner import (
     start_job,
 )
 from .runner_common import make_stderr_event_callback
+from .schemas import export_schemas, get_schema
+from .stats import collect_stats, format_stats_output
 from .store import JobStore, default_state_dir
 from .watch import watch_loop
 
@@ -276,6 +278,108 @@ def _config_command(args: argparse.Namespace, *, pretty: bool) -> int:
     raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
 
+def _schema_command(args: argparse.Namespace, *, pretty: bool) -> int:
+    if args.output is not None:
+        _emit(export_schemas(args.target, output_dir=args.output), pretty=pretty)
+        return 0
+    if args.target is not None:
+        _emit(get_schema(args.target), pretty=pretty)
+        return 0
+    _emit(export_schemas(None, output_dir=None), pretty=pretty)
+    return 0
+
+
+def _stats_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.raw and args.output is not None:
+        raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+    stats = collect_stats(store, days=args.days, backend=args.backend)
+    if args.format == "json" and args.output is None and not args.raw:
+        _emit(stats, pretty=pretty)
+        return 0
+    out = format_stats_output(stats, fmt=args.format, output_path=args.output)
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _bench_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.raw and args.output is not None:
+        raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+    if args.raw and args.format == "json":
+        raise RelayError("conflicting_args", "--raw requires --format markdown or md")
+    report = run_benchmark(
+        store,
+        cwd=args.cwd,
+        backends=args.backend,
+        runs=args.runs,
+        include_probe=not args.no_probe,
+        include_snapshot=not args.no_snapshot,
+        include_cycle=not args.no_cycle,
+    )
+    out = format_benchmark_output(report, fmt=args.format, output_path=args.output)
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _flows_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.flows_command == "run":
+        spec = load_flow_spec(args.spec_file)
+        out = run_flow_spec(
+            spec,
+            cwd=args.cwd,
+            store=store,
+            flow_id=args.flow_id,
+            resume_from=args.resume_from,
+            dry_run=bool(args.dry_run),
+            event_stream=sys.stderr if (args.stream_events or args.ansi_progress) else None,
+            ansi_progress=bool(args.ansi_progress),
+            max_workers=args.max_workers,
+        )
+        _emit(out, pretty=pretty)
+        return 0 if args.dry_run or bool(out.get("ok")) else 1
+    if args.flows_command == "list":
+        out = list_flows(store, limit=args.limit)
+    elif args.flows_command == "show":
+        out = show_flow(store, args.flow_id)
+    elif args.flows_command == "prune":
+        out = prune_flows(
+            store,
+            keep_last=args.keep_last,
+            older_than_days=args.older_than_days,
+            dry_run=bool(args.dry_run),
+        )
+    else:
+        raise RelayError("unknown_command", f"Unsupported flows subcommand: {args.flows_command}")
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _report_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.raw and args.output is not None:
+        raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+    out = generate_job_report(
+        store,
+        job_id=args.job_id,
+        fmt=args.format,
+        output_path=args.output,
+        include_patch=not args.no_patch,
+        max_patch_bytes=args.max_patch_bytes,
+    )
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
 def _completions_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     script = generate_completion(args.shell, prog=args.prog, parser=parser)
     if args.json:
@@ -397,6 +501,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "config":
             return _config_command(args, pretty=pretty)
 
+        if args.command == "schema":
+            return _schema_command(args, pretty=pretty)
+
         store, eff = _resolve_store(args)
         if args.command == "init":
             out = _init_command(args, store)
@@ -404,77 +511,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "watch":
             return _watch_command(args, store)
+        if args.command == "stats":
+            return _stats_command(args, store, pretty=pretty)
         if args.command == "bench":
-            if args.raw and args.output is not None:
-                raise RelayError("conflicting_args", "--raw cannot be combined with --output")
-            if args.raw and args.format == "json":
-                raise RelayError("conflicting_args", "--raw requires --format markdown or md")
-            report = run_benchmark(
-                store,
-                cwd=args.cwd,
-                backends=args.backend,
-                runs=args.runs,
-                include_probe=not args.no_probe,
-                include_snapshot=not args.no_snapshot,
-                include_cycle=not args.no_cycle,
-            )
-            out = format_benchmark_output(report, fmt=args.format, output_path=args.output)
-            if args.raw:
-                sys.stdout.write(str(out.get("content") or ""))
-                sys.stdout.flush()
-                return 0
-            _emit(out, pretty=pretty)
-            return 0
+            return _bench_command(args, store, pretty=pretty)
         if args.command == "flows":
-            if args.flows_command == "run":
-                spec = load_flow_spec(args.spec_file)
-                out = run_flow_spec(
-                    spec,
-                    cwd=args.cwd,
-                    store=store,
-                    flow_id=args.flow_id,
-                    resume_from=args.resume_from,
-                    dry_run=bool(args.dry_run),
-                    event_stream=sys.stderr if (args.stream_events or args.ansi_progress) else None,
-                    ansi_progress=bool(args.ansi_progress),
-                    max_workers=args.max_workers,
-                )
-                _emit(out, pretty=pretty)
-                return 0 if args.dry_run or bool(out.get("ok")) else 1
-            if args.flows_command == "list":
-                out = list_flows(store, limit=args.limit)
-            elif args.flows_command == "show":
-                out = show_flow(store, args.flow_id)
-            elif args.flows_command == "prune":
-                out = prune_flows(
-                    store,
-                    keep_last=args.keep_last,
-                    older_than_days=args.older_than_days,
-                    dry_run=bool(args.dry_run),
-                )
-            else:
-                raise RelayError("unknown_command", f"Unsupported flows subcommand: {args.flows_command}")
-            _emit(out, pretty=pretty)
-            return 0
+            return _flows_command(args, store, pretty=pretty)
         if args.command == "mcp":
             return serve_stdio(RelaypassMcpServer(store))
         if args.command == "report":
-            if args.raw and args.output is not None:
-                raise RelayError("conflicting_args", "--raw cannot be combined with --output")
-            out = generate_job_report(
-                store,
-                job_id=args.job_id,
-                fmt=args.format,
-                output_path=args.output,
-                include_patch=not args.no_patch,
-                max_patch_bytes=args.max_patch_bytes,
-            )
-            if args.raw:
-                sys.stdout.write(str(out.get("content") or ""))
-                sys.stdout.flush()
-                return 0
-            _emit(out, pretty=pretty)
-            return 0
+            return _report_command(args, store, pretty=pretty)
 
         out = _dispatch_command(args, store, eff)
         _emit(out, pretty=pretty)

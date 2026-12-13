@@ -229,9 +229,21 @@ relaypass flows run examples/flow_pipeline.toml --dry-run
 
 # 运行可复现的离线基准测试，不消耗模型额度
 relaypass bench --no-probe --runs 1
+
+# 汇总本地任务与流程的耗时、门禁通过率、返工率、花费与高频门禁违规
+relaypass stats --days 30 --format markdown --raw
+relaypass stats --format csv --output stats.csv
+
+# 输出或导出纯标准库 Draft 2020-12 JSON Schema（支持 VS Code / Cursor / Zed TOML 自动补全与校验）
+relaypass schema config --pretty
+relaypass schema --output ./schemas
+
+# 通过 --stream-events 在 stderr 输出纯 NDJSON 细粒度阶段进度流（stdout 保持严格 JSON）
+relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
+  --allow "src/module.py" --stream-events --brief "修复边界问题。"
 ```
 
-示例流程使用内置 `fake` 后端；去掉 `--dry-run` 即可执行并行只读分析与最终综合。`relaypass bench` 也支持 `--format markdown --raw` 输出可直接复制的表格，或用 `--output <path>` 写入文件。
+示例流程使用内置 `fake` 后端；去掉 `--dry-run` 即可执行并行只读分析与最终综合。`relaypass bench` 与 `relaypass stats` 均支持 `--format markdown --raw`（`stats` 亦支持 `csv`）与 `--output <path>` 导出。`docs/schemas/` 提供静态 IDE Schema（`relaypass-config.schema.json` 与 `flow-spec.schema.json`），可直接用于编辑器 TOML 校验；`start`/`reply`/`review`/`cycle` 均支持 `--stream-events`（以及 MCP `notifications/progress` 细粒度阶段进度推送）。
 
 所有流程均可选 `--worktree` 隔离执行并导出 `changes.patch`。`cycle --max-credits <n> --max-cost-usd <usd>` 会在累计积分或美元成本达到任一上限时，于额外复核/复修轮次前停止，并返回 `state="budget_exceeded"` 与退出码 `6`。
 

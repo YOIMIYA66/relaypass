@@ -4,6 +4,13 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-13 — Local Telemetry, IDE JSON Schemas & Fine-Grained Phase Progress
+
+### Added
+- **Local execution telemetry (`relaypass stats`)**: `relaypass/stats.py` summarizes persisted `jobs/` and `flows/` with `--days`, `--backend`, `--format json|markdown|csv`, `--output`, and `--raw` (total jobs/flows/rounds, job & round gate pass rates, rework rate, avg/median/p95 duration, per-backend credits & USD spend, and normalized top gate violations), skipping corrupt or linked entries fail-closed.
+- **Pure-stdlib JSON Schemas (`relaypass schema`)**: `relaypass/schemas.py` generates Draft 2020-12 JSON Schemas for `.relaypass.toml` (`config`), declarative `flow.toml` (`flow`), and persisted `job.json` (`job`), ships a stdlib validator, and publishes static IDE schemas (`docs/schemas/relaypass-config.schema.json` and `docs/schemas/flow-spec.schema.json`) to GitHub Pages for native VS Code / Cursor / Zed TOML autocomplete and validation.
+- **Fine-grained phase progress streaming**: added lifecycle phase events (`worker_started`, `gate_checked`, `verify_started`, `verify_completed`, `review_started`, `review_completed`, `fix_round_started`, `completed`) wired into CLI `--stream-events` NDJSON on `start`/`reply`/`review`/`cycle` stderr (with zero stdout corruption) and monotonic intermediate MCP `notifications/progress` ticks (`1..95`) for `relaypass_start`, `relaypass_reply`, `relaypass_review`, `relaypass_cycle`, and `relaypass_flow_run`.
+
 ## [1.4.0] - 2026-12-13 — Shell Completions, Doctor Auto-Fix, Compatibility Matrix & MCP Flow Runner
 
 ### Added

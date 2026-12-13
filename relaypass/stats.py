@@ -292,7 +292,7 @@ def _aggregate_job(job: dict[str, Any], rounds: list[dict[str, Any]], backend: s
         worker_rounds += int(_text(record.get("kind")) in REWORK_KINDS)
         round_credits.add(credits)
         round_cost.add(cost)
-        if number is not None:
+        if number is not None and number >= 0:
             timed = True
             duration += number
         if entry is not None:
@@ -302,7 +302,7 @@ def _aggregate_job(job: dict[str, Any], rounds: list[dict[str, Any]], backend: s
             model = _text(record.get("model")).strip()
             if model:
                 entry.models.add(model)
-            if number is not None:
+            if number is not None and number >= 0:
                 entry.durations.append(number)
         if not checked_here:
             continue
@@ -338,10 +338,13 @@ def _aggregate_job(job: dict[str, Any], rounds: list[dict[str, Any]], backend: s
 
 def _flow_view(flow: dict[str, Any], backend: str | None) -> dict[str, Any] | None:
     raw = flow.get("trace")
-    trace = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
-    if backend is not None and not any(item.get("backend") == backend for item in trace):
+    entries = raw if isinstance(raw, list) else []
+    if backend is not None and not any(isinstance(item, dict) and item.get("backend") == backend for item in entries):
         return None
-    return {"steps": len(trace), "all_passed": all(item.get("gate_passed") is True for item in trace)}
+    return {
+        "steps": len(entries),
+        "all_passed": all(isinstance(item, dict) and item.get("gate_passed") is True for item in entries),
+    }
 
 
 @dataclass

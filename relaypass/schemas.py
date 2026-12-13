@@ -455,7 +455,7 @@ def _matches_type(instance: Any, expected: str) -> bool:
     if expected == "integer":
         return isinstance(instance, int) and not isinstance(instance, bool)
     if expected == "number":
-        return isinstance(instance, (int, float)) and not isinstance(instance, bool)
+        return isinstance(instance, (int, float)) and not isinstance(instance, bool) and math.isfinite(instance)
     if expected == "boolean":
         return isinstance(instance, bool)
     if expected == "null":
@@ -553,17 +553,17 @@ def _validate_combinators(instance: Any, schema: dict[str, Any], root: dict[str,
 
 
 def _validate(instance: Any, schema: dict[str, Any], root: dict[str, Any], path: str) -> list[str]:
+    errors: list[str] = []
     if "$ref" in schema:
         referenced = _resolve_ref(root, schema["$ref"])
         if referenced is None:
             return [f"{path}: unresolvable reference {schema['$ref']!r}"]
-        return _validate(instance, referenced, root, path)
+        errors.extend(_validate(instance, referenced, root, path))
     expected = schema.get("type")
     if expected is not None:
         allowed = [expected] if isinstance(expected, str) else expected
         if not any(_matches_type(instance, item) for item in allowed):
-            return [f"{path}: expected type {'/'.join(allowed)}"]
-    errors: list[str] = []
+            return errors + [f"{path}: expected type {'/'.join(allowed)}"]
     if "const" in schema and not _json_equal(instance, schema["const"]):
         errors.append(f"{path}: expected constant {schema['const']!r}")
     if "enum" in schema and not any(_json_equal(instance, option) for option in schema["enum"]):
