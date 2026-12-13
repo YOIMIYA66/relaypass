@@ -73,6 +73,15 @@ _FIELD_RE = re.compile(
 )
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _HORIZONTAL_RULE_RE = re.compile(r"^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$")
+_FINDING_LINE_RE = re.compile(
+    r"^\s*[-*+]\s+(?:\*\*|__)?\[?\s*(P0|P1|P2|P3|BLOCKER|HIGH|MEDIUM|LOW)\s*\]?(?:\*\*|__)?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_LEADING_SEVERITY_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?\[?\s*(P0|P1|P2|P3|BLOCKER|HIGH|MEDIUM|LOW)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_BLOCKING_SEVERITIES = frozenset({"P0", "P1", "P2", "BLOCKER", "HIGH", "MEDIUM"})
 
 
 def _clean_token(val: str) -> str:
@@ -87,12 +96,8 @@ def _clean_token(val: str) -> str:
     return tokens[0].upper().rstrip(".,;:")
 
 
-def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
-    """Parse structured fields only from the final contiguous, unfenced trailer block.
-
-    Reviewer verdicts fail closed: if no explicit PASS/FAIL/NEED_INPUT/BLOCKED trailer is found,
-    the verdict defaults to FAIL with `inferred=True` so missing review evidence never auto-passes.
-    """
+def _unfenced_lines(text: str) -> list[str | None]:
+    """Split into lines, marking every line inside a ```/~~~ fence as None (CommonMark rules)."""
     visible_lines: list[str | None] = []
     fence_char = ""
     fence_len = 0
@@ -112,6 +117,16 @@ def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
             visible_lines.append(None)
         else:
             visible_lines.append(line)
+    return visible_lines
+
+
+def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
+    """Parse structured fields only from the final contiguous, unfenced trailer block.
+
+    Reviewer verdicts fail closed: if no explicit PASS/FAIL/NEED_INPUT/BLOCKED trailer is found,
+    the verdict defaults to FAIL with `inferred=True` so missing review evidence never auto-passes.
+    """
+    visible_lines = _unfenced_lines(text)
 
     end = len(visible_lines)
     while end:
@@ -169,6 +184,107 @@ def parse_turn_response(text: str, *, role: str) -> ParsedTurn:
     )
 
 
+def _severity_of(line: str) -> str | None:
+    match = _LEADING_SEVERITY_RE.match(line)
+    return match.group(1).upper() if match else None
+
+
+def extract_findings(text: str) -> list[str]:
+    """Return stripped bullet lines carrying a severity label, ignoring fenced code blocks."""
+    return [
+        line.strip()
+        for line in _unfenced_lines(text)
+        if line is not None and _FINDING_LINE_RE.match(line)
+    ]
+
+
+def extract_blocking_findings(text_or_findings: str | list[str]) -> list[str]:
+    """Keep only blocking severities; P3/LOW advisories (and fenced spoofs) are always excluded."""
+    findings = extract_findings(text_or_findings) if isinstance(text_or_findings, str) else list(text_or_findings)
+    return [line.strip() for line in findings if _severity_of(line) in _BLOCKING_SEVERITIES]
+
+
+def _strip_bullet(line: str) -> str:
+    return re.sub(r"^\s*[-*+]\s+", "", line).strip()
+
+
+def build_prior_review_block(
+    prior_findings: list[str],
+    *,
+    fix_summary: str = "",
+    fix_diff: str = "",
+    verify_summary: str = "",
+) -> str:
+    """Render a prior-blocking checklist plus the anti-goalpost-shifting re-review contract."""
+    checklist = (
+        "\n".join(f"- [ ] {_strip_bullet(item)}" for item in prior_findings)
+        or "- [ ] (no prior blocking findings recorded)"
+    )
+    sections = [
+        "## Prior Blocking Findings (Must Resolve)",
+        checklist,
+        "## Latest Fix Summary",
+        fix_summary.strip() or "(no fix summary provided)",
+    ]
+    if fix_diff.strip():
+        sections.extend(["## Incremental Fix Diff", _fence_block(fix_diff, "diff")])
+    if verify_summary.strip():
+        sections.extend(["## Updated Local Verification", verify_summary.strip()])
+    sections.extend(
+        [
+            "## Anti-Goalpost-Shifting Rule",
+            "Re-review may emit `REVIEW_VERDICT: FAIL` ONLY for (a) unresolved prior blocking findings above, "
+            "or (b) NEW `P0`/`P1` regressions introduced by the latest fix. Pre-existing `P2` issues missed in "
+            "Round 1 MUST be downgraded to `P3` and reported with `REVIEW_VERDICT: PASS`.",
+        ]
+    )
+    return "\n\n".join(sections)
+
+
+def build_rereview_prompt(
+    prior_findings: list[str],
+    *,
+    fix_summary: str = "",
+    fix_diff: str = "",
+    verify_summary: str = "",
+    deny_globs: list[str] | None = None,
+    round_index: int = 2,
+) -> str:
+    """Build a compact warm re-review prompt for a resumed, strictly read-only reviewer session."""
+    deny_txt = f"\n- Strictly forbidden paths (do not read): {', '.join(deny_globs)}" if deny_globs else ""
+    prior_block = build_prior_review_block(
+        prior_findings, fix_summary=fix_summary, fix_diff=fix_diff, verify_summary=verify_summary
+    )
+    return (
+        f"[relaypass warm re-review round {round_index} — resumed read-only review]\n\n"
+        "You are the same reviewer resuming this review session. Do NOT re-audit the full change cold; "
+        "verify only the prior blocking findings and any regression introduced by the latest fix.\n"
+        "Do NOT edit, create, or delete any files and do NOT run git commit/checkout/reset.\n"
+        f"{deny_txt}\n\n"
+        f"{prior_block}\n\n"
+        "## Required Review Format\n"
+        "Cite `file:line` evidence for every finding. PASS only when all prior blocking findings are resolved "
+        "and no NEW P0/P1 regressions remain.\n"
+        "End your final message with these exact lines:\n"
+        "REVIEW_VERDICT: PASS | FAIL | NEED_INPUT | BLOCKED\n"
+        "REVIEW_SUMMARY: <concise 1-3 line verdict summary>\n"
+        "RELAY_QUESTION: <required only if NEED_INPUT>\n"
+        "RELAY_REASON: <required only if BLOCKED>\n"
+    )
+
+
+def _local_verify_section(verify_cmds: list[str] | None) -> str:
+    cmds = [cmd.strip() for cmd in (verify_cmds or []) if cmd and cmd.strip()]
+    if not cmds:
+        return ""
+    cmd_lines = "\n".join(f"- `{cmd}`" for cmd in cmds)
+    return (
+        "## Local Verification Commands (Run Before Finishing)\n"
+        "Run these commands locally and confirm they pass before you finish:\n"
+        f"{cmd_lines}"
+    )
+
+
 def build_worker_prompt(
     brief: str,
     *,
@@ -178,22 +294,49 @@ def build_worker_prompt(
     audit_logs: list[str],
     round_index: int,
     is_reply: bool = False,
+    verify_cmds: list[str] | None = None,
 ) -> str:
     """Wrap a coordinator brief with clear safety boundaries and the bidirectional status contract."""
     if is_reply:
-        return (
-            f"[relaypass round {round_index} — coordinator reply]\n\n"
-            f"{brief.strip()}\n\n"
-            "---\n"
-            "Keep all previous file-scope and no-commit rules. Do NOT run `git push`. End your response with:\n"
+        reply_rules: list[str] = []
+        if allow_globs:
+            reply_rules.append(
+                f"- Allowed file modifications (globs): {', '.join(allow_globs)}. "
+                "Do NOT modify or create files outside this allowlist."
+            )
+        if deny_globs:
+            reply_rules.append(f"- Strictly forbidden paths (do not read or modify): {', '.join(deny_globs)}.")
+        if audit_logs:
+            reply_rules.append(f"- Protected audit logs that must remain untouched: {', '.join(audit_logs)}.")
+        if forbid_commit:
+            reply_rules.append(
+                "- Do NOT run `git commit`, `git reset --hard`, or rewrite git history. "
+                "Leave changes in the working tree for review."
+            )
+        reply_rules.append("- Do NOT run `git push`; remote mutations are unobservable by local HEAD gates.")
+        sections = [
+            f"[relaypass round {round_index} — coordinator reply]\n\n{brief.strip()}\n\n---",
+            "## Restated Execution Rules\n" + "\n".join(reply_rules),
+        ]
+        verify_section = _local_verify_section(verify_cmds)
+        if verify_section:
+            sections.append(verify_section)
+        sections.append(
+            "## Required Response Trailer\n"
+            "End your final message with these exact lines:\n"
             "RELAY_STATUS: DONE | NEED_INPUT | BLOCKED\n"
             "RELAY_SUMMARY: <concise 1-3 line summary>\n"
-            "(Add RELAY_QUESTION: <question> only when NEED_INPUT; add RELAY_REASON: <reason> only when BLOCKED.)\n"
+            "RELAY_QUESTION: <required only if NEED_INPUT>\n"
+            "RELAY_REASON: <required only if BLOCKED>"
         )
+        return "\n\n".join(sections) + "\n"
 
     rules = [
         "- Follow the task brief strictly; do not expand scope.",
         "- Prefer small, incremental file edits over giant single-turn writes so tool calls stay reliable and avoid model output-token truncation.",
+        "- Fail fast: spend the first 1-2 turns on quick read-only inspection to confirm the target files/symbols and scope feasibility before editing. "
+        "If required edits fall outside the allowed globs or you hit a blocker, stop immediately with `RELAY_STATUS: NEED_INPUT` or `BLOCKED` instead of burning turns.",
+        "- Clean workspace hygiene: remove any temporary scratch files you create inside the workspace before finishing so unrelated files do not trip mechanical gates.",
     ]
     if allow_globs:
         rules.append(f"- Allowed file modifications (globs): {', '.join(allow_globs)}. Do NOT modify or create files outside this allowlist.")
@@ -212,20 +355,22 @@ def build_worker_prompt(
         "- If you hit a hard gate (e.g. destructive change, protected test data, budget/spending, unresolvable conflict), stop with "
         "`RELAY_STATUS: BLOCKED` and explain in `RELAY_REASON:`."
     )
-    rules_txt = "\n".join(rules)
-    return (
-        f"[relaypass round {round_index} — worker assignment]\n\n"
-        f"{brief.strip()}\n\n"
-        "---\n"
-        "## Execution Rules (Enforced by Mechanical Gate)\n"
-        f"{rules_txt}\n\n"
+    sections = [
+        f"[relaypass round {round_index} — worker assignment]\n\n{brief.strip()}\n\n---",
+        "## Execution Rules (Enforced by Mechanical Gate)\n" + "\n".join(rules),
+    ]
+    verify_section = _local_verify_section(verify_cmds)
+    if verify_section:
+        sections.append(verify_section)
+    sections.append(
         "## Required Response Trailer\n"
         "End your final message with these exact lines:\n"
         "RELAY_STATUS: DONE | NEED_INPUT | BLOCKED\n"
         "RELAY_SUMMARY: <concise 1-3 line summary of changes and verification>\n"
         "RELAY_QUESTION: <required only if NEED_INPUT>\n"
-        "RELAY_REASON: <required only if BLOCKED>\n"
+        "RELAY_REASON: <required only if BLOCKED>"
     )
+    return "\n\n".join(sections) + "\n"
 
 
 def _fence_block(text: str, lang: str = "") -> str:
@@ -244,6 +389,7 @@ def build_reviewer_prompt(
     verify_cmds: list[str],
     deny_globs: list[str],
     round_index: int,
+    prior_review_block: str = "",
 ) -> str:
     """Build a fresh, zero-context independent review prompt (strictly read-only)."""
     files_txt = "\n".join(f"- {f}" for f in changed_files) if changed_files else "(no tracked/untracked changes)"
@@ -255,6 +401,7 @@ def build_reviewer_prompt(
     deny_txt = f"\n- Strictly forbidden paths (do not read): {', '.join(deny_globs)}" if deny_globs else ""
     report_block = _fence_block(worker_report.strip()[:8000])
     diff_block = _fence_block(diff_excerpt[:14000], "diff")
+    prior_txt = f"{prior_review_block.strip()}\n\n" if prior_review_block.strip() else ""
     return (
         f"[relaypass review round {round_index} — independent read-only review]\n\n"
         "You are an independent reviewer starting with zero prior conversation context. "
@@ -270,6 +417,7 @@ def build_reviewer_prompt(
         f"{diff_block}\n\n"
         "## Verification Commands to Independently Check\n"
         f"{verify_txt}\n\n"
+        f"{prior_txt}"
         "## Required Review Format\n"
         "List every real issue ranked as P0 / P1 / P2 with `file:line` evidence (omit speculation). "
         "PASS only when there are zero P0 and zero P1 issues and acceptance criteria are verified. "
