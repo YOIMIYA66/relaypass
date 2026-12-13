@@ -79,6 +79,12 @@ def test_resource_templates_list_returns_job_and_report_templates():
                 "description": "Standalone Markdown audit report for a persisted job",
                 "mimeType": "text/markdown",
             },
+            {
+                "uriTemplate": "relaypass://flow/{flow_id}",
+                "name": "flow",
+                "description": "Persisted relaypass flow checkpoint JSON with resume hint",
+                "mimeType": "application/json",
+            },
         ]
     }
 
