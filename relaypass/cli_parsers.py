@@ -157,6 +157,26 @@ def _add_flows_parser(sub: Any) -> None:
     _add_common_store_args(p_show)
     p_show.add_argument("flow_id", metavar="FLOW_ID")
 
+    p_flows_run = flows_sub.add_parser("run", help="Run a declarative TOML DAG workflow")
+    _add_common_store_args(p_flows_run)
+    p_flows_run.add_argument(
+        "spec_file", type=Path, metavar="FILE", help="Path to a declarative .toml flow specification"
+    )
+    p_flows_run.add_argument("--cwd", type=Path, default=Path("."))
+    p_flows_run.add_argument("--flow-id", default=None)
+    p_flows_run.add_argument("--resume-from", default=None)
+    p_flows_run.add_argument("--dry-run", action="store_true", default=False)
+    p_flows_run.add_argument(
+        "--stream-events", action="store_true", default=False, help="Emit structured NDJSON flow events to stderr"
+    )
+    p_flows_run.add_argument(
+        "--ansi-progress",
+        action="store_true",
+        default=False,
+        help="Render single-line ANSI progress on stderr when TTY",
+    )
+    p_flows_run.add_argument("--max-workers", type=_positive_int, default=4)
+
     p_prune = flows_sub.add_parser("prune", help="Delete flow checkpoints outside a retention policy")
     _add_common_store_args(p_prune)
     p_prune.add_argument("--keep-last", type=_non_negative_int, default=None, help="Keep the newest N flows")
@@ -214,6 +234,25 @@ def _add_report_parser(sub: Any) -> None:
         action="store_true",
         default=False,
         help="Write raw Markdown/HTML content to stdout instead of JSON envelope",
+    )
+
+
+def _add_bench_parser(sub: Any) -> None:
+    p_bench = sub.add_parser("bench", help="Run reproducible zero-credit benchmarks")
+    _add_common_store_args(p_bench)
+    p_bench.add_argument("--cwd", type=Path, default=None)
+    p_bench.add_argument("--backend", action="append", default=None)
+    p_bench.add_argument("--runs", type=_positive_int, default=5)
+    p_bench.add_argument("--format", choices=("json", "markdown", "md"), default="json")
+    p_bench.add_argument("--output", type=Path, default=None)
+    p_bench.add_argument("--no-probe", action="store_true", default=False)
+    p_bench.add_argument("--no-snapshot", action="store_true", default=False)
+    p_bench.add_argument("--no-cycle", action="store_true", default=False)
+    p_bench.add_argument(
+        "--raw",
+        action="store_true",
+        default=False,
+        help="Write raw Markdown table to stdout (requires --format markdown/md)",
     )
 
 
@@ -351,5 +390,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_apply_parser(sub)
     _add_mcp_parser(sub)
     _add_report_parser(sub)
+    _add_bench_parser(sub)
 
     return parser

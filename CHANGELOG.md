@@ -4,6 +4,16 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-13 — Full-Spec MCP, Declarative TOML DAGs & Built-In Benchmarks
+
+### Added
+- **Full-spec MCP surface**: added `resources/templates/list`, three built-in workflow prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming for tool calls.
+- **Declarative TOML DAG workflows**: added validated run/cycle/synthesize specifications, deterministic topological execution, Mermaid previews, checkpoint resume, and `relaypass flows run FILE` with NDJSON events and bounded workers.
+- **Reproducible zero-credit benchmarks**: added `relaypass bench` for probe-cache, snapshot-v2, and fake gated-cycle measurements with JSON or GitHub Flavored Markdown output.
+
+### Fixed
+- **Flow fan-out and rendering**: synthesis votes now honor `max_workers`, and duplicate `depends_on` entries are deduplicated without changing declaration order.
+
 ## [1.1.0] - 2026-12-13 — MCP Resources, Flows CLI & User Guides
 
 ### Added
@@ -149,6 +159,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[1.2.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/YOIMIYA66/relaypass/compare/v0.8.0...v0.9.0

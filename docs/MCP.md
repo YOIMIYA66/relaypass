@@ -88,14 +88,20 @@ non-default slot budget or a named configuration profile.
 
 | Method | Behavior |
 | --- | --- |
-| `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, and `serverInfo` with the server name and relaypass version. |
+| `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, `capabilities.prompts.listChanged = false`, and `serverInfo` with the server name and relaypass version. |
 | `ping` | Returns an empty result. |
 | `tools/list` | Returns the 14 tool definitions with their JSON Schema `inputSchema`. |
-| `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. |
+| `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. A valid `params._meta.progressToken` opts into real-time `notifications/progress` messages. |
 | `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` resources (`application/json`). |
+| `resources/templates/list` | Advertises the `relaypass://job/{job_id}` and `relaypass://job/{job_id}/report` URI templates. |
 | `resources/read` | Reads `relaypass://job/<job_id>` (`application/json`) or `relaypass://job/<job_id>/report` (`text/markdown`). |
+| `prompts/list` | Lists the three built-in, vendor-neutral workflow prompts and their argument schemas. |
+| `prompts/get` | Validates the prompt name and string arguments, then returns a rendered user message. |
 
-Notifications (requests without an `id`) are accepted and answered with nothing, as JSON-RPC requires.
+Notifications (requests without an `id`) are accepted and answered with nothing, as JSON-RPC requires. For `tools/call`,
+a non-empty string or integer `_meta.progressToken` enables `notifications/progress` in the same stdio framing as the
+request. The server streams progress `0` when the tool starts and progress `100` with a completion or failure message
+before the final response; requests without a valid token emit no progress notifications.
 
 ## Framing
 
@@ -134,6 +140,18 @@ model identifier that CLI accepts (written as `<model>` below).
 A successful `tools/call` returns `isError: false`, a single `content` item whose `text` is the compact JSON payload,
 and the same payload again in `structuredContent`.
 
+## Prompts
+
+`prompts/list` advertises these built-in prompts; `prompts/get` accepts `name` plus an optional `arguments` object and
+returns a rendered user message. Argument values must be strings, unknown arguments are rejected, and required arguments
+must be present.
+
+| Prompt | Required arguments | Optional arguments | Workflow |
+| --- | --- | --- | --- |
+| `delegate-with-gates` | `cwd`, `backend`, `task` | `allow`, `verify_cmd` | Delegate implementation with mechanical gates, verification, and explicit acceptance checks. |
+| `independent-code-review` | `job_id`, `reviewer_backend` | – | Request a zero-context, read-only review using the persisted job and audit report. |
+| `parallel-worktree-compare` | `cwd`, `task` | `backends` | Compare isolated worktree implementations, inspect overlaps, and review reports before applying changes. |
+
 ## Error model
 
 | Situation | Response |
@@ -162,7 +180,7 @@ Argument validation is fail-closed: an unknown argument, a wrong JSON type, a va
 
 ## Resources
 
-`resources/list` returns up to 50 recent persisted jobs as MCP resources (`relaypass://job/<job_id>`, MIME type `application/json`). `resources/read` serves:
+`resources/list` returns up to 50 recent persisted jobs as MCP resources (`relaypass://job/<job_id>`, MIME type `application/json`). `resources/templates/list` advertises both supported URI patterns so clients can construct resource requests for arbitrary valid job IDs. `resources/read` serves:
 
 - `relaypass://job/<job_id>` — persisted `job.json` (`application/json`)
 - `relaypass://job/<job_id>/report` — standalone Markdown audit report (`text/markdown`)

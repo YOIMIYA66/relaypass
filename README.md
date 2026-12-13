@@ -32,6 +32,8 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 - **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
 - **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX using pure Python stdlib locking (`msvcrt` on Windows, `fcntl` on POSIX): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
+- **Declarative TOML DAGs + Zero-Credit Benchmarks** — Preview or execute validated run/cycle/synthesize workflows with checkpoints and Mermaid traces; measure probe-cache, snapshot, and fake gated-cycle hot paths without model credits.
+- **Full-Spec MCP** — Exposes 14 tools plus resource templates, built-in prompts, and opt-in real-time progress notifications over stdio.
 - **Zero Dependencies + `.relaypass.toml` Profiles** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, and a vendor-neutral `SKILL.md`.
 
 ### How `relaypass` Compares
@@ -194,7 +196,15 @@ relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
   --reviewer-backend claude --reviewer-model "<model>" \
   --allow "src/module.py" --brief "Fix edge case X."
 # Equivalently, run `relaypass review <job_id> --backend codex --model "<model>"` after `start`.
+
+# Preview a declarative TOML DAG without invoking any backend
+relaypass flows run examples/flow_pipeline.toml --dry-run
+
+# Run reproducible offline benchmarks without spending model credits
+relaypass bench --no-probe --runs 1
 ```
+
+The flow example uses the built-in `fake` backend; remove `--dry-run` to execute its parallel read-only analyses and final synthesis. `relaypass bench` also supports `--format markdown --raw` for a copy-paste-ready table and `--output <path>` for file output.
 
 > **Tips**:
 > - `--enforce-verify` runs `--verify-cmd` locally after the worker finishes; failures feed back into the same worker session (or exit `6`) before optional review.
@@ -240,7 +250,7 @@ relaypass prune --keep-last 50 --older-than-days 30
 
 ## MCP Server & Audit Reports
 
-Run the zero-dependency stdio MCP server to expose all 14 relaypass tools plus `resources/list` / `resources/read` (`relaypass://job/<job_id>` and `/report`) over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
+Run the zero-dependency stdio MCP server to expose all 14 relaypass tools, `resources/list` / `resources/read` / `resources/templates/list`, three built-in prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
 
 ```json
 {

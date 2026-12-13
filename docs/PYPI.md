@@ -8,6 +8,8 @@
 - Native multi-turn session resume for true bidirectional handoff (`NEED_INPUT` → `reply`).
 - Mechanical safety gates: allow/deny globs, `HEAD` guard, audit-log SHA-256 invariance, fail-closed reviewers.
 - Isolated `--worktree` execution with exported `changes.patch`, bounded parallelism, and one-click safe `revert`.
+- Declarative TOML DAG workflows with dry-run Mermaid previews, checkpoints, parallel fan-out, and synthesis.
+- Reproducible zero-credit benchmarks plus full-spec MCP `prompts/list` / `prompts/get`, `resources/templates/list`, and `notifications/progress`.
 - Zero runtime dependencies — Python 3.11+ standard library only.
 
 ## Installation
@@ -90,12 +92,19 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 # Preview the fail-closed inactive job-state cleanup
 relaypass prune --dry-run
 
-# Serve all 14 tools and job/report resources through the zero-dependency stdio MCP server
+# Serve 14 tools, resource templates, built-in prompts, and progress notifications over stdio MCP
 relaypass mcp --state-dir "<state-dir>"
 
 # Render a persisted job as standalone Markdown or offline single-file HTML5
 relaypass report <job_id>
 relaypass report <job_id> --format html --output report.html
+
+# Preview a declarative TOML DAG without invoking any backend
+relaypass flows run examples/flow_pipeline.toml --dry-run
+
+# Run reproducible zero-credit benchmarks and emit a raw Markdown table
+relaypass bench --no-probe --runs 1
+relaypass bench --no-probe --no-cycle --runs 1 --format markdown --raw
 
 # Inspect or prune persisted flow checkpoints
 relaypass flows list --pretty
