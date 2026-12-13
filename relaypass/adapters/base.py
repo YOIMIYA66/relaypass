@@ -62,6 +62,8 @@ def is_real_number(value: Any) -> bool:
 class BackendAdapter(ABC):
     name: str = ""
     supports_resume: bool = True
+    # Only set True once `role="readonly"/"reviewer"` + `--resume` is verified to preserve tool isolation.
+    supports_reviewer_resume: bool = False
 
     @abstractmethod
     def probe(self, *, binary: str | None = None) -> dict[str, Any]:

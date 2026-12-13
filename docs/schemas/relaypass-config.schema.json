@@ -104,7 +104,7 @@
         "max_concurrent": {
           "type": "integer",
           "minimum": 1,
-          "description": "Integer value for max_concurrent.",
+          "description": "Maximum concurrent delegated jobs (integer >= 1, default 4; overridable via RELAYPASS_MAX_CONCURRENT or --max-concurrent).",
           "default": 4
         },
         "max_diff_lines": {

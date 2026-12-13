@@ -254,6 +254,7 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         max_files_changed=merged["max_files_changed"],
         max_diff_lines=merged["max_diff_lines"],
         block_secrets=bool(merged["block_secrets"]),
+        resume_reviewer=args.resume_reviewer,
         **event_kwargs,
     )
 
@@ -468,6 +469,7 @@ def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, 
             quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]) or streaming,
             timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
             binary=args.binary,
+            resume_reviewer=args.resume_reviewer,
             **event_kwargs,
         )
     if args.command == "cycle":

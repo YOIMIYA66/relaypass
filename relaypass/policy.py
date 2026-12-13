@@ -15,6 +15,11 @@ from typing import Any, Callable
 
 from .core import RelayError
 from .policy_content import evaluate_content_gates
+from .policy_gitconfig import (
+    git_config_hash as _gitconfig_hash_impl,
+    git_repo_meta as _git_repo_meta_impl,
+    resolve_git_path as _git_path_full,
+)
 from .policy_verify import (
     VerifyResult as VerifyResult,
     _git as _git,
@@ -153,8 +158,7 @@ def _git_ignored_deny_files(cwd: Path, deny_globs: list[str]) -> dict[str, dict[
 
 
 def _hash_git_path(cwd: Path, raw: str) -> str | None:
-    p = Path(raw.strip())
-    return _sha256_file(p if p.is_absolute() else cwd / p)
+    return _sha256_file(_git_path_full(cwd, raw))
 
 
 def _git_path_hash(cwd: Path, git_rel: str) -> str | None:
@@ -162,26 +166,13 @@ def _git_path_hash(cwd: Path, git_rel: str) -> str | None:
     return _hash_git_path(cwd, r.stdout) if r.returncode == 0 else None
 
 
-def _join_config_hash(cfg: str | None, wt_cfg: str | None) -> str | None:
-    if cfg is None and wt_cfg is None:
-        return None
-    return f"{cfg or ''}:{wt_cfg or ''}"
-
-
 def _git_config_hash(cwd: Path, *, shared_only: bool = False) -> str | None:
-    cfg = _git_path_hash(cwd, "config")
-    return cfg if shared_only else _join_config_hash(cfg, _git_path_hash(cwd, "config.worktree"))
+    return _gitconfig_hash_impl(cwd, git_fn=_git, hash_fn=_hash_git_path, shared_only=shared_only)
 
 
 def _git_repo_meta(cwd: Path) -> tuple[bool, str | None, str | None]:
-    """Batch the work-tree check and the exclude/config path lookups into a single rev-parse call."""
-    path_args = [arg for git_rel in ("info/exclude", "config", "config.worktree") for arg in ("--git-path", git_rel)]
-    r = _git(cwd, "rev-parse", "--is-inside-work-tree", *path_args)
-    lines = r.stdout.splitlines()
-    if r.returncode != 0 or len(lines) < 4 or lines[0].strip().lower() != "true":
-        return False, None, None
-    exclude_hash, cfg, wt_cfg = [_hash_git_path(cwd, line) for line in lines[1:4]]
-    return True, exclude_hash, _join_config_hash(cfg, wt_cfg)
+    """Batch the work-tree check and path lookups (exclude/config/config.worktree/HEAD) into one rev-parse call."""
+    return _git_repo_meta_impl(cwd, git_fn=_git, hash_fn=_hash_git_path)
 
 
 @dataclass

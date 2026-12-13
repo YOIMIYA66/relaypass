@@ -296,6 +296,7 @@ def _raise_round_error(
 class QoderAdapter(BackendAdapter):
     name = "qoder"
     supports_resume = True
+    supports_reviewer_resume = True
 
     def probe(self, *, binary: str | None = None) -> dict[str, Any]:
         try:

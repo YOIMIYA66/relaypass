@@ -100,22 +100,26 @@ def _read_response(last_round: dict[str, Any], fallback: str) -> str:
 
 def _to_result(ctx: "FlowContext", stage: str, payload: dict[str, Any]) -> "StepResult":
     last = payload.get("last_round") or {}
-    review = payload.get("last_review") if last.get("kind") == "review" else None
+    review = payload.get("last_review") if last.get("kind") in ("review", "review_clarify") else None
     if review:
         status = str(review.get("verdict") or "")
         summary = str(review.get("summary") or "")
         gate_passed = bool(review.get("gate_passed"))
+        response_source = (
+            {"response_path": review.get("report_path")} if last.get("kind") == "review_clarify" and review.get("report_path") else last
+        )
     else:
         parsed = last.get("parsed") or {}
         status = str(parsed.get("status") or "")
         summary = str(parsed.get("summary") or "")
         gate_passed = bool((last.get("gate") or {}).get("passed"))
+        response_source = last
     return StepResult(
         job_id=str(payload["job_id"]),
         state=str(payload.get("state") or ""),
         status=status,
         summary=summary,
-        response_text=_read_response(last, summary),
+        response_text=_read_response(response_source, summary),
         touched_files=list(payload.get("touched_files") or []),
         gate_passed=gate_passed,
         patch_path=payload.get("patch_path"),
