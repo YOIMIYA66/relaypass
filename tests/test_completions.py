@@ -239,12 +239,37 @@ def test_completion_install_hint(shell: str, fragment: str) -> None:
     assert "\n" not in hint
 
 
+def _find_working_bash() -> str | None:
+    candidates: list[str] = []
+    which_bash = shutil.which("bash")
+    if which_bash:
+        candidates.append(which_bash)
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_root = Path(git_exe).resolve().parents[1]
+        for rel in ("bin/bash.exe", "usr/bin/bash.exe"):
+            cand = git_root / rel
+            if cand.is_file() and str(cand) not in candidates:
+                candidates.append(str(cand))
+    for exe in candidates:
+        try:
+            probe = subprocess.run([exe, "-c", "exit 0"], capture_output=True, timeout=10)
+        except OSError:
+            continue
+        if probe.returncode == 0:
+            return exe
+    return None
+
+
+_WORKING_BASH = _find_working_bash()
+
+
 @pytest.fixture
 def bash_runner() -> Callable[[list[str]], list[str]] | None:
-    if shutil.which("bash") is None:
+    if _WORKING_BASH is None:
         return None
     script = generate_completion("bash").encode("utf-8")
-    check = subprocess.run(["bash", "-n"], input=script, capture_output=True)
+    check = subprocess.run([_WORKING_BASH, "-n"], input=script, capture_output=True)
     assert check.returncode == 0, check.stderr.decode("utf-8", "replace")
 
     def run(words: list[str]) -> list[str]:
@@ -254,14 +279,14 @@ def bash_runner() -> Callable[[list[str]], list[str]] | None:
             + f")\nCOMP_CWORD={len(words)}\n"
             + '_relaypass_completions\nprintf \'%s\\n\' "${COMPREPLY[@]}"\n'
         )
-        result = subprocess.run(["bash"], input=script + runner.encode("utf-8"), capture_output=True)
+        result = subprocess.run([_WORKING_BASH], input=script + runner.encode("utf-8"), capture_output=True)
         assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
         return [line for line in result.stdout.decode("utf-8", "replace").splitlines() if line]
 
     return run
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+@pytest.mark.skipif(_WORKING_BASH is None, reason="working bash is not installed")
 def test_bash_completion_behavior(bash_runner: Callable[[list[str]], list[str]]) -> None:
     assert bash_runner(["fl"]) == ["flows"]
     assert set(bash_runner(["flows", ""])) == {"list", "show", "prune", "run"}
