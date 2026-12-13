@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yoimiya66.github.io/relaypass/schemas/relaypass-config.schema.json",
+  "title": "Relaypass configuration",
+  "description": "Project-local or global Relaypass profile configuration.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "defaults": {
+      "$ref": "#/$defs/profileSection",
+      "description": "Default settings applied before a selected profile."
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/profileSection"
+      },
+      "description": "Named configuration profiles."
+    }
+  },
+  "$defs": {
+    "profileSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "String or list of strings for allow.",
+          "default": []
+        },
+        "allow_non_git": {
+          "type": "boolean",
+          "description": "Boolean value for allow_non_git.",
+          "default": false
+        },
+        "allow_opaque": {
+          "type": "boolean",
+          "description": "Boolean value for allow_opaque.",
+          "default": false
+        },
+        "audit_logs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "String or list of strings for audit_logs.",
+          "default": []
+        },
+        "backend": {
+          "type": "string",
+          "description": "String value for backend."
+        },
+        "deny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "String or list of strings for deny.",
+          "default": []
+        },
+        "effort": {
+          "type": "string",
+          "description": "String value for effort."
+        },
+        "enforce_verify": {
+          "type": "boolean",
+          "description": "Boolean value for enforce_verify.",
+          "default": false
+        },
+        "forbid_commit": {
+          "type": "boolean",
+          "description": "Boolean value for forbid_commit.",
+          "default": true
+        },
+        "max_concurrent": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Integer value for max_concurrent.",
+          "default": 4
+        },
+        "max_fix_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Integer value for max_fix_rounds.",
+          "default": 1
+        },
+        "max_model_request_retries": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Integer value for max_model_request_retries."
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Integer value for max_output_tokens."
+        },
+        "model": {
+          "type": "string",
+          "description": "String value for model."
+        },
+        "quiet": {
+          "type": "boolean",
+          "description": "Boolean value for quiet.",
+          "default": false
+        },
+        "review": {
+          "type": "boolean",
+          "description": "Boolean value for review.",
+          "default": true
+        },
+        "reviewer_backend": {
+          "type": "string",
+          "description": "String value for reviewer_backend."
+        },
+        "reviewer_effort": {
+          "type": "string",
+          "description": "String value for reviewer_effort."
+        },
+        "reviewer_model": {
+          "type": "string",
+          "description": "String value for reviewer_model."
+        },
+        "state_dir": {
+          "type": "string",
+          "description": "String value for state_dir."
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Integer value for timeout.",
+          "default": 900
+        },
+        "verify_cmds": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "String or list of strings for verify_cmds.",
+          "default": []
+        },
+        "worktree": {
+          "type": "boolean",
+          "description": "Boolean value for worktree.",
+          "default": false
+        },
+        "allow_commit": {
+          "type": "boolean",
+          "default": false,
+          "description": "Alias that sets forbid_commit to the inverse of this value."
+        },
+        "allow_globs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Alias for the canonical allow key.",
+          "default": []
+        },
+        "audit_log_unchanged": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Alias for the canonical audit_logs key.",
+          "default": []
+        },
+        "deny_globs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Alias for the canonical deny key.",
+          "default": []
+        },
+        "verify_cmd": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Alias for the canonical verify_cmds key.",
+          "default": []
+        }
+      }
+    }
+  }
+}
