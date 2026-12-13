@@ -30,11 +30,11 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 - **Official CLIs Only** — Invokes 11 native local CLIs (`agy`, `claude`, `codex`, `copilot`, `cursor-agent`, `dsh`, `gemini`, `grok`, `kiro-cli`, `opencode`, `qodercli`) via existing official logins. Zero reverse proxies, zero token scraping, zero API spoofing.
 - **True Bidirectional Multi-Turn Handoff** — Agents can pause with `NEED_INPUT`; `reply` or `cycle --resume-job` resumes the **exact native backend session** without losing context.
 - **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
-- **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
+- **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, `--max-files-changed` / `--max-diff-lines` / `--block-secrets` content gates, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
 - **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX using pure Python stdlib locking (`msvcrt` on Windows, `fcntl` on POSIX): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
 - **Declarative TOML DAGs, Local Telemetry & Zero-Credit Benchmarks** — Preview or execute validated run/cycle/synthesize workflows with checkpoints and Mermaid traces; summarize local job/flow latency, gate pass rates, rework rates, and spend with `relaypass stats`; measure hot paths without model credits via `relaypass bench`.
 - **Full-Spec MCP & Fine-Grained Phase Progress** — Exposes 15 tools plus flow checkpoint resources, resource templates, built-in prompts, CLI `--stream-events` NDJSON phase milestones, and intermediate MCP `notifications/progress` ticks (`0` → `1..95` → `100`) over stdio.
-- **Zero Dependencies, `.relaypass.toml` Profiles & IDE JSON Schemas** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, Draft 2020-12 JSON Schemas (`relaypass schema` + static IDE schemas in `docs/schemas/`), and a vendor-neutral `SKILL.md`.
+- **Zero Dependencies, `.relaypass.toml` Profiles, Preflight Validation & IDE JSON Schemas** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, Draft 2020-12 JSON Schemas (`relaypass schema` + static IDE schemas in `docs/schemas/`), static preflight (`relaypass validate` + `relaypass flows graph`), SARIF 2.1.0 audit export, and a vendor-neutral `SKILL.md`.
 
 ### How `relaypass` Compares
 
@@ -232,9 +232,16 @@ relaypass stats --format csv --output stats.csv
 relaypass schema config --pretty
 relaypass schema --output ./schemas
 
-# Stream structured NDJSON phase milestones to stderr while stdout stays strict JSON
+# Run static schema + semantic preflight checks and visualize declarative flow DAGs
+relaypass validate .relaypass.toml --strict --raw
+relaypass validate examples/flow_pipeline.toml --pretty
+relaypass flows graph examples/flow_pipeline.toml --format ascii --raw
+relaypass flows graph examples/flow_pipeline.toml --format mermaid --raw
+
+# Enforce content/secret mechanical gates and stream NDJSON phase milestones to stderr
 relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
-  --allow "src/module.py" --stream-events --brief "Fix edge case X."
+  --allow "src/module.py" --max-files-changed 5 --max-diff-lines 200 --block-secrets \
+  --stream-events --brief "Fix edge case X."
 ```
 
 The flow example uses the built-in `fake` backend; remove `--dry-run` to execute its parallel read-only analyses and final synthesis. `relaypass bench` also supports `--format markdown --raw` for a copy-paste-ready table and `--output <path>` for file output. `relaypass stats` summarizes persisted `jobs/` and `flows/` in JSON, Markdown, or CSV (`--days`, `--backend`, `--output`, `--raw`).
@@ -282,9 +289,10 @@ relaypass prune --keep-last 50 --older-than-days 30
 ### 7. Monitor Activity and Build the Docs Site
 
 ```bash
-# Render one terminal snapshot, or one machine-readable NDJSON snapshot
+# Render one terminal snapshot (with live PHASE), one NDJSON snapshot, or track one job's event timeline
 relaypass watch --once --no-color
 relaypass watch --once --format json
+relaypass watch --job <job_id> --once --no-color
 
 # Build the searchable, zero-dependency static documentation site
 python scripts/build_docs_site.py --out site
@@ -309,11 +317,12 @@ Run the zero-dependency stdio MCP server to expose all 15 relaypass tools, inclu
 }
 ```
 
-Stdout is reserved for MCP messages. Generate a persisted job's standalone Markdown report, or a fully offline single-file HTML5 report, independently of its terminal state:
+Stdout is reserved for MCP messages. Generate a persisted job's standalone Markdown report, offline single-file HTML5 report, or SARIF 2.1.0 report (for GitHub Code Scanning / IDE problem matchers) independently of its terminal state:
 
 ```bash
 relaypass report <job_id>
 relaypass report <job_id> --format html --output report.html
+relaypass report <job_id> --format sarif --output report.sarif
 # Use --raw for unwrapped stdout, --no-patch to omit changes.patch.
 
 # Inspect or prune persisted flow checkpoints:

@@ -166,6 +166,9 @@ def start_job(
     reviewer_model: str | None = None,
     reviewer_effort: str | None = None,
     max_fix_rounds: int | None = None,
+    max_files_changed: int | None = None,
+    max_diff_lines: int | None = None,
+    block_secrets: bool = False,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_worker()
@@ -197,6 +200,9 @@ def start_job(
         reviewer_model=reviewer_model,
         reviewer_effort=reviewer_effort,
         max_fix_rounds=max_fix_rounds,
+        max_files_changed=max_files_changed,
+        max_diff_lines=max_diff_lines,
+        block_secrets=block_secrets,
         on_event=on_event,
     )
 
@@ -280,6 +286,9 @@ def run_cycle(
     max_model_request_retries: int | None = None,
     max_credits: float | None = None,
     max_cost_usd: float | None = None,
+    max_files_changed: int | None = None,
+    max_diff_lines: int | None = None,
+    block_secrets: bool = False,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_cycle()
@@ -316,6 +325,9 @@ def run_cycle(
         max_model_request_retries=max_model_request_retries,
         max_credits=max_credits,
         max_cost_usd=max_cost_usd,
+        max_files_changed=max_files_changed,
+        max_diff_lines=max_diff_lines,
+        block_secrets=block_secrets,
         on_event=on_event,
     )
 

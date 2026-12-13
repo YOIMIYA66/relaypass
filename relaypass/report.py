@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from .core import RelayError
+from .report_sarif import render_sarif_report
 from .store import JobStore
 
-FORMATS = ("markdown", "html")
+FORMATS = ("markdown", "html", "sarif")
 _FORMAT_ALIASES = {"md": "markdown"}
 MAX_EXCERPT_CHARS = 4000
 MAX_BRIEF_CHARS = 2000
@@ -245,7 +246,9 @@ def generate_job_report(
     data = _collect_report_data(
         job, job_dir=store.job_dir(job_id), include_patch=include_patch, max_patch_bytes=max_patch_bytes
     )
-    rendered = render_html_report(data) if normalized == "html" else render_markdown_report(data)
+    rendered = {
+        "html": render_html_report, "sarif": render_sarif_report, "markdown": render_markdown_report,
+    }[normalized](data)
     resolved: str | None = None
     if output_path is not None:
         target = Path(output_path).resolve()

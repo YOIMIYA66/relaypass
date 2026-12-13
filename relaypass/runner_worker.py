@@ -20,6 +20,7 @@ from .policy import (
     filter_peer_delta,
     remove_worktree,
 )
+from .policy_content import validate_content_gate_args
 from .runner_common import (
     TERMINAL_STATES,
     PhaseEventCallback,
@@ -40,6 +41,7 @@ from .runner_common import (
     _save_round_job,
     _state_from_worker_round,
     _sync_worktree_patch,
+    attach_events_log,
 )
 from .store import JobStore
 
@@ -73,6 +75,9 @@ def _new_job(
     reviewer_model: str | None,
     reviewer_effort: str | None,
     max_fix_rounds: int | None,
+    max_files_changed: int | None,
+    max_diff_lines: int | None,
+    block_secrets: bool,
 ) -> dict[str, Any]:
     return {
         "job_id": jid,
@@ -105,6 +110,9 @@ def _new_job(
         "reviewer_model": reviewer_model,
         "reviewer_effort": reviewer_effort,
         "max_fix_rounds": max_fix_rounds,
+        "max_files_changed": max_files_changed,
+        "max_diff_lines": max_diff_lines,
+        "block_secrets": bool(block_secrets),
         "brief": brief.strip(),
         "native_session_id": None,
         "initial_snapshot": before.to_dict(),
@@ -159,6 +167,10 @@ def _start_gate(
         forbid_commit=job["forbid_commit"],
         allow_non_git=job["allow_non_git"],
         touched_override=touched,
+        cwd=exec_cwd,
+        max_files_changed=job.get("max_files_changed"),
+        max_diff_lines=job.get("max_diff_lines"),
+        block_secrets=bool(job.get("block_secrets", False)),
     )
 
 
@@ -280,8 +292,10 @@ def start_job(
     reviewer_model: str | None = None,
     reviewer_effort: str | None = None,
     max_fix_rounds: int | None = None,
+    max_files_changed: int | None = None, max_diff_lines: int | None = None, block_secrets: bool = False,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
+    validate_content_gate_args(max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets)
     if not backend:
         raise RelayError(
             "backend_required",
@@ -355,10 +369,12 @@ def start_job(
             reviewer_model=reviewer_model,
             reviewer_effort=reviewer_effort,
             max_fix_rounds=max_fix_rounds,
+            max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets,
         )
         store.create_job(job)
         job_created = True
-        return _run_start_round(store, job, adapter, before, peer_before, quiet, timeout, on_event)
+        tracked_on_event = attach_events_log(store.job_dir(jid) / "events.jsonl", on_event)
+        return _run_start_round(store, job, adapter, before, peer_before, quiet, timeout, tracked_on_event)
     except BaseException:
         if worktree_info and not job_created:
             with contextlib.suppress(Exception):
@@ -411,6 +427,11 @@ def _reply_gate(
         forbid_commit=job["forbid_commit"],
         allow_non_git=job["allow_non_git"],
         touched_override=cumulative,
+        cwd=exec_cwd,
+        content_base_head=init_snap.head,
+        max_files_changed=job.get("max_files_changed"),
+        max_diff_lines=job.get("max_diff_lines"),
+        block_secrets=bool(job.get("block_secrets", False)),
     )
     return gate, cumulative
 
@@ -536,7 +557,8 @@ def reply_job(
         if not job.get("native_session_id"):
             raise RelayError("session_unresumable", f"Job {job_id!r} has no recorded native_session_id; cannot resume")
         adapter = get_adapter(job["backend"])
-        return _run_reply_round(store, job, adapter, message, quiet, timeout, binary, on_event)
+        tracked_on_event = attach_events_log(store.job_dir(job_id) / "events.jsonl", on_event)
+        return _run_reply_round(store, job, adapter, message, quiet, timeout, binary, tracked_on_event)
     finally:
         store.release_slot(job_id, pid=os.getpid())
         _finalize_cancel_if_requested(store, job_id)

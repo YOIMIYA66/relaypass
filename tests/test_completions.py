@@ -72,7 +72,7 @@ def test_extract_cli_spec_discovers_live_parser_structure() -> None:
 
     assert set(TOP_COMMANDS) <= set(commands)
     assert all(commands[name]["help"] for name in TOP_COMMANDS)
-    assert set(commands["flows"]["subcommands"]) == {"list", "show", "prune", "run"}
+    assert set(commands["flows"]["subcommands"]) == {"list", "show", "prune", "run", "graph"}
     assert set(commands["config"]["subcommands"]) == {"show"}
     assert commands["flows"]["subcommands"]["run"]["help"].startswith("Run a declarative TOML DAG")
 
@@ -85,7 +85,7 @@ def test_extract_cli_spec_discovers_live_parser_structure() -> None:
     assert "--dry-run" in _flags(commands["prune"])
     assert "--dry-run" in _flags(commands["flows"]["subcommands"]["run"])
 
-    assert _choices(commands["report"])["--format"] == ["markdown", "md", "html"]
+    assert _choices(commands["report"])["--format"] == ["markdown", "md", "html", "sarif"]
     assert _choices(commands["init"])["--mcp"] == ["claude-desktop", "cursor", "generic"]
     assert _choices(commands["start"])["--role"] == ["worker", "readonly"]
     assert _choices(commands["flows"]["subcommands"]["run"]) == {}
@@ -174,7 +174,7 @@ def test_zsh_script_uses_describe_and_arguments() -> None:
     assert "'(-h --help)'{-h,--help}'[show this help message and exit]'" in script
     assert "_relaypass_flows_run()" in script
     assert "run) _relaypass_flows_run ;;" in script
-    assert ":format:(markdown md html)" in script
+    assert ":format:(markdown md html sarif)" in script
     assert ":backend:(" in script
     assert ":cwd:_files" in script
     assert "(( $+functions[compdef] )) && compdef _relaypass relaypass" in script
@@ -186,8 +186,8 @@ def test_powershell_script_registers_native_completer() -> None:
     assert script.rstrip().endswith("}")
     assert "[System.Management.Automation.Language.Parser]" not in script
     assert "Register-ArgumentCompleter -Native" in script
-    assert "'--format' = @('markdown', 'md', 'html')" in script
-    assert "'flows' = @('list', 'show', 'run', 'prune')" in script
+    assert "'--format' = @('markdown', 'md', 'html', 'sarif')" in script
+    assert "'flows' = @('list', 'show', 'run', 'graph', 'prune')" in script
     assert "'--role' = @('worker', 'readonly')" in script
 
 
@@ -289,9 +289,9 @@ def bash_runner() -> Callable[[list[str]], list[str]] | None:
 @pytest.mark.skipif(_WORKING_BASH is None, reason="working bash is not installed")
 def test_bash_completion_behavior(bash_runner: Callable[[list[str]], list[str]]) -> None:
     assert bash_runner(["fl"]) == ["flows"]
-    assert set(bash_runner(["flows", ""])) == {"list", "show", "prune", "run"}
+    assert set(bash_runner(["flows", ""])) == {"list", "show", "prune", "run", "graph"}
     assert bash_runner(["config", ""]) == ["show"]
-    assert bash_runner(["report", "--format", ""]) == ["markdown", "md", "html"]
+    assert bash_runner(["report", "--format", ""]) == ["markdown", "md", "html", "sarif"]
     assert bash_runner(["init", "--mcp", ""]) == ["claude-desktop", "cursor", "generic"]
     assert bash_runner(["start", "--role", ""]) == ["worker", "readonly"]
     assert bash_runner(["probe", "--backend", ""]) == sorted(list_backends())
@@ -370,9 +370,9 @@ def test_powershell_completion_behavior(powershell_runner: Callable[[list[str]],
         ]
     )
     assert outputs[0] == "flows"
-    assert outputs[1].split() == ["list", "show", "run", "prune"]
+    assert outputs[1].split() == ["list", "show", "run", "graph", "prune"]
     assert outputs[2] == "show"
-    assert outputs[3].split() == ["markdown", "md", "html"]
+    assert outputs[3].split() == ["markdown", "md", "html", "sarif"]
     assert set(outputs[4].split()) == {name for name in list_backends() if name.startswith("co")}
     assert outputs[5].split() == ["--worktree"]
     assert outputs[6] == "--worker-binary"

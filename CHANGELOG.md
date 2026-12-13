@@ -4,6 +4,16 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-13 — Content & Secret Gates, Preflight Validation, Flow DAG Graphs, Phase Watch & SARIF 2.1.0
+
+### Added
+- **Mechanical content & secret gates**: added `relaypass/policy_content.py` enforcing `--max-files-changed`, `--max-diff-lines`, and opt-in `--block-secrets` (high-confidence secret pattern scanning on newly added diff lines and untracked files without leaking matched secret values) across `start`, `reply`, `cycle`, `.relaypass.toml` profiles, and JSON Schemas.
+- **Unified static preflight & DAG visualization**: added `relaypass validate <FILE> [--target auto|config|flow|job] [--strict] [--raw]` (`relaypass/validate.py`, combining Draft 2020-12 schema checks with flow/config semantic checks and advisory warnings) and `relaypass flows graph <FILE> [--format ascii|mermaid|json] [--raw]` (`relaypass/flow_graph.py`).
+- **Phase-aware live watch & SARIF 2.1.0 audit reports**: automatically persists job lifecycle phase events to `<job_dir>/events.jsonl` via `attach_events_log`, surfaces `PHASE` and telemetry in `relaypass watch` plus single-job tracking (`relaypass watch --job <job_id>`), and adds `relaypass report <job_id> --format sarif` (`relaypass/report_sarif.py`) for GitHub Code Scanning and IDE problem matchers.
+
+### Changed
+- **Core module modularity**: extracted `relaypass/policy_verify.py` from `relaypass/policy.py` and `relaypass/runner_cycle_review.py` from `relaypass/runner_cycle.py` with full backward-compatible re-exports to maintain generous headroom below strict zero-debt file limits.
+
 ## [1.5.0] - 2026-12-13 — Local Telemetry, IDE JSON Schemas & Fine-Grained Phase Progress
 
 ### Added

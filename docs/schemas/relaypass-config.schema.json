@@ -67,6 +67,11 @@
           "type": "string",
           "description": "String value for backend."
         },
+        "block_secrets": {
+          "type": "boolean",
+          "description": "Boolean value for block_secrets.",
+          "default": false
+        },
         "deny": {
           "oneOf": [
             {
@@ -101,6 +106,16 @@
           "minimum": 1,
           "description": "Integer value for max_concurrent.",
           "default": 4
+        },
+        "max_diff_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Integer value for max_diff_lines."
+        },
+        "max_files_changed": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Integer value for max_files_changed."
         },
         "max_fix_rounds": {
           "type": "integer",

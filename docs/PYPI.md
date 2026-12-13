@@ -6,10 +6,10 @@
 
 - Zero reverse proxies, zero token scraping — existing official CLI logins only.
 - Native multi-turn session resume for true bidirectional handoff (`NEED_INPUT` → `reply`).
-- Mechanical safety gates: allow/deny globs, `HEAD` guard, audit-log SHA-256 invariance, fail-closed reviewers.
+- Mechanical safety gates: allow/deny globs, `HEAD` guard, audit-log SHA-256 invariance, `--max-files-changed` / `--max-diff-lines` / `--block-secrets` content gates, and fail-closed reviewers.
 - Isolated `--worktree` execution with exported `changes.patch`, bounded parallelism, and one-click safe `revert`.
 - Declarative TOML DAG workflows with dry-run Mermaid previews, checkpoints, parallel fan-out, and synthesis.
-- Local execution telemetry (`relaypass stats`), pure-stdlib Draft 2020-12 IDE JSON Schemas (`relaypass schema`), and fine-grained CLI `--stream-events` + MCP `notifications/progress` phase streaming.
+- Local execution telemetry (`relaypass stats`), pure-stdlib Draft 2020-12 IDE JSON Schemas (`relaypass schema`), static preflight validation (`relaypass validate` + `relaypass flows graph`), SARIF 2.1.0 audit reports (`relaypass report --format sarif`), phase-aware `watch --job`, and fine-grained CLI `--stream-events` + MCP `notifications/progress` streaming.
 - Reproducible zero-credit benchmarks plus full-spec MCP `prompts/list` / `prompts/get`, `resources/templates/list`, and intermediate `notifications/progress`.
 - Zero runtime dependencies — Python 3.11+ standard library only.
 
@@ -77,9 +77,10 @@ relaypass completions powershell
 relaypass init --cwd .
 relaypass init --cwd . --mcp cursor --write
 
-# Render one terminal or NDJSON activity snapshot
+# Render one terminal or NDJSON activity snapshot, or track one job's phase timeline
 relaypass watch --once --no-color
 relaypass watch --once --format json
+relaypass watch --job <job_id> --once --no-color
 
 # Build the static docs site from a source checkout
 python scripts/build_docs_site.py --out site
@@ -116,9 +117,14 @@ relaypass prune --dry-run
 # Serve 15 tools, flow checkpoint resources, built-in prompts, and progress notifications over stdio MCP
 relaypass mcp --state-dir "<state-dir>"
 
-# Render a persisted job as standalone Markdown or offline single-file HTML5
+# Render a persisted job as standalone Markdown, offline HTML5, or SARIF 2.1.0
 relaypass report <job_id>
 relaypass report <job_id> --format html --output report.html
+relaypass report <job_id> --format sarif --output report.sarif
+
+# Validate configs/flows/jobs statically and render a declarative flow DAG
+relaypass validate .relaypass.toml --strict --raw
+relaypass flows graph examples/flow_pipeline.toml --format ascii --raw
 
 # Preview a declarative TOML DAG without invoking any backend
 relaypass flows run examples/flow_pipeline.toml --dry-run

@@ -114,6 +114,9 @@ def _without_completed(on_event: PhaseEventCallback | None) -> PhaseEventCallbac
         if event.get("event") != "completed":
             on_event(event)
 
+    forward._suppress_completed = True  # type: ignore[attr-defined]
+    if hasattr(on_event, "_events_log_path"):
+        forward._events_log_path = on_event._events_log_path  # type: ignore[attr-defined]
     return forward
 
 
@@ -128,6 +131,42 @@ def make_stderr_event_callback(stream: TextIO | None = None) -> PhaseEventCallba
             output.flush()
 
     return write_event
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    return path.is_symlink() or bool(is_junction is not None and is_junction())
+
+
+def attach_events_log(events_path: Path, on_event: PhaseEventCallback | None = None) -> PhaseEventCallback:
+    """Forward phase events to ``on_event`` and append each one as a JSON line to ``events_path``.
+
+    Logging is best-effort: symlinked targets are refused and write failures never reach the job.
+    """
+    if getattr(on_event, "_events_log_path", None) == events_path:
+        assert on_event is not None
+        return on_event
+    suppress_completed = bool(getattr(on_event, "_suppress_completed", False))
+    lock = threading.Lock()
+
+    def record(event: dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event(event)
+        if suppress_completed and event.get("event") == "completed":
+            return
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+            with lock:
+                if _is_link_or_junction(events_path) or _is_link_or_junction(events_path.parent):
+                    return
+                events_path.parent.mkdir(parents=True, exist_ok=True)
+                with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(line)
+
+    record._events_log_path = events_path  # type: ignore[attr-defined]
+    if suppress_completed:
+        record._suppress_completed = True  # type: ignore[attr-defined]
+    return record
 
 
 def _nonfile_baseline(snap: WorkspaceSnapshot) -> dict[str, Any]:
