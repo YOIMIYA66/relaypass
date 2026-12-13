@@ -20,7 +20,15 @@ from .policy import (
 )
 from .runner_common import (
     TERMINAL_STATES,
+    PhaseEventCallback,
     _compact_payload,
+    _emit_completed,
+    _emit_fix_round_started,
+    _emit_gate_checked,
+    _emit_phase,
+    _emit_review_completed,
+    _emit_review_started,
+    _emit_verification_completed,
     _finalize_cancel_if_requested,
     _mark_error,
     _progress,
@@ -33,7 +41,9 @@ from .runner_common import (
     _save_round_artifacts,
     _save_round_job,
     _set_cycle_state,
+    _stop_if_budget_exceeded,
     _sync_worktree_patch,
+    _without_completed,
 )
 from .runner_worker import reply_job, start_job
 from .store import JobStore
@@ -127,7 +137,7 @@ def _run_review_round(
     use_binary: str | None,
     effective_verify: list[str],
     quiet: bool,
-    timeout: int,
+    timeout: int, on_event: PhaseEventCallback | None,
 ) -> dict[str, Any]:
     job_id = job["job_id"]
     exec_cwd = Path(job["cwd"]).resolve()
@@ -152,6 +162,7 @@ def _run_review_round(
     )
     _progress(quiet, f"reviewer round {round_index} ({adapter.name}/{resolved_model}) starting zero-context review...")
     try:
+        _emit_review_started(on_event, job_id, round_index, adapter, resolved_model)
         result = _run_adapter_round(
             store,
             job_id,
@@ -171,6 +182,7 @@ def _run_review_round(
         after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
         peer_after = store.peer_worker_allow_globs(job_id, cwd=exec_cwd)
         gate = _review_gate(store, job, exec_cwd, before, after, sorted(set(peer_before) | set(peer_after)))
+        _emit_gate_checked(on_event, job_id, round_index, "reviewer", gate)
         parsed = parse_turn_response(result.response_text, role="reviewer")
         rec = _save_round_artifacts(
             rdir,
@@ -202,6 +214,7 @@ def _run_review_round(
         job["last_error"] = None
         job["last_error_phase"] = None
         _save_round_job(store, job)
+        _emit_review_completed(on_event, job_id, round_index, result, parsed, gate)
     except BaseException as exc:
         finalized = _finalize_cancel_if_requested(store, job_id)
         if finalized is not None:
@@ -215,7 +228,9 @@ def _run_review_round(
         f"reviewer round {round_index} done ({result.duration_ms / 1000:.1f}s{credits}) -> "
         f"verdict={parsed.status}, gate={'PASS' if gate.passed else 'FAIL'}",
     )
-    return _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
+    payload = _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
+    _emit_completed(on_event, job_id, "review", payload)
+    return payload
 
 
 def review_job(
@@ -229,7 +244,7 @@ def review_job(
     allow_opaque: bool = False,
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
-    binary: str | None = None,
+    binary: str | None = None, on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     job = store.load_job(job_id)
     _reject_cancelling(job)
@@ -255,7 +270,7 @@ def review_job(
                 f"Job {job_id!r} failed mechanical safety gates; fix via `reply` or clean up with `revert` before reviewing",
             )
         _reject_ungated_worker_error(job)
-        return _run_review_round(store, job, adapter, model, effort, use_binary, effective_verify, quiet, timeout)
+        return _run_review_round(store, job, adapter, model, effort, use_binary, effective_verify, quiet, timeout, on_event)
     finally:
         store.release_slot(job_id, pid=os.getpid())
         _finalize_cancel_if_requested(store, job_id)
@@ -290,8 +305,9 @@ def _begin_cycle(
     timeout: int,
     worker_binary: str | None,
     max_output_tokens: int | None,
-    max_model_request_retries: int | None,
+    max_model_request_retries: int | None, on_event: PhaseEventCallback | None,
 ) -> tuple[dict[str, Any], str]:
+    event_kwargs = {"on_event": on_event} if on_event is not None else {}
     if resume_job_id:
         if not reply_message or not reply_message.strip():
             raise RelayError("empty_message", "--resume-job requires --message/--message-file")
@@ -302,6 +318,7 @@ def _begin_cycle(
             quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
+            **event_kwargs,
         )
         return step, resume_job_id
     if cwd is None or not brief or not brief.strip():
@@ -334,17 +351,20 @@ def _begin_cycle(
         reviewer_model=reviewer_model,
         reviewer_effort=reviewer_effort,
         max_fix_rounds=max_fixes,
+        **event_kwargs,
     )
     return step, step["job_id"]
 
 
 def _run_verification(
-    store: JobStore, job_id: str, commands: list[str], quiet: bool, timeout: int
+    store: JobStore, job_id: str, commands: list[str], quiet: bool, timeout: int, on_event: PhaseEventCallback | None,
 ) -> tuple[dict[str, Any], Any]:
     with store.hold_job(job_id, op="verify"):
         job = _reload_under_slot(store, job_id)
         _progress(quiet, f"verify gate running {len(commands)} command(s)...")
+        _emit_phase(on_event, "verify_started", job_id=job_id, commands_count=len(commands))
         verify_result = run_verify_commands(Path(job["cwd"]), commands, timeout=min(timeout, 300))
+        _emit_verification_completed(on_event, job_id, verify_result)
         last_round = (job.get("rounds") or [])[-1] if job.get("rounds") else None
         verify_path: str | None = None
         if last_round and last_round.get("artifacts_dir"):
@@ -382,35 +402,6 @@ def _review_fix_prompt(job: dict[str, Any], attempt: int, max_fixes: int) -> str
     )
 
 
-def _check_budget(job: dict[str, Any], max_credits: float | None, max_cost_usd: float | None) -> dict[str, Any] | None:
-    summary = job.get("credits_summary") or {}
-    total_credits, total_cost_usd = summary.get("total_credits"), summary.get("total_cost_usd")
-    reason = None
-    if max_credits is not None and total_credits is not None and total_credits >= max_credits:
-        reason = "max_credits"
-    elif max_cost_usd is not None and total_cost_usd is not None and total_cost_usd >= max_cost_usd:
-        reason = "max_cost_usd"
-    if reason is None:
-        return None
-    return {
-        "exceeded": True, "reason": reason, "total_credits": total_credits, "max_credits": max_credits,
-        "total_cost_usd": total_cost_usd, "max_cost_usd": max_cost_usd,
-    }
-
-
-def _stop_if_budget_exceeded(
-    store: JobStore, job: dict[str, Any], max_credits: float | None, max_cost_usd: float | None
-) -> dict[str, Any] | None:
-    budget = _check_budget(job, max_credits, max_cost_usd)
-    if budget is None:
-        return None
-    job["budget"] = budget
-    store.save_job(job)
-    _set_cycle_state(store, job["job_id"], "budget_exceeded")
-    job["state"] = "budget_exceeded"
-    return _compact_payload(job, extra={"budget": budget})
-
-
 def _cycle_loop(
     store: JobStore,
     active_job_id: str,
@@ -429,8 +420,9 @@ def _cycle_loop(
     worker_binary: str | None,
     reviewer_binary: str | None,
     max_credits: float | None,
-    max_cost_usd: float | None,
+    max_cost_usd: float | None, on_event: PhaseEventCallback | None,
 ) -> dict[str, Any]:
+    event_kwargs = {"on_event": on_event} if on_event is not None else {}
     if step["state"] != "awaiting_review":
         return step
     fix_attempts = 0
@@ -442,7 +434,7 @@ def _cycle_loop(
         effective_verify = list(verify_cmds) if verify_cmds else list(job.get("verify_cmds") or [])
         effective_enforce = bool(job.get("enforce_verify")) if enforce_verify is None else bool(enforce_verify)
         if effective_enforce and effective_verify:
-            job, verify_result = _run_verification(store, active_job_id, effective_verify, quiet, timeout)
+            job, verify_result = _run_verification(store, active_job_id, effective_verify, quiet, timeout, on_event)
             if not verify_result.passed:
                 if fix_attempts >= max_fixes or not job.get("native_session_id"):
                     return _set_cycle_state(store, active_job_id, "verify_failed")
@@ -454,6 +446,7 @@ def _cycle_loop(
                     "RELAY_STATUS: NEED_INPUT.\n\n"
                     f"## Failing Verification Output\n{format_verify_failure(verify_result)}"
                 )
+                _emit_fix_round_started(on_event, active_job_id, fix_attempts, max_fixes, "verify_failed")
                 step = reply_job(
                     store,
                     job_id=active_job_id,
@@ -461,6 +454,7 @@ def _cycle_loop(
                     quiet=quiet,
                     timeout=timeout,
                     binary=worker_binary,
+                    **event_kwargs,
                 )
                 if step["state"] != "awaiting_review":
                     return step
@@ -478,6 +472,7 @@ def _cycle_loop(
             quiet=quiet,
             timeout=timeout,
             binary=reviewer_binary,
+            **event_kwargs,
         )
         if review_result["state"] != "review_failed" or fix_attempts >= max_fixes:
             return review_result
@@ -488,6 +483,7 @@ def _cycle_loop(
         if not job.get("native_session_id"):
             return review_result
         fix_attempts += 1
+        _emit_fix_round_started(on_event, active_job_id, fix_attempts, max_fixes, "review_failed")
         step = reply_job(
             store,
             job_id=active_job_id,
@@ -495,6 +491,7 @@ def _cycle_loop(
             quiet=quiet,
             timeout=timeout,
             binary=worker_binary,
+            **event_kwargs,
         )
         if step["state"] != "awaiting_review":
             return step
@@ -532,8 +529,9 @@ def run_cycle(
     max_output_tokens: int | None = None,
     max_model_request_retries: int | None = None,
     max_credits: float | None = None,
-    max_cost_usd: float | None = None,
+    max_cost_usd: float | None = None, on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
+    step_on_event = _without_completed(on_event)
     for name, limit in (("max_credits", max_credits), ("max_cost_usd", max_cost_usd)):
         if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0):
             raise RelayError("invalid_args", f"{name} must be a finite number greater than zero")
@@ -577,6 +575,7 @@ def run_cycle(
         worker_binary=worker_binary,
         max_output_tokens=max_output_tokens,
         max_model_request_retries=max_model_request_retries,
+        on_event=step_on_event,
     )
     if resume_job_id and step["state"] not in TERMINAL_STATES:
         with store.hold_job(active_job_id, op="update_cycle"):
@@ -587,7 +586,7 @@ def run_cycle(
             job["max_fix_rounds"] = max_fixes
             job["review"] = eff_review
             store.save_job(job)
-    return _cycle_loop(
+    payload = _cycle_loop(
         store,
         active_job_id,
         step,
@@ -605,4 +604,7 @@ def run_cycle(
         reviewer_binary=reviewer_binary,
         max_credits=max_credits,
         max_cost_usd=max_cost_usd,
+        on_event=step_on_event,
     )
+    _emit_completed(on_event, active_job_id, "cycle", payload)
+    return payload

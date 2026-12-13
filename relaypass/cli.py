@@ -45,6 +45,7 @@ from .runner import (
     show_status,
     start_job,
 )
+from .runner_common import make_stderr_event_callback
 from .store import JobStore, default_state_dir
 from .watch import watch_loop
 
@@ -106,7 +107,14 @@ def _emit(data: dict[str, Any], *, pretty: bool = False) -> None:
     sys.stdout.flush()
 
 
+def _phase_event_options(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]:
+    streaming = bool(getattr(args, "stream_events", False))
+    kwargs = {"on_event": make_stderr_event_callback(sys.stderr)} if streaming else {}
+    return streaming, kwargs
+
+
 def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    streaming, event_kwargs = _phase_event_options(args)
     merged = merge_cli_overrides(
         eff,
         {
@@ -147,7 +155,7 @@ def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         enforce_verify=bool(merged["enforce_verify"]),
         review=bool(merged["review"]),
         use_worktree=bool(merged["worktree"]),
-        quiet=bool(merged["quiet"]),
+        quiet=bool(merged["quiet"]) or streaming,
         timeout=int(merged["timeout"]),
         binary=args.binary,
         max_output_tokens=merged["max_output_tokens"],
@@ -156,10 +164,12 @@ def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         reviewer_model=merged["reviewer_model"],
         reviewer_effort=merged["reviewer_effort"],
         max_fix_rounds=int(merged["max_fix_rounds"]),
+        **event_kwargs,
     )
 
 
 def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    streaming, event_kwargs = _phase_event_options(args)
     merged = merge_cli_overrides(
         eff,
         {
@@ -219,7 +229,7 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         ),
         review=args.review if args.review is not None else (None if args.resume_job else bool(merged["review"])),
         use_worktree=bool(merged["worktree"]),
-        quiet=bool(merged["quiet"]),
+        quiet=bool(merged["quiet"]) or streaming,
         max_fix_rounds=None if args.resume_job and args.max_fix_rounds is None else int(merged["max_fix_rounds"]),
         timeout=int(merged["timeout"]),
         worker_binary=args.worker_binary,
@@ -228,6 +238,7 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         max_model_request_retries=merged["max_model_request_retries"],
         max_credits=args.max_credits,
         max_cost_usd=args.max_cost_usd,
+        **event_kwargs,
     )
 
 
@@ -294,15 +305,18 @@ def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, 
         return _start_command(args, store, eff)
     if args.command == "reply":
         msg = _read_text_arg(args.message, args.message_file, "message") or ""
+        streaming, event_kwargs = _phase_event_options(args)
         return reply_job(
             store,
             job_id=args.job_id,
             message=msg,
-            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]) or streaming,
             timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
             binary=args.binary,
+            **event_kwargs,
         )
     if args.command == "review":
+        streaming, event_kwargs = _phase_event_options(args)
         return review_job(
             store,
             job_id=args.job_id,
@@ -311,9 +325,10 @@ def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, 
             reviewer_effort=args.effort or eff["reviewer_effort"],
             verify_cmds=args.verify_cmd,
             allow_opaque=bool(args.allow_opaque if args.allow_opaque is not None else eff["allow_opaque"]),
-            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]) or streaming,
             timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
             binary=args.binary,
+            **event_kwargs,
         )
     if args.command == "cycle":
         return _cycle_command(args, store, eff)

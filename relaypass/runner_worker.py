@@ -22,7 +22,11 @@ from .policy import (
 )
 from .runner_common import (
     TERMINAL_STATES,
+    PhaseEventCallback,
     _compact_payload,
+    _emit_completed,
+    _emit_gate_checked,
+    _emit_worker_started,
     _finalize_cancel_if_requested,
     _mark_error,
     _nonfile_baseline,
@@ -175,6 +179,7 @@ def _run_start_round(
     peer_before: list[str],
     quiet: bool,
     timeout: int,
+    on_event: PhaseEventCallback | None,
 ) -> dict[str, Any]:
     jid = job["job_id"]
     role = job["role"]
@@ -193,6 +198,7 @@ def _run_start_round(
     )
     _progress(quiet, f"{role} round 1 ({adapter.name}/{job['model']}) starting job={jid}...")
     try:
+        _emit_worker_started(on_event, job, adapter, round_index, False)
         result = _run_adapter_round(
             store,
             jid,
@@ -212,6 +218,7 @@ def _run_start_round(
         after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=job["deny_globs"])
         peer_after = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
         gate = _start_gate(exec_cwd, job, before, after, sorted(set(peer_before) | set(peer_after)))
+        _emit_gate_checked(on_event, jid, round_index, role, gate)
         parsed = parse_turn_response(result.response_text, role=role)
         rec = _save_round_artifacts(
             rdir,
@@ -239,7 +246,9 @@ def _run_start_round(
         _mark_error(store, job, exc, phase=role)
         raise
     _round_progress(quiet, role, round_index, result, parsed, gate)
-    return _finalize_cancel_if_requested(store, jid) or _compact_payload(job)
+    payload = _finalize_cancel_if_requested(store, jid) or _compact_payload(job)
+    _emit_completed(on_event, jid, "start", payload)
+    return payload
 
 
 def start_job(
@@ -271,6 +280,7 @@ def start_job(
     reviewer_model: str | None = None,
     reviewer_effort: str | None = None,
     max_fix_rounds: int | None = None,
+    on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     if not backend:
         raise RelayError(
@@ -348,7 +358,7 @@ def start_job(
         )
         store.create_job(job)
         job_created = True
-        return _run_start_round(store, job, adapter, before, peer_before, quiet, timeout)
+        return _run_start_round(store, job, adapter, before, peer_before, quiet, timeout, on_event)
     except BaseException:
         if worktree_info and not job_created:
             with contextlib.suppress(Exception):
@@ -413,6 +423,7 @@ def _run_reply_round(
     quiet: bool,
     timeout: int,
     binary: str | None,
+    on_event: PhaseEventCallback | None,
 ) -> dict[str, Any]:
     job_id = job["job_id"]
     resolved_cwd = Path(job["cwd"]).resolve()
@@ -443,6 +454,7 @@ def _run_reply_round(
     )
     _progress(quiet, f"{role} round {round_index} ({adapter.name}/{job['model']}) resuming session={sid[:8]}...")
     try:
+        _emit_worker_started(on_event, job, adapter, round_index, True)
         result = _run_adapter_round(
             store,
             job_id,
@@ -463,6 +475,7 @@ def _run_reply_round(
         peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
         peer_globs = sorted(set(peer_before) | set(peer_after))
         gate, cumulative = _reply_gate(resolved_cwd, job, before, after, nonfile_snap, peer_globs)
+        _emit_gate_checked(on_event, job_id, round_index, role, gate)
         parsed = parse_turn_response(result.response_text, role=role)
         rec = _save_round_artifacts(
             rdir,
@@ -490,7 +503,9 @@ def _run_reply_round(
         _mark_error(store, job, exc, phase=role)
         raise
     _round_progress(quiet, role, round_index, result, parsed, gate)
-    return _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
+    payload = _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
+    _emit_completed(on_event, job_id, "reply", payload)
+    return payload
 
 
 def reply_job(
@@ -501,6 +516,7 @@ def reply_job(
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
+    on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     if not (message or "").strip():
         raise RelayError("empty_message", "Reply message cannot be empty")
@@ -520,7 +536,7 @@ def reply_job(
         if not job.get("native_session_id"):
             raise RelayError("session_unresumable", f"Job {job_id!r} has no recorded native_session_id; cannot resume")
         adapter = get_adapter(job["backend"])
-        return _run_reply_round(store, job, adapter, message, quiet, timeout, binary)
+        return _run_reply_round(store, job, adapter, message, quiet, timeout, binary, on_event)
     finally:
         store.release_slot(job_id, pid=os.getpid())
         _finalize_cancel_if_requested(store, job_id)

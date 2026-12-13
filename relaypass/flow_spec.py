@@ -6,7 +6,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Callable, TextIO
 
 from .core import RelayError
 from .events import validate_flow_id
@@ -348,6 +348,7 @@ def run_flow_spec(
     event_stream: TextIO | None = None,
     ansi_progress: bool = False,
     max_workers: int = 4,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Execute a validated flow in topological waves, stopping after a failed wave."""
     effective_flow_id = flow_id or spec.id
@@ -372,6 +373,7 @@ def run_flow_spec(
         auto_revert_on_gate_fail=spec.auto_revert_on_gate_fail,
         event_stream=event_stream,
         ansi_progress=ansi_progress,
+        on_event=on_event,
     ) as ctx:
         if store is not None:
             ctx.store = store
