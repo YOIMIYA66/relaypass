@@ -38,7 +38,14 @@ def _profile_value_schema(key: str) -> dict[str, Any]:
         schema = {"type": "boolean", "description": f"Boolean value for {key}."}
     elif key in INT_KEYS:
         minimum = 0 if key in ("max_fix_rounds", "max_model_request_retries") else 1
-        schema = {"type": "integer", "minimum": minimum, "description": f"Integer value for {key}."}
+        if key == "max_concurrent":
+            description = (
+                f"Maximum concurrent delegated jobs (integer >= 1, default {BUILTIN_DEFAULTS[key]}; "
+                "overridable via RELAYPASS_MAX_CONCURRENT or --max-concurrent)."
+            )
+        else:
+            description = f"Integer value for {key}."
+        schema = {"type": "integer", "minimum": minimum, "description": description}
     elif key in STR_KEYS:
         schema = {"type": "string", "description": f"String value for {key}."}
     elif key in LIST_KEYS:

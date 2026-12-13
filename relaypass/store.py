@@ -33,6 +33,20 @@ def default_state_dir() -> Path:
     return Path.home() / ".config" / "relaypass" / "state"
 
 
+def default_max_concurrent() -> int:
+    """Resolve the active-job bound from RELAYPASS_MAX_CONCURRENT (strict integer >= 1)."""
+    raw = os.environ.get("RELAYPASS_MAX_CONCURRENT")
+    if raw is None or not raw.strip():
+        return DEFAULT_MAX_CONCURRENT
+    text = raw.strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", text):
+        raise RelayError("invalid_env", "RELAYPASS_MAX_CONCURRENT must be an integer >= 1")
+    value = int(text)
+    if value < 1:
+        raise RelayError("invalid_env", "RELAYPASS_MAX_CONCURRENT must be an integer >= 1")
+    return value
+
+
 def _cwd_key(cwd: Path) -> str:
     norm = str(cwd.resolve())
     return norm.casefold() if os.name == "nt" or sys.platform == "darwin" else norm
@@ -63,12 +77,18 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
 class JobStore:
     """Manages job metadata, per-round artifacts, and bounded parallel active-job slots."""
 
-    def __init__(self, state_dir: Path | None = None, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT):
+    def __init__(self, state_dir: Path | None = None, *, max_concurrent: int | None = None):
+        if max_concurrent is None:
+            resolved_max = default_max_concurrent()
+        elif isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int) or max_concurrent < 1:
+            raise RelayError("invalid_args", "max_concurrent must be an integer >= 1")
+        else:
+            resolved_max = max_concurrent
         self.root = (state_dir or default_state_dir()).resolve()
         self.jobs_dir = self.root / "jobs"
         self.active_path = self.root / "active.json"
         self.lock_path = self.root / "active.lock"
-        self.max_concurrent = max(1, int(max_concurrent))
+        self.max_concurrent = resolved_max
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
 
     def make_job_id(self, prefix: str = "job") -> str:

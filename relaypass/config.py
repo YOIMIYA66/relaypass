@@ -4,6 +4,7 @@ Uses Python 3.11+ stdlib `tomllib` (zero third-party dependencies).
 Precedence (lowest to highest):
   built-in defaults < global [defaults] < global [profiles.<name>]
                     < repo [defaults]   < repo [profiles.<name>]
+                    < RELAYPASS_MAX_CONCURRENT environment override
                     < explicit CLI arguments
 """
 
@@ -253,6 +254,11 @@ def resolve_config(
             "profile_not_found",
             f"Profile {profile!r} not found in loaded config files (available: {avail})",
         )
+
+    if os.environ.get("RELAYPASS_MAX_CONCURRENT", "").strip():
+        from .store import default_max_concurrent
+
+        merged["max_concurrent"] = default_max_concurrent()
 
     return {
         "profile": profile,
