@@ -2,8 +2,8 @@
 
 `relaypass mcp` serves relaypass as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
 It exposes the same gated job operations as the CLI — probe, doctor, start, reply, review, cycle, status, jobs,
-apply, accept, revert, cancel, prune, report — as MCP tools, plus persisted jobs and Markdown audit reports as MCP
-resources, with no extra dependencies beyond the `relaypass` package.
+apply, accept, revert, cancel, prune, report — plus declarative DAG execution as MCP tools, and persisted jobs,
+flow checkpoints, and Markdown audit reports as MCP resources, with no extra dependencies beyond the `relaypass` package.
 
 The server is a plain JSON-RPC 2.0 loop: it never calls a vendor API directly, it only drives the official
 headless CLIs already installed on the machine, and every job still passes through relaypass mechanical gates.
@@ -90,11 +90,11 @@ non-default slot budget or a named configuration profile.
 | --- | --- |
 | `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, `capabilities.prompts.listChanged = false`, and `serverInfo` with the server name and relaypass version. |
 | `ping` | Returns an empty result. |
-| `tools/list` | Returns the 14 tool definitions with their JSON Schema `inputSchema`. |
+| `tools/list` | Returns the 15 tool definitions with their JSON Schema `inputSchema`. |
 | `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. A valid `params._meta.progressToken` opts into real-time `notifications/progress` messages. |
-| `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` resources (`application/json`). |
-| `resources/templates/list` | Advertises the `relaypass://job/{job_id}` and `relaypass://job/{job_id}/report` URI templates. |
-| `resources/read` | Reads `relaypass://job/<job_id>` (`application/json`) or `relaypass://job/<job_id>/report` (`text/markdown`). |
+| `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` and up to 25 recent flow checkpoints as `relaypass://flow/<flow_id>` resources (`application/json`). |
+| `resources/templates/list` | Advertises the `relaypass://job/{job_id}`, `relaypass://job/{job_id}/report`, and `relaypass://flow/{flow_id}` URI templates. |
+| `resources/read` | Reads `relaypass://job/<job_id>` (`application/json`), `relaypass://job/<job_id>/report` (`text/markdown`), or `relaypass://flow/<flow_id>` (`application/json`). |
 | `prompts/list` | Lists the three built-in, vendor-neutral workflow prompts and their argument schemas. |
 | `prompts/get` | Validates the prompt name and string arguments, then returns a rendered user message. |
 
@@ -116,7 +116,7 @@ framing; the transport loop keeps running.
 
 ## Tools
 
-`tools/list` returns these 14 tools. Arguments marked **required** must be supplied; every other argument is optional
+`tools/list` returns these 15 tools. Arguments marked **required** must be supplied; every other argument is optional
 and falls back to the listed default. Model overrides are passed straight through to the backend CLI, so use whatever
 model identifier that CLI accepts (written as `<model>` below).
 
@@ -129,6 +129,7 @@ model identifier that CLI accepts (written as `<model>` below).
 | `relaypass_review` | `job_id`, `backend` | `model` (`<model>`), `effort`, `verify_cmds`, `timeout` (default `900`, minimum `1`) | Run an independent zero-context read-only review of an existing job. |
 | `relaypass_cycle` | `cwd`, `brief`, `backend` | `model` (`<model>`), `effort`, `reviewer_backend`, `reviewer_model` (`<model>`), `reviewer_effort`, `review` (default `true`), `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `max_fix_rounds` (default `1`, minimum `0`), `max_credits`, `max_cost_usd`, `timeout` (default `900`, minimum `1`) | Run a full gated cycle: worker, verification, optional independent review, and bounded rework rounds. |
 | `relaypass_status` | `job_id` | – | Inspect one persisted job, including its recorded rounds. |
+| `relaypass_flow_run` | `spec_path`, `cwd` | `flow_id`, `resume_from`, `dry_run` (default `false`), `max_workers` (default `4`, minimum `1`) | Validate and execute a declarative TOML workflow DAG; dry runs return execution layers and Mermaid without backend calls. |
 | `relaypass_jobs` | – | `limit` (default `20`, minimum `1`) | List active slots and the most recently updated jobs. |
 | `relaypass_apply` | – | `job_id`, `job_ids`, `check_overlaps` (default `false`), `check` (default `false`), `three_way` (default `true`), `target_cwd`, `accept` (default `false`) | Safely check or apply a job patch: overlap check, dry-run check, three-way apply, optional accept. |
 | `relaypass_accept` | `job_id` | `note`, `keep_worktree` (default `false`) | Accept a finished job and optionally remove its isolated worktree. |
@@ -180,9 +181,10 @@ Argument validation is fail-closed: an unknown argument, a wrong JSON type, a va
 
 ## Resources
 
-`resources/list` returns up to 50 recent persisted jobs as MCP resources (`relaypass://job/<job_id>`, MIME type `application/json`). `resources/templates/list` advertises both supported URI patterns so clients can construct resource requests for arbitrary valid job IDs. `resources/read` serves:
+`resources/list` returns up to 50 recent persisted jobs (`relaypass://job/<job_id>`) and up to 25 recent flow checkpoints (`relaypass://flow/<flow_id>`), all with MIME type `application/json`. `resources/templates/list` advertises all three supported URI patterns so clients can construct resource requests for arbitrary valid IDs. `resources/read` serves:
 
 - `relaypass://job/<job_id>` — persisted `job.json` (`application/json`)
 - `relaypass://job/<job_id>/report` — standalone Markdown audit report (`text/markdown`)
+- `relaypass://flow/<flow_id>` — persisted flow checkpoint JSON with a `resume_hint` (`application/json`)
 
-Resource URIs validate `<job_id>` strictly against `JOB_ID_RE`; invalid URIs, traversal attempts, missing jobs, or corrupt job files return JSON-RPC error `-32602`.
+Resource URIs validate IDs strictly against `JOB_ID_RE`; invalid URIs, traversal attempts, missing jobs or flows, corrupt files, and unsafe checkpoint paths return JSON-RPC error `-32602`.

@@ -63,6 +63,15 @@ Verification tiers are intentionally explicit: `agy`, `copilot`, `kiro`, and `qo
 relaypass probe
 relaypass doctor --pretty
 
+# Preview or apply safe state remediation
+relaypass doctor --fix-dry-run --pretty
+relaypass doctor --fix --pretty
+
+# Generate dynamic shell completions from the live CLI parser
+relaypass completions bash
+relaypass completions zsh
+relaypass completions powershell
+
 # Preview project setup, or write a profile plus Cursor MCP configuration
 relaypass init --cwd .
 relaypass init --cwd . --mcp cursor --write
@@ -103,7 +112,7 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 # Preview the fail-closed inactive job-state cleanup
 relaypass prune --dry-run
 
-# Serve 14 tools, resource templates, built-in prompts, and progress notifications over stdio MCP
+# Serve 15 tools, flow checkpoint resources, built-in prompts, and progress notifications over stdio MCP
 relaypass mcp --state-dir "<state-dir>"
 
 # Render a persisted job as standalone Markdown or offline single-file HTML5
@@ -123,7 +132,9 @@ relaypass flows show <flow_id> --pretty
 relaypass flows prune --keep-last 20 --dry-run --pretty
 ```
 
-`relaypass init` is a dry-run preview unless `--write` is supplied; use `--force` to overwrite existing outputs. `relaypass watch` refreshes every second without `--once`. The zero-dependency docs builder generates searchable offline HTML, and the source repository's `.github/workflows/docs.yml` provides opt-in GitHub Pages deployment.
+`relaypass init` is a dry-run preview unless `--write` is supplied; use `--force` to overwrite existing outputs. `relaypass doctor --fix` performs only safe state remediation, while `--fix-dry-run` previews it. `relaypass watch` refreshes every second without `--once`. The zero-dependency docs builder generates searchable offline HTML, and the source repository's `.github/workflows/docs.yml` provides opt-in GitHub Pages deployment.
+
+The MCP server includes `relaypass_flow_run` for declarative DAG execution and exposes persisted checkpoints as `relaypass://flow/<flow_id>` resources.
 
 `relaypass.flow` composes the same native sessions and mechanical gates from Python:
 
@@ -155,6 +166,8 @@ Set `flow_id` for atomic DAG checkpoints and `event_stream` for structured NDJSO
 - [README (English)](https://github.com/YOIMIYA66/relaypass/blob/main/README.md)
 - [简体中文文档](https://github.com/YOIMIYA66/relaypass/blob/main/README.zh-CN.md)
 - [Changelog](https://github.com/YOIMIYA66/relaypass/blob/main/CHANGELOG.md)
+- [Compatibility Matrix](https://github.com/YOIMIYA66/relaypass/blob/main/docs/COMPATIBILITY.md)
+- [Hosted Documentation](https://yoimiya66.github.io/relaypass/)
 - [MCP Server Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/MCP.md)
 - [Flow Workflow Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/FLOW.md)
 - [Publishing Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/PUBLISHING.md)

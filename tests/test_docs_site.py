@@ -25,13 +25,20 @@ def site(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "mcp.html",
         "flow.html",
         "publishing.html",
+        "compatibility.html",
         "changelog.html",
         "acceptance.html",
         "rollback.html",
     ]
-    assert result["search_entries"] == 7
+    assert result["search_entries"] == 8
     assert result["assets_copied"] >= 1
     return out
+
+
+def test_compatibility_matrix_lists_every_official_backend(site: Path) -> None:
+    page = (site / "compatibility.html").read_text(encoding="utf-8")
+    for name in ("agy", "claude", "codex", "copilot", "cursor", "dsh", "gemini", "grok", "kiro", "opencode", "qoder"):
+        assert f"<code>{name}</code>" in page
 
 
 def test_build_writes_all_pages_and_offline_assets(site: Path) -> None:

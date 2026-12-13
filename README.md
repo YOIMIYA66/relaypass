@@ -33,7 +33,7 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
 - **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX using pure Python stdlib locking (`msvcrt` on Windows, `fcntl` on POSIX): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
 - **Declarative TOML DAGs + Zero-Credit Benchmarks** — Preview or execute validated run/cycle/synthesize workflows with checkpoints and Mermaid traces; measure probe-cache, snapshot, and fake gated-cycle hot paths without model credits.
-- **Full-Spec MCP** — Exposes 14 tools plus resource templates, built-in prompts, and opt-in real-time progress notifications over stdio.
+- **Full-Spec MCP** — Exposes 15 tools plus flow checkpoint resources, resource templates, built-in prompts, and opt-in real-time progress notifications over stdio.
 - **Zero Dependencies + `.relaypass.toml` Profiles** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, and a vendor-neutral `SKILL.md`.
 
 ### How `relaypass` Compares
@@ -138,9 +138,18 @@ relaypass probe
 relaypass probe --no-cache
 relaypass doctor --pretty
 relaypass doctor --no-cache --cwd "<repo>" --backend copilot --backend kiro
+relaypass doctor --fix-dry-run --pretty
+relaypass doctor --fix --pretty
+
+# Generate completions from the live parser
+eval "$(relaypass completions bash)"
+relaypass completions zsh
+relaypass completions powershell | Out-String | Invoke-Expression
 ```
 
-`relaypass doctor` reports runtime, Git/worktree readiness, state-directory health, and backend availability in one JSON report. Use `--cwd` to inspect a repository and repeatable `--backend` options to limit backend probes. Successful probes use a binary-fingerprint cache; pass `--no-cache` to either `probe` or `doctor` to bypass cache reads/writes and probe live.
+`relaypass doctor` reports runtime, Git/worktree readiness, state-directory health, and backend availability in one JSON report. Use `--cwd` to inspect a repository and repeatable `--backend` options to limit backend probes. Successful probes use a binary-fingerprint cache; pass `--no-cache` to either `probe` or `doctor` to bypass cache reads/writes and probe live. `--fix` safely repairs missing state directories, dead stale slots, and corrupt `probe_cache.json`; `--fix-dry-run` previews remediation and takes precedence if both flags are supplied.
+
+Completion output is raw shell script by default, ready for Bash `eval` or PowerShell `Invoke-Expression`; add `--json` (and optionally `--pretty`) for an envelope containing the script and installation hint.
 
 ### 2. Initialize a Project and MCP Client
 
@@ -269,13 +278,13 @@ relaypass watch --once --format json
 python scripts/build_docs_site.py --out site
 ```
 
-Without `--once`, `relaypass watch` refreshes every second; tune `--interval`, `--limit`, and `--flow-limit` as needed. The docs builder uses only the Python standard library, and `.github/workflows/docs.yml` provides an opt-in GitHub Pages deployment.
+Without `--once`, `relaypass watch` refreshes every second; tune `--interval`, `--limit`, and `--flow-limit` as needed. The docs builder uses only the Python standard library, and `.github/workflows/docs.yml` provides an opt-in GitHub Pages deployment. See the [Compatibility Matrix](docs/COMPATIBILITY.md) locally or browse the [hosted documentation](https://yoimiya66.github.io/relaypass/).
 
 ---
 
 ## MCP Server & Audit Reports
 
-Run the zero-dependency stdio MCP server to expose all 14 relaypass tools, `resources/list` / `resources/read` / `resources/templates/list`, three built-in prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
+Run the zero-dependency stdio MCP server to expose all 15 relaypass tools, including `relaypass_flow_run`, plus flow checkpoints at `relaypass://flow/<flow_id>`, `resources/list` / `resources/read` / `resources/templates/list`, three built-in prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
 
 ```json
 {

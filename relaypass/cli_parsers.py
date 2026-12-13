@@ -121,6 +121,28 @@ def _add_probe_parser(sub: Any, backend_names: str) -> None:
     p_probe.add_argument("--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)")
 
 
+def _add_completions_parser(sub: Any) -> None:
+    p_completions = sub.add_parser("completions", help="Generate dynamic shell completion scripts")
+    p_completions.add_argument(
+        "shell",
+        choices=("bash", "zsh", "powershell", "pwsh"),
+        help="Target shell: bash, zsh, or powershell (alias: pwsh)",
+    )
+    p_completions.add_argument("--prog", default="relaypass", help="Executable name to complete (default: relaypass)")
+    p_completions.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Emit JSON envelope with shell, prog, install_hint, and script",
+    )
+    p_completions.add_argument(
+        "--pretty",
+        action="store_true",
+        default=False,
+        help="Pretty-print indented JSON output when --json is set",
+    )
+
+
 def _add_doctor_parser(sub: Any) -> None:
     p_doctor = sub.add_parser("doctor", help="Diagnose runtime, Git, state, and backend readiness")
     _add_common_store_args(p_doctor)
@@ -128,6 +150,18 @@ def _add_doctor_parser(sub: Any) -> None:
     p_doctor.add_argument("--backend", action="append", default=None, help="Specific backend(s) to probe (repeatable)")
     p_doctor.add_argument(
         "--no-cache", action="store_true", default=False, help="Bypass probe binary-fingerprint cache and probe live"
+    )
+    p_doctor.add_argument(
+        "--fix",
+        action="store_true",
+        default=False,
+        help="Safely auto-remediate missing state_dir, dead stale slots, and corrupt probe_cache.json",
+    )
+    p_doctor.add_argument(
+        "--fix-dry-run",
+        action="store_true",
+        default=False,
+        help="Preview safe doctor --fix remediations without writing to disk",
     )
 
 
@@ -300,6 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_RelayArgumentParser)
 
     _add_probe_parser(sub, backend_names)
+    _add_completions_parser(sub)
 
     # config
     p_cfg = sub.add_parser("config", help="Inspect resolved .relaypass.toml and global config profiles")

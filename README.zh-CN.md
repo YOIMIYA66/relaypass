@@ -33,7 +33,7 @@
 - **外部机械门禁 + 一键安全 `revert`**：强校验 `--allow` 白名单、`--deny` 禁碰路径、默认 `HEAD` 未变（`forbid_commit=True`，可通过 `--allow-commit` 配置）、`--audit-log-unchanged` 日志 SHA-256 不变、非 Git fail-closed 与 Reviewer 零改动；一旦触发违规，`relaypass revert <job_id>` 仅撤销该任务改动，不伤及无关 WIP。
 - **有界多开并发 + `--worktree` 隔离写**：默认支持 4 并发（纯 Python 标准库锁：Windows 使用 `msvcrt`，POSIX 使用 `fcntl`）；只读/复核自由并行，写任务既支持 `--allow` 不相交并行，也支持 `--worktree` 自动创建独立隔离 worktree 并导出 `changes.patch`。
 - **声明式 TOML DAG + 零额度基准测试**：预览或执行经过校验的 run/cycle/synthesize 工作流，支持检查点与 Mermaid 轨迹；无需消耗模型额度即可测量探测缓存、快照与 fake 门禁循环性能。
-- **完整 MCP 协议面**：通过 stdio 提供 14 个工具、资源模板、内置提示词与可选实时进度通知。
+- **完整 MCP 协议面**：通过 stdio 提供 15 个工具、flow 检查点资源、资源模板、内置提示词与可选实时进度通知。
 - **零第三方依赖 + `.relaypass.toml` 档位配置**：纯 Python 3.11+ 标准库（`tomllib`），附带 Windows 免装 `.cmd` 启动器与通用 `SKILL.md`。
 
 ### 与其他方案对比
@@ -136,9 +136,18 @@ relaypass probe         # 探测本机已安装的官方 CLI 与可用模型
 relaypass probe --no-cache
 relaypass doctor --pretty
 relaypass doctor --no-cache --cwd "<repo>" --backend copilot --backend kiro
+relaypass doctor --fix-dry-run --pretty
+relaypass doctor --fix --pretty
+
+# 从实时 CLI 解析器生成补全脚本
+eval "$(relaypass completions bash)"
+relaypass completions zsh
+relaypass completions powershell | Out-String | Invoke-Expression
 ```
 
-`relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。成功探测结果使用二进制指纹缓存；`probe` 与 `doctor` 均可传入 `--no-cache`，跳过缓存读写并执行实时探测。
+`relaypass doctor` 通过一份 JSON 报告检查运行时、Git/worktree 就绪状态、状态目录健康与后端可用性；`--cwd` 指定待检查仓库，`--backend` 可重复使用以限定探测后端。成功探测结果使用二进制指纹缓存；`probe` 与 `doctor` 均可传入 `--no-cache`，跳过缓存读写并执行实时探测。`--fix` 可安全修复缺失状态目录、失效槽位与损坏的 `probe_cache.json`；`--fix-dry-run` 仅预览修复，两个参数同时出现时优先预览。
+
+补全命令默认输出可直接用于 Bash `eval` 或 PowerShell `Invoke-Expression` 的原始脚本；添加 `--json`（可选 `--pretty`）可获取包含脚本与安装提示的 JSON 封装。
 
 ### 初始化项目与 MCP 客户端
 
@@ -271,11 +280,11 @@ relaypass watch --once --format json
 python scripts/build_docs_site.py --out site
 ```
 
-不带 `--once` 时，`relaypass watch` 默认每秒刷新；可用 `--interval`、`--limit` 与 `--flow-limit` 调整。文档构建器仅使用 Python 标准库，`.github/workflows/docs.yml` 提供可选启用的 GitHub Pages 部署流程。
+不带 `--once` 时，`relaypass watch` 默认每秒刷新；可用 `--interval`、`--limit` 与 `--flow-limit` 调整。文档构建器仅使用 Python 标准库，`.github/workflows/docs.yml` 提供可选启用的 GitHub Pages 部署流程。可查阅本地[兼容性矩阵](docs/COMPATIBILITY.md)或浏览[在线文档站](https://yoimiya66.github.io/relaypass/)。
 
 ## MCP 服务与审计报告
 
-零依赖 `relaypass mcp` 通过 stdio 提供全部 14 个工具、`resources/list` / `resources/read` / `resources/templates/list`、经 `prompts/list` / `prompts/get` 获取的三个内置提示词，以及可选 `_meta.progressToken` `notifications/progress` 实时进度流；支持 NDJSON 与 `Content-Length` JSON-RPC 2.0 帧，stdout 仅用于协议消息。详见 [MCP 使用指南](docs/MCP.md) 与 [`examples/mcp/`](examples/mcp/)。通用 MCP 客户端配置示例：
+零依赖 `relaypass mcp` 通过 stdio 提供全部 15 个工具（包括 `relaypass_flow_run`）、`relaypass://flow/<flow_id>` 检查点资源、`resources/list` / `resources/read` / `resources/templates/list`、经 `prompts/list` / `prompts/get` 获取的三个内置提示词，以及可选 `_meta.progressToken` `notifications/progress` 实时进度流；支持 NDJSON 与 `Content-Length` JSON-RPC 2.0 帧，stdout 仅用于协议消息。详见 [MCP 使用指南](docs/MCP.md) 与 [`examples/mcp/`](examples/mcp/)。通用 MCP 客户端配置示例：
 
 ```json
 {

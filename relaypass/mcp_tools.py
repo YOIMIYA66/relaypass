@@ -11,6 +11,7 @@ from typing import Any
 from .apply import apply_job_patch, check_patch_overlaps
 from .core import DEFAULT_TIMEOUT_SECONDS, RelayError
 from .doctor import run_doctor
+from .flow_spec import load_flow_spec, run_flow_spec
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
 from .report import generate_job_report
@@ -183,6 +184,19 @@ def _report(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _flow_run(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+    spec = load_flow_spec(_path(args["spec_path"]))
+    return run_flow_spec(
+        spec,
+        cwd=_path(args["cwd"]),
+        store=store,
+        flow_id=args["flow_id"],
+        resume_from=args["resume_from"],
+        dry_run=args["dry_run"],
+        max_workers=args["max_workers"],
+    )
+
+
 def _define(
     name: str,
     description: str,
@@ -312,6 +326,20 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
         },
         ("job_id",),
         _report,
+    ),
+    _define(
+        "relaypass_flow_run",
+        "Validate and execute a declarative TOML workflow DAG with persisted checkpoints.",
+        {
+            "spec_path": ("string", "Path to a declarative .toml flow specification."),
+            "cwd": ("string", "Working directory the flow operates in."),
+            "flow_id": ("string", "Optional checkpoint flow ID override."),
+            "resume_from": ("string", "Optional prior checkpoint flow ID to resume from."),
+            "dry_run": ("boolean", "Validate the DAG and return execution layers and Mermaid without backend calls.", {"default": False}),
+            "max_workers": ("integer", "Maximum parallel workers for multi-step layers.", {"default": 4, "minimum": 1}),
+        },
+        ("spec_path", "cwd"),
+        _flow_run,
     ),
     _define(
         "relaypass_jobs",

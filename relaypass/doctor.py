@@ -16,8 +16,10 @@ from typing import Any
 
 from . import __version__
 from .core import RelayError, utc_now
+from .doctor_fix import remediate_state, slot_is_live
 from .probe_cache import probe_backends_cached
-from .process import file_lock, get_process_born, pid_alive, same_born
+from .process import file_lock
+from .process import pid_alive as pid_alive
 from .runner import probe_backends
 from .store import JobStore
 
@@ -82,23 +84,14 @@ def _state_writable(root: Path) -> bool:
 
 
 def _lock_status(lock_path: Path) -> tuple[bool, str | None]:
+    if not lock_path.parent.is_dir():
+        return False, "state directory does not exist"
     try:
         with file_lock(lock_path, timeout=2.0):
             pass
         return True, None
     except (OSError, RelayError) as exc:
         return False, str(exc)
-
-
-def _slot_is_live(slot: Any) -> bool:
-    if not isinstance(slot, dict):
-        return False
-    pid = slot.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or not pid_alive(pid):
-        return False
-    recorded_born = slot.get("born")
-    current_born = get_process_born(pid)
-    return recorded_born is None or current_born is None or same_born(recorded_born, current_born)
 
 
 def _active_summary(path: Path) -> tuple[bool, int, int, str | None]:
@@ -110,7 +103,7 @@ def _active_summary(path: Path) -> tuple[bool, int, int, str | None]:
         return False, 0, 0, str(exc)
     if not isinstance(raw, dict):
         return False, 0, 0, "active.json must contain a JSON object"
-    live = sum(_slot_is_live(slot) for slot in raw.values())
+    live = sum(slot_is_live(slot) for slot in raw.values())
     return True, live, len(raw) - live, None
 
 
@@ -255,6 +248,8 @@ def run_doctor(
     stale_job_threshold: int = 20,
     large_state_mb: float = 50.0,
     use_cache: bool = True,
+    fix: bool = False,
+    fix_dry_run: bool = False,
 ) -> dict[str, Any]:
     package_dir = Path(__file__).resolve().parent
     runtime = {
@@ -266,6 +261,7 @@ def run_doctor(
         "module_entrypoint": (package_dir / "__main__.py").is_file(),
     }
     git = _inspect_git(cwd)
+    remediation = remediate_state(store, dry_run=bool(fix_dry_run)) if fix or fix_dry_run else None
     state = _inspect_state(store)
     backend_summary = _inspect_backends(
         backends,
@@ -277,7 +273,7 @@ def run_doctor(
     statuses = {check["status"] for check in checks}
     status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok"
     recommendations = [_RECOMMENDATIONS[check["name"]] for check in checks if check["status"] != "pass"]
-    return {
+    report = {
         "checked_at": utc_now(),
         "status": status,
         "runtime": runtime,
@@ -287,3 +283,6 @@ def run_doctor(
         "checks": checks,
         "recommendations": recommendations,
     }
+    if remediation is not None:
+        report["remediation"] = remediation
+    return report

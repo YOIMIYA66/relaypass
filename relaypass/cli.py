@@ -22,6 +22,7 @@ from typing import Any
 from .apply import apply_job_patch, check_patch_overlaps
 from .bench import format_benchmark_output, run_benchmark
 from .cli_parsers import build_parser
+from .completions import completion_install_hint, generate_completion
 from .config import merge_cli_overrides, resolve_config
 from .core import RelayError
 from .doctor import run_doctor
@@ -256,9 +257,39 @@ def _watch_command(args: argparse.Namespace, store: JobStore) -> int:
     )
 
 
+def _config_command(args: argparse.Namespace, *, pretty: bool) -> int:
+    if args.config_command == "show":
+        out = resolve_config(cwd=args.cwd, profile=args.profile, config_path=args.config)
+        _emit(out, pretty=pretty)
+        return 0
+    raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
+
+
+def _completions_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    script = generate_completion(args.shell, prog=args.prog, parser=parser)
+    if args.json:
+        normalized_shell = "powershell" if args.shell == "pwsh" else args.shell
+        _emit(
+            {
+                "shell": normalized_shell,
+                "prog": args.prog,
+                "install_hint": completion_install_hint(args.shell),
+                "script": script,
+            },
+            pretty=bool(args.pretty),
+        )
+    else:
+        sys.stdout.write(script)
+        sys.stdout.flush()
+    return 0
+
+
 def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
     if args.command == "doctor":
-        return run_doctor(store, cwd=args.cwd, backends=args.backend, use_cache=not args.no_cache)
+        fix_kwargs: dict[str, Any] = {}
+        if args.fix or args.fix_dry_run:
+            fix_kwargs = {"fix": bool(args.fix), "fix_dry_run": bool(args.fix_dry_run)}
+        return run_doctor(store, cwd=args.cwd, backends=args.backend, use_cache=not args.no_cache, **fix_kwargs)
     if args.command == "start":
         return _start_command(args, store, eff)
     if args.command == "reply":
@@ -345,12 +376,11 @@ def main(argv: list[str] | None = None) -> int:
             _emit(out, pretty=pretty)
             return 0
 
+        if args.command == "completions":
+            return _completions_command(args, parser)
+
         if args.command == "config":
-            if args.config_command == "show":
-                out = resolve_config(cwd=args.cwd, profile=args.profile, config_path=args.config)
-                _emit(out, pretty=pretty)
-                return 0
-            raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
+            return _config_command(args, pretty=pretty)
 
         store, eff = _resolve_store(args)
         if args.command == "init":
