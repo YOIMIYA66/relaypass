@@ -18,9 +18,9 @@ _BACKEND_FLAGS = ("--backend", "--reviewer-backend")
 _SAFE_PROG = re.compile(r"^[A-Za-z0-9._-]+$")
 
 _INSTALL_HINTS = {
-    "bash": 'eval "$({prog} completion bash)"  # add to ~/.bashrc, then restart bash',
-    "zsh": '{prog} completion zsh > "${{fpath[1]}}/_{prog}"  # restart zsh (or run compinit) to register',
-    "powershell": "{prog} completion powershell | Out-String | Invoke-Expression  # add to $PROFILE",
+    "bash": 'eval "$({prog} completions bash)"  # add to ~/.bashrc, then restart bash',
+    "zsh": '{prog} completions zsh > "${{fpath[1]}}/_{prog}"  # restart zsh (or run compinit) to register',
+    "powershell": "{prog} completions powershell | Out-String | Invoke-Expression  # add to $PROFILE",
 }
 
 

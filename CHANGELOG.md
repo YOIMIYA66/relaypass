@@ -4,6 +4,17 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-13 — Shell Completions, Doctor Auto-Fix, Compatibility Matrix & MCP Flow Runner
+
+### Added
+- **Dynamic shell completions**: `relaypass completions bash|zsh|powershell` generates scripts from the live CLI parser, with raw output for direct evaluation and an optional JSON envelope.
+- **Fail-closed doctor auto-fix**: `relaypass doctor --fix` safely repairs missing state directories, stale active slots, and corrupt probe caches; `--fix-dry-run` previews changes without remediation writes.
+- **Compatibility matrix**: `docs/COMPATIBILITY.md` and the static docs site summarize backend transport, resume, role isolation, effort, and verification support.
+- **MCP flow runner**: the 15-tool MCP server adds `relaypass_flow_run` and checkpoint resources at `relaypass://flow/<flow_id>`.
+
+### Fixed
+- **Doctor remediation hardening**: corrupt probe-cache inspection and removal now share the probe cache lock, and doctor diagnostics reuse the remediation slot-liveness check.
+
 ## [1.3.0] - 2026-12-13 — Init Wizard, Live Watch Dashboard & Static Docs Site
 
 ### Added
@@ -169,6 +180,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial release with official CLI adapters (`claude`, `codex`, `copilot`, `qoder`, `fake`), bidirectional multi-turn session resume, mechanical safety gates, bounded multi-open parallelism (`max_concurrent=4`), Windows `.cmd` launcher, and vendor-neutral Agent Skill.
 
+[1.4.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/YOIMIYA66/relaypass/compare/v1.0.0...v1.1.0

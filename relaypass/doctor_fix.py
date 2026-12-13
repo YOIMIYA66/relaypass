@@ -57,7 +57,7 @@ def _ensure_state_dir(store: JobStore, dry_run: bool, applied: list[Any], skippe
     return True
 
 
-def _slot_is_live(slot: Any) -> bool:
+def slot_is_live(slot: Any) -> bool:
     if not isinstance(slot, dict):
         return False
     pid = slot.get("pid")
@@ -78,7 +78,7 @@ def _reset_corrupt_active(path: Path, dry_run: bool, applied: list[Any]) -> None
 
 
 def _prune_stale_slots(raw: dict[str, Any], path: Path, dry_run: bool, applied: list[Any]) -> None:
-    dead = [job_id for job_id, slot in raw.items() if not _slot_is_live(slot)]
+    dead = [job_id for job_id, slot in raw.items() if not slot_is_live(slot)]
     if not dead:
         return
     status = "would_apply" if dry_run else "applied"
@@ -125,28 +125,25 @@ def _remediate_active(store: JobStore, dry_run: bool, applied: list[Any], skippe
 
 def _remediate_probe_cache(store: JobStore, dry_run: bool, applied: list[Any], skipped: list[Any]) -> None:
     path = store.root / "probe_cache.json"
-    if _is_link_or_junction(path) or (path.exists() and not path.is_file()):
-        skipped.append(_skipped("clear_corrupt_probe_cache", path, "unsafe_path"))
-        return
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return
-    except ValueError:
-        raw = None
-    except OSError as exc:
+        with file_lock(path.with_name(path.name + ".lock"), timeout=2.0):
+            if _is_link_or_junction(path) or (path.exists() and not path.is_file()):
+                skipped.append(_skipped("clear_corrupt_probe_cache", path, "unsafe_path"))
+                return
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return
+            except ValueError:
+                raw = None
+            if isinstance(raw, dict) and isinstance(raw.get("entries"), dict):
+                return
+            status = "would_apply" if dry_run else "applied"
+            if not dry_run:
+                path.unlink()
+            applied.append(_entry("clear_corrupt_probe_cache", path, status))
+    except (OSError, RelayError) as exc:
         skipped.append(_skipped("clear_corrupt_probe_cache", path, "io_error", detail=str(exc)))
-        return
-    if isinstance(raw, dict) and isinstance(raw.get("entries"), dict):
-        return
-    status = "would_apply" if dry_run else "applied"
-    try:
-        if not dry_run:
-            path.unlink()
-    except OSError as exc:
-        skipped.append(_skipped("clear_corrupt_probe_cache", path, "io_error", detail=str(exc)))
-        return
-    applied.append(_entry("clear_corrupt_probe_cache", path, status))
 
 
 def remediate_state(store: JobStore, *, dry_run: bool = False) -> dict[str, Any]:

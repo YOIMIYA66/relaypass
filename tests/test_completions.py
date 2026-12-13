@@ -227,10 +227,10 @@ def test_completion_install_hint_rejects_unknown_shells(shell: str) -> None:
 @pytest.mark.parametrize(
     ("shell", "fragment"),
     [
-        ("bash", 'eval "$(relaypass completion bash)"'),
-        ("zsh", 'relaypass completion zsh > "${fpath[1]}/_relaypass"'),
-        ("powershell", "relaypass completion powershell | Out-String | Invoke-Expression"),
-        ("pwsh", "relaypass completion powershell | Out-String | Invoke-Expression"),
+        ("bash", 'eval "$(relaypass completions bash)"'),
+        ("zsh", 'relaypass completions zsh > "${fpath[1]}/_relaypass"'),
+        ("powershell", "relaypass completions powershell | Out-String | Invoke-Expression"),
+        ("pwsh", "relaypass completions powershell | Out-String | Invoke-Expression"),
     ],
 )
 def test_completion_install_hint(shell: str, fragment: str) -> None:
