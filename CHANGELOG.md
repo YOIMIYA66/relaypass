@@ -4,6 +4,14 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-14 — Rework Efficiency, Gate Resilience & Concurrency Scaling
+
+### Added
+- **Security-key `.git/config` fingerprinting**: added `relaypass/policy_gitconfig.py` to hash only security-relevant keys in shared `.git/config` (`core.hooksPath`, `core.excludesFile`, `core.fsmonitor`, `core.sshCommand`, `core.pager`, `core.autocrlf`, `core.symlinks`, `core.filemode`, `core.bare`, `core.worktree`, `core.editor`, `core.askpass`, `core.gitproxy`, `core.attributesfile`, `include.*`, `includeIf.*`, `filter.*`, `diff.*`, `credential.*`, `url.*`, `http.*`, `alias.*`, `remote.*.{url,pushurl,fetch,proxy}`, and the active branch's own `branch.<current>.*` section) while ignoring benign concurrent `[branch "<other>"]` writes and keeping per-worktree `config.worktree` strictly raw-hashed.
+- **Configurable `max_concurrent` via env & config**: added `RELAYPASS_MAX_CONCURRENT` env override (strict integer `>= 1`, default `4`) across `JobStore` and `resolve_config`, documented in `relaypass/schemas.py` and `docs/schemas/relaypass-config.schema.json`.
+- **Blocking-findings & prompt efficiency primitives**: added `extract_findings`, `extract_blocking_findings` (keeping `P0/P1/P2/BLOCKER/HIGH/MEDIUM`, strictly excluding `P3`/`LOW`), `build_prior_review_block`, and `build_rereview_prompt` in `relaypass/core.py`; upgraded `build_worker_prompt` to inject `verify_cmds`, Fail-Fast preflight & clean-workspace hygiene rules, and full scope restatement (`allow_globs`/`deny_globs`/`audit_logs`/`forbid_commit`/`verify_cmds`) on `reply` rounds; added `prior_review_block` and anti-goalpost-shifting rules to `build_reviewer_prompt`.
+- **Capability-gated warm Stage 2 re-review, trailer clarification & `gate_details`**: added `BackendAdapter.supports_reviewer_resume` (default `False`; enabled on `QoderAdapter`), `relaypass/runner_rereview.py` incremental fix diff & session lookup, `--resume-reviewer` / `--no-resume-reviewer` on `review` and `cycle`, automatic single cold-review fallback on degradable errors, 1-turn `readonly` trailer clarification (`kind="review_clarify"`) with contradictory-PASS fail-closed guard, `resuming` on `review_started` events, blocking-only auto-fix feedback, and `gate_details` (`in_scope_files` / `out_of_scope_files`) on `gate_failed` payloads.
+
 ## [1.6.0] - 2026-12-13 — Content & Secret Gates, Preflight Validation, Flow DAG Graphs, Phase Watch & SARIF 2.1.0
 
 ### Added

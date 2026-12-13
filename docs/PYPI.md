@@ -6,8 +6,9 @@
 
 - Zero reverse proxies, zero token scraping — existing official CLI logins only.
 - Native multi-turn session resume for true bidirectional handoff (`NEED_INPUT` → `reply`).
-- Mechanical safety gates: allow/deny globs, `HEAD` guard, audit-log SHA-256 invariance, `--max-files-changed` / `--max-diff-lines` / `--block-secrets` content gates, and fail-closed reviewers.
-- Isolated `--worktree` execution with exported `changes.patch`, bounded parallelism, and one-click safe `revert`.
+- Mechanical safety gates: allow/deny globs (with `gate_details` on violations), `HEAD` guard, security-key `.git/config` fingerprinting, audit-log SHA-256 invariance, `--max-files-changed` / `--max-diff-lines` / `--block-secrets` content gates, and fail-closed reviewers.
+- Rework efficiency: upfront `verify_cmds` & Fail-Fast prompt contracts, blocking-only fix feedback, capability-gated warm Stage 2 re-review (`--resume-reviewer`) with incremental fix diffs and anti-goalpost-shifting rules, and 1-turn read-only trailer clarification.
+- Isolated `--worktree` execution with exported `changes.patch`, configurable bounded parallelism (`RELAYPASS_MAX_CONCURRENT` / `--max-concurrent`), and one-click safe `revert`.
 - Declarative TOML DAG workflows with dry-run Mermaid previews, checkpoints, parallel fan-out, and synthesis.
 - Local execution telemetry (`relaypass stats`), pure-stdlib Draft 2020-12 IDE JSON Schemas (`relaypass schema`), static preflight validation (`relaypass validate` + `relaypass flows graph`), SARIF 2.1.0 audit reports (`relaypass report --format sarif`), phase-aware `watch --job`, and fine-grained CLI `--stream-events` + MCP `notifications/progress` streaming.
 - Reproducible zero-credit benchmarks plus full-spec MCP `prompts/list` / `prompts/get`, `resources/templates/list`, and intermediate `notifications/progress`.

@@ -292,6 +292,7 @@ def _job_summary_defs() -> dict[str, Any]:
                 "gate_passed": {"type": "boolean"},
                 "gate_violations": {"type": "array", "items": {"type": "string"}},
                 "report_path": {"type": "string"}, "credits": {"type": ["number", "null"]},
+                "resumed": {"type": "boolean"}, "clarified": {"type": "boolean"},
             },
         },
         "creditsSummary": {

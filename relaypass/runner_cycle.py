@@ -179,9 +179,9 @@ def _review_fix_prompt(job: dict[str, Any], attempt: int, max_fixes: int) -> str
     blocking = _rereview.extract_blocking_findings(review_text)
     if blocking:
         # Feed only blocking findings so fix rounds never burn turns on P3 advisories.
-        findings = "\n".join(f"- {line}" for line in blocking)
+        findings = "\n".join(line if line.startswith(("-", "*", "+")) else f"- {line}" for line in blocking)
         instruction = (
-            "Fix ONLY the blocking P0/P1/P2 defects above; do NOT spend turns refactoring "
+            "Fix ONLY the blocking P0/P1/P2 defects below; do NOT spend turns refactoring "
             "or addressing non-blocking P3 advisory suggestions. "
         )
     else:
@@ -222,7 +222,7 @@ def _cycle_loop(
     if step["state"] != "awaiting_review":
         return step
     fix_attempts = 0
-    fix_diff_excerpt: str | None = None
+    pre_fix_texts: dict[str, str] | None = None
     while True:
         job = store.load_job(active_job_id)
         stopped = _stop_if_budget_exceeded(store, job, max_credits, max_cost_usd)
@@ -258,6 +258,13 @@ def _cycle_loop(
                 continue
         if not eff_review:
             return _set_cycle_state(store, active_job_id, "completed")
+        fix_diff_excerpt: str | None = None
+        if pre_fix_texts is not None:
+            base_head = (job.get("initial_snapshot") or {}).get("head") if not job.get("forbid_commit", True) else None
+            fix_diff_excerpt = _rereview.build_incremental_fix_diff(
+                pre_fix_texts, Path(job["cwd"]), list(job.get("touched_files") or []), base_head=base_head
+            )
+            pre_fix_texts = None
         review_result = review_job(
             store,
             job_id=active_job_id,
@@ -283,8 +290,7 @@ def _cycle_loop(
             return review_result
         fix_attempts += 1
         _emit_fix_round_started(on_event, active_job_id, fix_attempts, max_fixes, "review_failed")
-        exec_cwd = Path(job["cwd"])
-        pre_fix_texts = _rereview.capture_text_files(exec_cwd, list(job.get("touched_files") or []))
+        pre_fix_texts = _rereview.capture_text_files(Path(job["cwd"]), list(job.get("touched_files") or []))
         step = reply_job(
             store,
             job_id=active_job_id,
@@ -296,10 +302,6 @@ def _cycle_loop(
         )
         if step["state"] != "awaiting_review":
             return step
-        base_head = (job.get("initial_snapshot") or {}).get("head") if not job.get("forbid_commit", True) else None
-        fix_diff_excerpt = _rereview.build_incremental_fix_diff(
-            pre_fix_texts, exec_cwd, list(step.get("touched_files") or []), base_head=base_head
-        )
 
 
 def _cycle_review_settings(

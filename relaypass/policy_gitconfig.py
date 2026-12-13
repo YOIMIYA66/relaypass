@@ -14,6 +14,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 _CORE_KEYS = frozenset({
     "hookspath",
@@ -78,7 +79,7 @@ def _strip_comment(line: str) -> str:
     i = 0
     while i < len(line):
         char = line[i]
-        if quoted and char == "\\":
+        if char == "\\":
             i += 2
             continue
         if char == '"':
@@ -123,7 +124,7 @@ def _split_key_value(line: str) -> tuple[str, str | None]:
     i = 0
     while i < len(line):
         char = line[i]
-        if quoted and char == "\\":
+        if char == "\\":
             i += 2
             continue
         if char == '"':
@@ -192,9 +193,47 @@ def hash_shared_git_config(config_path: Path, *, current_branch: str | None = No
         raw = config_path.read_bytes()
     except OSError:
         return None
-    raw_digest = "sec_v1_" + _sha256_bytes(raw)
+    raw_digest = "sec_v1_raw_" + _sha256_bytes(raw)
     try:
         entries = _parse_entries(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return raw_digest
     return _canonical_digest(entries, current_branch)
+
+
+def resolve_git_path(cwd: Path, raw: str) -> Path:
+    p = Path(raw.strip())
+    return p if p.is_absolute() else cwd / p
+
+
+def join_config_hash(cfg: str | None, wt_cfg: str | None) -> str | None:
+    if cfg is None and wt_cfg is None:
+        return None
+    return f"{cfg or ''}:{wt_cfg or ''}"
+
+
+def hash_shared_config_lines(cwd: Path, cfg_line: str, head_line: str) -> str | None:
+    cfg_path = resolve_git_path(cwd, cfg_line)
+    head_path = resolve_git_path(cwd, head_line)
+    return hash_shared_git_config(cfg_path, current_branch=read_current_branch(head_path))
+
+
+def git_config_hash(cwd: Path, *, git_fn: Any, hash_fn: Any, shared_only: bool = False) -> str | None:
+    path_args = [arg for git_rel in ("config", "config.worktree", "HEAD") for arg in ("--git-path", git_rel)]
+    r = git_fn(cwd, "rev-parse", *path_args)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) < 3:
+        return None
+    cfg = hash_shared_config_lines(cwd, lines[0], lines[2])
+    return cfg if shared_only else join_config_hash(cfg, hash_fn(cwd, lines[1]))
+
+
+def git_repo_meta(cwd: Path, *, git_fn: Any, hash_fn: Any) -> tuple[bool, str | None, str | None]:
+    path_args = [arg for git_rel in ("info/exclude", "config", "config.worktree", "HEAD") for arg in ("--git-path", git_rel)]
+    r = git_fn(cwd, "rev-parse", "--is-inside-work-tree", *path_args)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) < 5 or lines[0].strip().lower() != "true":
+        return False, None, None
+    return True, hash_fn(cwd, lines[1]), join_config_hash(
+        hash_shared_config_lines(cwd, lines[2], lines[4]), hash_fn(cwd, lines[3])
+    )

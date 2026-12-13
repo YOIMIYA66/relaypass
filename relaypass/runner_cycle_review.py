@@ -143,7 +143,9 @@ def _plan_review(
     resolved_effort: str | None,
     resume_reviewer: bool | None,
     fix_diff_excerpt: str | None,
-    cold_prompt: str,
+    worker_report: str,
+    touched: list[str],
+    effective_verify: list[str],
     diff_excerpt: str,
     deny_list: list[str],
     round_index: int,
@@ -153,15 +155,36 @@ def _plan_review(
     )
     prior_blocking = _rereview.extract_blocking_findings(prior_report)
     verify_summary = _verify_summary_text(job)
-    if prior_blocking:
-        cold_prompt += _rereview.build_prior_review_block(
-            prior_blocking, fix_diff=fix_diff_excerpt or "", verify_summary=verify_summary
+    fix_summary = worker_report.strip()[:2000] if prior_blocking else ""
+    prior_block = (
+        _rereview.build_prior_review_block(
+            prior_blocking,
+            fix_summary=fix_summary,
+            fix_diff=fix_diff_excerpt or "",
+            verify_summary=verify_summary,
         )
+        if prior_blocking
+        else ""
+    )
+    cold_prompt = build_reviewer_prompt(
+        job["brief"],
+        worker_report=worker_report,
+        changed_files=touched,
+        diff_excerpt=diff_excerpt,
+        verify_cmds=effective_verify,
+        deny_globs=deny_list,
+        round_index=round_index,
+        prior_review_block=prior_block,
+    )
     eligible = bool(getattr(adapter, "supports_reviewer_resume", False)) and resume_reviewer is not False
     if eligible and prior_sid:
         warm_prompt = _rereview.build_warm_rereview_prompt(
-            prior_blocking, fix_diff=fix_diff_excerpt or diff_excerpt, verify_summary=verify_summary,
-            deny_globs=deny_list, round_index=round_index,
+            prior_blocking,
+            fix_summary=fix_summary,
+            fix_diff=fix_diff_excerpt or diff_excerpt,
+            verify_summary=verify_summary,
+            deny_globs=deny_list,
+            round_index=round_index,
         )
         return _ReviewPlan(warm_prompt, prior_sid, prior_blocking, cold_prompt)
     return _ReviewPlan(cold_prompt, None, prior_blocking, cold_prompt)
@@ -290,10 +313,7 @@ def _run_review_round(
     plan = _plan_review(
         job, adapter, resolved_model=resolved_model, resolved_effort=resolved_effort,
         resume_reviewer=resume_reviewer, fix_diff_excerpt=fix_diff_excerpt,
-        cold_prompt=build_reviewer_prompt(
-            job["brief"], worker_report=_latest_worker_response(job), changed_files=touched,
-            diff_excerpt=diff_excerpt, verify_cmds=effective_verify, deny_globs=deny_list, round_index=round_index,
-        ),
+        worker_report=_latest_worker_response(job), touched=touched, effective_verify=effective_verify,
         diff_excerpt=diff_excerpt, deny_list=deny_list, round_index=round_index,
     )
     _progress(

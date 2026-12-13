@@ -261,6 +261,12 @@ def _add_cycle_control_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--reviewer-binary", default=None)
     p.add_argument("--max-credits", type=float, default=None, help="Stop before another round at this credit total")
     p.add_argument("--max-cost-usd", type=float, default=None, help="Stop before another round at this USD cost")
+    p.add_argument(
+        "--resume-reviewer",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Warm-resume the prior reviewer session on Stage 2 re-review when the adapter supports it (default: auto)",
+    )
 
 
 def _add_apply_parser(sub: Any) -> None:
@@ -404,6 +410,27 @@ def _add_schema_parser(sub: Any) -> None:
     )
 
 
+def _add_review_parser(sub: Any, backend_names: str) -> None:
+    p_rev = sub.add_parser("review", help="Run a fresh read-only independent reviewer over a job's diff")
+    _add_common_store_args(p_rev, stream_events=True)
+    p_rev.add_argument("job_id", help="Job ID to review")
+    p_rev.add_argument(
+        "--backend", default=None, help=f"Reviewer backend ({backend_names}; defaults to job's backend)"
+    )
+    p_rev.add_argument("--model", default=None, help="Reviewer model")
+    p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
+    p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
+    p_rev.add_argument("--allow-opaque", action=argparse.BooleanOptionalAction, default=None)
+    p_rev.add_argument("--timeout", type=_positive_int, default=None)
+    p_rev.add_argument("--binary", default=None, help="Explicit reviewer executable path")
+    p_rev.add_argument(
+        "--resume-reviewer",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Warm-resume the prior reviewer session when the adapter supports it (default: auto)",
+    )
+
+
 def _add_validate_parser(sub: Any) -> None:
     p_val = sub.add_parser("validate", help="Validate a config, flow, or job file against schema and semantic rules")
     p_val.add_argument("file", type=Path, metavar="FILE", help="Path to .relaypass.toml, flow.toml, or job.json")
@@ -464,19 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_reply.add_argument("--timeout", type=_positive_int, default=None)
     p_reply.add_argument("--binary", default=None, help="Explicit backend executable path")
 
-    # review
-    p_rev = sub.add_parser("review", help="Run a fresh read-only independent reviewer over a job's diff")
-    _add_common_store_args(p_rev, stream_events=True)
-    p_rev.add_argument("job_id", help="Job ID to review")
-    p_rev.add_argument(
-        "--backend", default=None, help=f"Reviewer backend ({backend_names}; defaults to job's backend)"
-    )
-    p_rev.add_argument("--model", default=None, help="Reviewer model")
-    p_rev.add_argument("--effort", default=None, help="Reviewer reasoning effort")
-    p_rev.add_argument("--verify-cmd", action="append", default=None, help="Override verification commands")
-    p_rev.add_argument("--allow-opaque", action=argparse.BooleanOptionalAction, default=None)
-    p_rev.add_argument("--timeout", type=_positive_int, default=None)
-    p_rev.add_argument("--binary", default=None, help="Explicit reviewer executable path")
+    _add_review_parser(sub, backend_names)
 
     # cycle
     p_cyc = sub.add_parser(

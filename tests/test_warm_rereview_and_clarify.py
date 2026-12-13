@@ -123,7 +123,7 @@ def test_review_fix_prompt_feeds_only_blocking_findings(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     prompt = _review_fix_prompt({"last_review": {"report_path": str(report)}}, 1, 2)
-    assert "Fix ONLY the blocking P0/P1/P2 defects above" in prompt
+    assert "Fix ONLY the blocking P0/P1/P2 defects below" in prompt
     assert "do NOT spend turns refactoring or addressing non-blocking P3 advisory suggestions" in prompt
     for finding in ("P1: null dereference", "race condition in src/b.py:30", "unsafe deserialization", "missing input validation"):
         assert finding in prompt
@@ -203,14 +203,14 @@ def test_warm_prompt_embeds_diff_checklist_and_anti_goalpost_rule() -> None:
         ["P1: bug"], fix_summary="fixed the bug", fix_diff=fix_diff, verify_summary="- PASS: pytest",
         deny_globs=["secrets/**"], round_index=3,
     )
-    assert prompt.startswith("[relaypass review round 3 — warm re-review")
+    assert prompt.startswith("[relaypass warm re-review round 3")
     assert "secrets/**" in prompt and "- [ ] P1: bug" in prompt
     assert "fixed the bug" in prompt and "+patched" in prompt and "- PASS: pytest" in prompt
-    assert "````diff" in prompt and "Do NOT move the goalposts" in prompt
-    assert "downgraded to P3" in prompt and "REVIEW_VERDICT: PASS | FAIL | NEED_INPUT | BLOCKED" in prompt
+    assert "````diff" in prompt and "## Anti-Goalpost-Shifting Rule" in prompt
+    assert "downgraded to `P3`" in prompt and "REVIEW_VERDICT: PASS | FAIL | NEED_INPUT | BLOCKED" in prompt
     assert "Do NOT edit, create, or delete any files" in prompt
     block = rr.build_prior_review_block([])
-    assert "(none extracted)" in block and "Fix Summary" not in block and "Incremental Fix Diff" not in block
+    assert "no prior blocking findings" in block and "Incremental Fix Diff" not in block
 
 
 def test_clarify_prompt_is_one_read_only_trailer_turn() -> None:
@@ -268,7 +268,7 @@ def test_warm_rereview_resumes_reviewer_with_incremental_diff(
         "RELAYPASS_FAKE_SCRIPT",
         str(_write_script(tmp_path / "steps.json", _cycle_steps(second_review={
             "expect_resume": True,
-            "expect_prompt_contains": ["warm re-review", "- [ ] P1: off-by-one", "+value = 2", "-value = 1", "goalpost"],
+            "expect_prompt_contains": ["warm re-review", "- [ ] P1: off-by-one", "+value = 2", "-value = 1", "Anti-Goalpost-Shifting"],
         }))),
     )
     events: list[dict[str, Any]] = []
@@ -278,7 +278,7 @@ def test_warm_rereview_resumes_reviewer_with_incremental_diff(
         ("worker", None), ("reviewer", None), ("worker", "worker-session-1"), ("reviewer", "review-session-1"),
     ]
     warm_prompt = calls[3]["prompt"]
-    assert "value = 0" not in warm_prompt and "## Prior Round Blocking Findings" in warm_prompt
+    assert "value = 0" not in warm_prompt and "## Prior Blocking Findings" in warm_prompt
     assert [e["resuming"] for e in _typed(events, "review_started")] == [False, True]
     assert [e["verdict"] for e in _typed(events, "review_completed")] == ["FAIL", "PASS"]
     assert result["last_review"]["resumed"] is True and result["last_review"]["clarified"] is False
@@ -341,7 +341,7 @@ def test_warm_resume_degrades_once_to_cold_review(
     assert result["state"] == "ready_for_final_review" and result["last_error"] is None
     reviewers = [c for c in calls if c["role"] == "reviewer"]
     assert [c["resume"] for c in reviewers] == [None, "review-session-1", None]
-    assert "## Prior Round Blocking Findings" in reviewers[2]["prompt"]
+    assert "## Prior Blocking Findings" in reviewers[2]["prompt"]
     assert [e["resuming"] for e in _typed(events, "review_started")] == [False, True, False]
     assert [e["round_index"] for e in _typed(events, "review_started")] == [2, 4, 4]
     assert result["last_review"]["resumed"] is False

@@ -1,14 +1,20 @@
-"""Pure-stdlib helpers for incremental fix diffs, warm re-review prompts, and trailer clarification."""
+"""Pure-stdlib helpers for incremental fix diffs, warm re-review routing, and trailer clarification."""
 
 from __future__ import annotations
 
 import difflib
-import re
 from pathlib import Path
 from typing import Any
 
-from .core import RelayError
+from .core import (
+    RelayError,
+    build_prior_review_block as build_prior_review_block,
+    build_rereview_prompt,
+    extract_blocking_findings as extract_blocking_findings,
+)
 from .policy import git_diff_excerpt
+
+build_warm_rereview_prompt = build_rereview_prompt
 
 DEGRADABLE_ERROR_SUFFIXES = (
     "_session_mismatch",
@@ -20,51 +26,6 @@ DEGRADABLE_ERROR_SUFFIXES = (
     "_model_unavailable",
 )
 DEGRADABLE_ERROR_CODES = frozenset({"process_spawn_failed"})
-
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
-# Severity must start the line (after bullet/number/bold markers) so prose like "no P0/P1 issues" never matches.
-_BLOCKING_LINE_RE = re.compile(
-    r"^\s*(?:[-*+>]|\d+[.)])?\s*(?:\*{0,2}|__)?\[?(?:\*{0,2}|__)?\[?"
-    r"(P[012]|BLOCKER|HIGH|MEDIUM)(?![A-Za-z0-9_-])",
-    re.IGNORECASE,
-)
-
-
-def _fence_block(text: str, lang: str = "") -> str:
-    # Fence must be longer than any backtick run inside so embedded ``` cannot break out.
-    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return f"{fence}{lang}\n{text}\n{fence}"
-
-
-def _unfenced_lines(text: str) -> list[str]:
-    lines: list[str] = []
-    fence_char = ""
-    fence_len = 0
-    for line in (text or "").splitlines():
-        fm = _FENCE_RE.match(line)
-        if fm:
-            run = fm.group(1)
-            if not fence_char:
-                fence_char, fence_len = run[0], len(run)
-                continue
-            if run[0] == fence_char and len(run) >= fence_len and not line.strip().strip(run[0]):
-                fence_char, fence_len = "", 0
-            continue
-        if not fence_char:
-            lines.append(line)
-    return lines
-
-
-def extract_blocking_findings(text: str) -> list[str]:
-    """Return unfenced lines that lead with a blocking severity (P0/P1/P2/BLOCKER/HIGH/MEDIUM)."""
-    findings: list[str] = []
-    for line in _unfenced_lines(text):
-        if _BLOCKING_LINE_RE.match(line):
-            stripped = line.strip()
-            if stripped not in findings:
-                findings.append(stripped)
-    return findings
 
 
 def capture_text_files(cwd: Path, rel_paths: list[str], *, max_file_bytes: int = 512_000) -> dict[str, str]:
@@ -111,70 +72,16 @@ def build_incremental_fix_diff(
             continue
         chunks.extend(
             difflib.unified_diff(
-                before.splitlines(keepends=True), after.splitlines(keepends=True),
-                fromfile=f"a/{rel}", tofile=f"b/{rel}",
+                before.splitlines(keepends=True),
+                after.splitlines(keepends=True),
+                fromfile=f"a/{rel}",
+                tofile=f"b/{rel}",
             )
         )
     diff = "".join(chunks)
     if not diff.strip():
         return git_diff_excerpt(cwd, touched_after, max_chars=max_chars, base_head=base_head)
     return diff[:max_chars]
-
-
-def build_prior_review_block(
-    prior_findings: list[str],
-    *,
-    fix_summary: str = "",
-    fix_diff: str = "",
-    verify_summary: str = "",
-) -> str:
-    """Checklist of prior blocking findings plus fix evidence and the anti-goalpost-shifting contract."""
-    checklist = "\n".join(f"- [ ] {finding}" for finding in prior_findings) or "- (none extracted)"
-    sections = [
-        "## Prior Round Blocking Findings (re-verify each against the current files)",
-        checklist,
-    ]
-    if fix_summary.strip():
-        sections += ["## Fix Summary (from the worker)", _fence_block(fix_summary.strip())]
-    if fix_diff.strip():
-        sections += ["## Incremental Fix Diff (fix-round changes only)", _fence_block(fix_diff.strip(), "diff")]
-    if verify_summary.strip():
-        sections += ["## Updated Verification Summary", verify_summary.strip()]
-    sections.append(
-        "## Anti-Goalpost-Shifting Contract (strict)\n"
-        "Report `REVIEW_VERDICT: FAIL` ONLY for (a) a prior blocking finding above that is still unresolved, or "
-        "(b) a NEW P0/P1 regression introduced by the fix diff. Do NOT move the goalposts: a pre-existing P2 that "
-        "you did not report in the prior round must be downgraded to P3 (advisory) and must NOT block PASS. "
-        "For every prior finding state `resolved` or `unresolved` with `file:line` evidence."
-    )
-    return "\n\n".join(sections) + "\n\n"
-
-
-def build_warm_rereview_prompt(
-    prior_findings: list[str],
-    *,
-    fix_summary: str = "",
-    fix_diff: str = "",
-    verify_summary: str = "",
-    deny_globs: list[str] | None = None,
-    round_index: int = 2,
-) -> str:
-    """Compact warm re-review prompt for resuming the prior reviewer session."""
-    deny_txt = f"\n- Strictly forbidden paths (do not read): {', '.join(deny_globs)}" if deny_globs else ""
-    return (
-        f"[relaypass review round {round_index} — warm re-review of prior blocking findings]\n\n"
-        "You are the same independent reviewer continuing your previous review session. "
-        "Do NOT edit, create, or delete any files and do NOT run git commit/checkout/reset."
-        f"{deny_txt}\n\n"
-        f"{build_prior_review_block(prior_findings, fix_summary=fix_summary, fix_diff=fix_diff, verify_summary=verify_summary)}"
-        "## Required Review Format\n"
-        "Re-check only the items above plus the fix diff for regressions. "
-        "End your final message with these exact lines:\n"
-        "REVIEW_VERDICT: PASS | FAIL | NEED_INPUT | BLOCKED\n"
-        "REVIEW_SUMMARY: <concise 1-3 line verdict summary>\n"
-        "RELAY_QUESTION: <required only if NEED_INPUT>\n"
-        "RELAY_REASON: <required only if BLOCKED>\n"
-    )
 
 
 def build_clarify_trailer_prompt(deny_globs: list[str] | None = None) -> str:

@@ -73,12 +73,16 @@ _FIELD_RE = re.compile(
 )
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _HORIZONTAL_RULE_RE = re.compile(r"^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$")
+_SEVERITIES_PAT = r"(P0|P1|P2|P3|BLOCKER|HIGH|MEDIUM|LOW)"
 _FINDING_LINE_RE = re.compile(
-    r"^\s*[-*+]\s+(?:\*\*|__)?\[?\s*(P0|P1|P2|P3|BLOCKER|HIGH|MEDIUM|LOW)\s*\]?(?:\*\*|__)?(?![A-Za-z0-9])",
+    rf"^\s*(?:"
+    rf"(?:[-*+>]|\d+[.)])\s+(?:\*\*|__)?\[?\s*{_SEVERITIES_PAT}\s*\]?(?:\*\*|__)?(?![A-Za-z0-9_-])"
+    rf"|(?:\*\*|__)?(?:\[\s*{_SEVERITIES_PAT}\s*\]|{_SEVERITIES_PAT}(?:\*\*|__)?\s*(?:[:：—]|-\s))"
+    rf")",
     re.IGNORECASE,
 )
 _LEADING_SEVERITY_RE = re.compile(
-    r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?\[?\s*(P0|P1|P2|P3|BLOCKER|HIGH|MEDIUM|LOW)(?![A-Za-z0-9])",
+    rf"^\s*(?:(?:[-*+>]|\d+[.)])\s+)?(?:\*\*|__)?\[?\s*{_SEVERITIES_PAT}(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 _BLOCKING_SEVERITIES = frozenset({"P0", "P1", "P2", "BLOCKER", "HIGH", "MEDIUM"})
@@ -201,11 +205,16 @@ def extract_findings(text: str) -> list[str]:
 def extract_blocking_findings(text_or_findings: str | list[str]) -> list[str]:
     """Keep only blocking severities; P3/LOW advisories (and fenced spoofs) are always excluded."""
     findings = extract_findings(text_or_findings) if isinstance(text_or_findings, str) else list(text_or_findings)
-    return [line.strip() for line in findings if _severity_of(line) in _BLOCKING_SEVERITIES]
+    out: list[str] = []
+    for line in findings:
+        stripped = line.strip()
+        if _severity_of(stripped) in _BLOCKING_SEVERITIES and stripped not in out:
+            out.append(stripped)
+    return out
 
 
 def _strip_bullet(line: str) -> str:
-    return re.sub(r"^\s*[-*+]\s+", "", line).strip()
+    return re.sub(r"^\s*(?:[-*+>]|\d+[.)])\s+", "", line).strip()
 
 
 def build_prior_review_block(
@@ -259,7 +268,7 @@ def build_rereview_prompt(
         f"[relaypass warm re-review round {round_index} — resumed read-only review]\n\n"
         "You are the same reviewer resuming this review session. Do NOT re-audit the full change cold; "
         "verify only the prior blocking findings and any regression introduced by the latest fix.\n"
-        "Do NOT edit, create, or delete any files and do NOT run git commit/checkout/reset.\n"
+        "Do NOT edit, create, or delete any files and do NOT run git commit/checkout/reset."
         f"{deny_txt}\n\n"
         f"{prior_block}\n\n"
         "## Required Review Format\n"
