@@ -20,6 +20,7 @@ from .policy import (
     filter_peer_delta,
     remove_worktree,
 )
+from .policy_content import validate_content_gate_args
 from .runner_common import (
     TERMINAL_STATES,
     PhaseEventCallback,
@@ -73,6 +74,9 @@ def _new_job(
     reviewer_model: str | None,
     reviewer_effort: str | None,
     max_fix_rounds: int | None,
+    max_files_changed: int | None,
+    max_diff_lines: int | None,
+    block_secrets: bool,
 ) -> dict[str, Any]:
     return {
         "job_id": jid,
@@ -105,6 +109,9 @@ def _new_job(
         "reviewer_model": reviewer_model,
         "reviewer_effort": reviewer_effort,
         "max_fix_rounds": max_fix_rounds,
+        "max_files_changed": max_files_changed,
+        "max_diff_lines": max_diff_lines,
+        "block_secrets": bool(block_secrets),
         "brief": brief.strip(),
         "native_session_id": None,
         "initial_snapshot": before.to_dict(),
@@ -159,6 +166,10 @@ def _start_gate(
         forbid_commit=job["forbid_commit"],
         allow_non_git=job["allow_non_git"],
         touched_override=touched,
+        cwd=exec_cwd,
+        max_files_changed=job.get("max_files_changed"),
+        max_diff_lines=job.get("max_diff_lines"),
+        block_secrets=bool(job.get("block_secrets", False)),
     )
 
 
@@ -280,8 +291,10 @@ def start_job(
     reviewer_model: str | None = None,
     reviewer_effort: str | None = None,
     max_fix_rounds: int | None = None,
+    max_files_changed: int | None = None, max_diff_lines: int | None = None, block_secrets: bool = False,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
+    validate_content_gate_args(max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets)
     if not backend:
         raise RelayError(
             "backend_required",
@@ -355,6 +368,7 @@ def start_job(
             reviewer_model=reviewer_model,
             reviewer_effort=reviewer_effort,
             max_fix_rounds=max_fix_rounds,
+            max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets,
         )
         store.create_job(job)
         job_created = True
@@ -411,6 +425,11 @@ def _reply_gate(
         forbid_commit=job["forbid_commit"],
         allow_non_git=job["allow_non_git"],
         touched_override=cumulative,
+        cwd=exec_cwd,
+        content_base_head=init_snap.head,
+        max_files_changed=job.get("max_files_changed"),
+        max_diff_lines=job.get("max_diff_lines"),
+        block_secrets=bool(job.get("block_secrets", False)),
     )
     return gate, cumulative
 

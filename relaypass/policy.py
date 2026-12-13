@@ -6,8 +6,7 @@ import fnmatch
 import hashlib
 import os
 import re
-import subprocess
-import time
+import subprocess as subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
@@ -15,8 +14,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .core import RelayError
+from .policy_content import evaluate_content_gates
+from .policy_verify import (
+    VerifyResult as VerifyResult,
+    _git as _git,
+    _git_head as _git_head,
+    _git_raw as _git_raw,
+    _is_git_repo as _is_git_repo,
+    _norm_rel as _norm_rel,
+    committed_files_between as committed_files_between,
+    export_worktree_patch as _export_verified_worktree_patch,
+    format_verify_failure as format_verify_failure,
+    git_diff_excerpt as _git_diff_excerpt,
+    run_verify_commands as _run_verify_commands,
+)
 from .policy_worktree import (
-    _empty_tree_hash as _empty_tree_hash, _force_rm_readonly as _force_rm_readonly, _git_index_entries as _git_index_entries, _in_git_head as _in_git_head, _normalize_new_file_header as _normalize_new_file_header, _parent_within_cwd as _parent_within_cwd, _restore_index_entries as _restore_index_entries, _restore_pre_dirty_index as _restore_pre_dirty_index, backup_pre_dirty_files as backup_pre_dirty_files, create_worktree as create_worktree, export_worktree_patch as _export_worktree_patch, remove_worktree as remove_worktree, revert_touched_files as revert_touched_files,
+    _empty_tree_hash as _empty_tree_hash, _force_rm_readonly as _force_rm_readonly, _git_index_entries as _git_index_entries, _in_git_head as _in_git_head, _normalize_new_file_header as _normalize_new_file_header, _parent_within_cwd as _parent_within_cwd, _restore_index_entries as _restore_index_entries, _restore_pre_dirty_index as _restore_pre_dirty_index, backup_pre_dirty_files as backup_pre_dirty_files, create_worktree as create_worktree, remove_worktree as remove_worktree, revert_touched_files as revert_touched_files,
 )
 from .process import _WinJobObject, terminate_tree
 
@@ -37,77 +50,6 @@ def _sha256_file(path: Path) -> str | None:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def _norm_rel(path: str) -> str:
-    s = path.replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.lstrip("/")
-
-
-_READONLY_GIT_COMMANDS = frozenset({"cat-file", "diff", "log", "ls-files", "ls-tree", "rev-parse", "show", "status"})
-
-
-def _git_lock_args(args: tuple[str, ...]) -> tuple[str, ...]:
-    command = next((arg for arg in args if not arg.startswith("-")), "")
-    return ("--no-optional-locks",) if command in _READONLY_GIT_COMMANDS else ()
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(
-            ["git", "-C", str(cwd), *_git_lock_args(args), *args], capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RelayError("git_timeout", f"git {' '.join(args)} timed out after 30s") from exc
-
-
-def _git_raw(cwd: Path, *args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-    # Byte-exact output: text mode would translate CRLF inside patch bodies and corrupt them.
-    try:
-        return subprocess.run(
-            ["git", "-C", str(cwd), *_git_lock_args(args), *args], capture_output=True, timeout=30, input=input
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RelayError("git_timeout", f"git {' '.join(args)} timed out after 30s") from exc
-
-
-def _is_git_repo(cwd: Path) -> bool:
-    r = _git(cwd, "rev-parse", "--is-inside-work-tree")
-    return r.returncode == 0 and r.stdout.strip().lower() == "true"
-
-
-def _git_head(cwd: Path) -> str | None:
-    r = _git(cwd, "rev-parse", "HEAD")
-    return r.stdout.strip() if r.returncode == 0 else None
-
-
-def committed_files_between(cwd: Path, base_head: str, current_head: str) -> list[str]:
-    r = _git(cwd, "diff", "--name-status", "-z", base_head, current_head)
-    if r.returncode != 0:
-        raise RelayError("git_diff_failed", f"git committed-change diff failed: {r.stderr.strip()}")
-    tokens = r.stdout.split("\0")
-    files: set[str] = set()
-    i = 0
-    while i < len(tokens):
-        status = tokens[i]
-        i += 1
-        if not status:
-            continue
-        if i >= len(tokens):
-            break
-        old_rel = _norm_rel(tokens[i])
-        i += 1
-        if old_rel:
-            files.add(old_rel)
-        if status[0] in ("R", "C") and i < len(tokens):
-            new_rel = _norm_rel(tokens[i])
-            i += 1
-            if new_rel:
-                files.add(new_rel)
-    return sorted(files)
 
 
 IGNORED_UNTRACKED_CACHE_GLOBS = (
@@ -476,6 +418,11 @@ def evaluate_gate(
     allow_non_git: bool = False,
     ignore_peer_globs: list[str] | None = None,
     touched_override: list[str] | None = None,
+    cwd: Path | None = None,
+    max_files_changed: int | None = None,
+    max_diff_lines: int | None = None,
+    block_secrets: bool = False,
+    content_base_head: str | None = None,
 ) -> GateResult:
     """Enforce mechanical post-round invariants."""
     violations: list[str] = []
@@ -530,6 +477,15 @@ def evaluate_gate(
                 violations.append(f"Modified forbidden path: {path}")
             elif allow and not matches_any(path, allow):
                 violations.append(f"Modified path outside --allow whitelist: {path}")
+        if max_files_changed is not None or max_diff_lines is not None or block_secrets:
+            violations.extend(evaluate_content_gates(
+                cwd,
+                touched,
+                base_head=before.head if content_base_head is None else content_base_head,
+                max_files_changed=max_files_changed,
+                max_diff_lines=max_diff_lines,
+                block_secrets=block_secrets,
+            ))
 
     return GateResult(
         passed=not violations,
@@ -543,132 +499,19 @@ def evaluate_gate(
 def git_diff_excerpt(
     cwd: Path, touched_files: list[str], *, max_chars: int = 16000, base_head: str | None = None
 ) -> str:
-    """Build a compact diff covering both staged and unstaged tracked changes plus new untracked files."""
-    if not _is_git_repo(cwd) or not touched_files:
-        return ""
-    parts: list[str] = []
-    base = base_head or _git_head(cwd)
-    diff_args = ("diff", base, "--", *touched_files) if base else ("diff", "--", *touched_files)
-    r = _git(cwd, "--literal-pathspecs", *diff_args)
-    if r.returncode == 0 and r.stdout.strip():
-        parts.append(r.stdout.strip())
-    # Include newly created untracked files so reviewers can inspect them too.
-    r_un = _git(
-        cwd, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", *touched_files
+    return _git_diff_excerpt(
+        cwd, touched_files, max_chars=max_chars, base_head=base_head,
+        git=_git, git_head=_git_head, is_git_repo=_is_git_repo,
     )
-    if r_un.returncode == 0:
-        for rel in r_un.stdout.split("\0"):
-            if not rel:
-                continue
-            fp = cwd / rel
-            norm = _norm_rel(rel)
-            if fp.is_symlink():
-                parts.append(f"--- /dev/null\n+++ b/{norm}\n@@ new symlink @@\n+<symlink>")
-            elif fp.is_file() and fp.stat().st_size <= 64 * 1024:
-                body = fp.read_text(encoding="utf-8", errors="replace")
-                lines = "\n".join(f"+{ln}" for ln in body.splitlines()[:120])
-                parts.append(f"--- /dev/null\n+++ b/{norm}\n@@ new file @@\n{lines}")
-    combined = "\n\n".join(parts)
-    if len(combined) > max_chars:
-        return combined[:max_chars] + "\n... [diff truncated; inspect files directly] ..."
-    return combined
-
-
-@dataclass
-class VerifyResult:
-    passed: bool
-    results: list[dict[str, Any]] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 def run_verify_commands(cwd: Path, cmds: list[str], *, timeout: int = 300) -> VerifyResult:
-    """Execute verification commands locally before spending independent reviewer credits."""
-    results: list[dict[str, Any]] = []
-    all_passed = True
-    for cmd in cmds:
-        t0 = time.perf_counter()
-        timed_out = False
-        kwargs: dict[str, Any] = {"cwd": str(cwd), "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            kwargs["start_new_session"] = True
-        job: _WinJobObject | None = _WinJobObject()
-        assert job is not None
-        try:
-            proc = subprocess.Popen(cmd, shell=True, **kwargs)
-        except BaseException:
-            job.close()
-            raise
-        if not job.assign(proc.pid):
-            job.close()
-            job = None  # fall back to taskkill/killpg tree cleanup
-        try:
-            try:
-                out_b, err_b = proc.communicate(timeout=timeout)
-                exit_code = proc.returncode
-                out_tail = (out_b or b"").decode("utf-8", errors="replace")[-4000:]
-                err_tail = (err_b or b"").decode("utf-8", errors="replace")[-4000:]
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                exit_code = -1
-                # Kill the whole tree (shell + grandchildren) before draining pipes,
-                # even when the direct shell already exited.
-                if job is not None:
-                    job.terminate()
-                    if os.name == "nt":
-                        terminate_tree(proc)
-                else:
-                    terminate_tree(proc)
-                try:
-                    out_b, err_b = proc.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    out_b, err_b = b"", b""
-                out_tail = (out_b or b"").decode("utf-8", errors="replace")[-4000:]
-                err_tail = f"Timed out after {timeout}s"
-            except BaseException:
-                if job is not None:
-                    job.terminate()
-                else:
-                    terminate_tree(proc)
-                raise
-        finally:
-            if job is not None:
-                job.close()
-        duration_ms = int(round((time.perf_counter() - t0) * 1000))
-        ok = (exit_code == 0) and not timed_out
-        if not ok:
-            all_passed = False
-        results.append({
-            "command": cmd,
-            "passed": ok,
-            "exit_code": exit_code,
-            "timed_out": timed_out,
-            "duration_ms": duration_ms,
-            "stdout_tail": out_tail.strip(),
-            "stderr_tail": err_tail.strip(),
-        })
-    return VerifyResult(passed=all_passed, results=results)
-
-
-def format_verify_failure(vr: VerifyResult) -> str:
-    """Render concise failing verification command outputs for worker auto-fix feedback."""
-    blocks: list[str] = []
-    for item in vr.results:
-        if item.get("passed"):
-            continue
-        lines = [f"Command: `{item['command']}` (exit_code={item['exit_code']}, timed_out={item['timed_out']})"]
-        if item.get("stdout_tail"):
-            lines.append("STDOUT:\n" + item["stdout_tail"][-2000:])
-        if item.get("stderr_tail"):
-            lines.append("STDERR:\n" + item["stderr_tail"][-2000:])
-        blocks.append("\n".join(lines))
-    return "\n\n---\n\n".join(blocks)
+    return _run_verify_commands(
+        cwd, cmds, timeout=timeout, job_factory=_WinJobObject, tree_terminator=terminate_tree
+    )
 
 
 def export_worktree_patch(
     cwd: Path, touched_files: list[str], patch_path: Path, *, base_head: str | None = None
 ) -> str | None:
-    return _export_worktree_patch(cwd, touched_files, patch_path, base_head=base_head, git_raw=_git_raw)
+    return _export_verified_worktree_patch(cwd, touched_files, patch_path, base_head=base_head, git_raw=_git_raw)
