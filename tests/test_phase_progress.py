@@ -195,7 +195,8 @@ def test_review_job_emits_review_phases(tmp_path: Path, monkeypatch: pytest.Monk
     reviewed = runner_mod.review_job(store, job_id=jid, reviewer_backend="fake", quiet=True, on_event=events.append)
     assert reviewed["state"] == "ready_for_final_review"
     assert _without_ts(events) == [
-        {"event": "review_started", "job_id": jid, "round_index": 2, "backend": "fake", "model": "fake-reviewer"},
+        {"event": "review_started", "job_id": jid, "round_index": 2, "backend": "fake", "model": "fake-reviewer",
+         "resuming": False},
         {"event": "gate_checked", "job_id": jid, "round_index": 2, "role": "reviewer", "passed": True,
          "touched_count": 0, "violations_count": 0},
         {"event": "review_completed", "job_id": jid, "round_index": 2, "backend": "fake", "model": "fake-reviewer",

@@ -235,6 +235,8 @@ def review_job(
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
+    resume_reviewer: bool | None = None,
+    fix_diff_excerpt: str | None = None,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_cycle()
@@ -249,6 +251,8 @@ def review_job(
         quiet=quiet,
         timeout=timeout,
         binary=binary,
+        resume_reviewer=resume_reviewer,
+        fix_diff_excerpt=fix_diff_excerpt,
         on_event=on_event,
     )
 
@@ -289,6 +293,7 @@ def run_cycle(
     max_files_changed: int | None = None,
     max_diff_lines: int | None = None,
     block_secrets: bool = False,
+    resume_reviewer: bool | None = None,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_cycle()
@@ -328,6 +333,7 @@ def run_cycle(
         max_files_changed=max_files_changed,
         max_diff_lines=max_diff_lines,
         block_secrets=block_secrets,
+        resume_reviewer=resume_reviewer,
         on_event=on_event,
     )
 
