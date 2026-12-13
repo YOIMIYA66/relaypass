@@ -40,9 +40,12 @@ def list_job_resources(store: JobStore) -> list[dict[str, str]]:
 
 def read_job_resource(store: JobStore, uri: str) -> dict[str, Any]:
     job_id, is_report = _parse_resource_uri(uri)
-    if is_report:
-        report = generate_job_report(store, job_id, fmt="markdown", output_path=None)
-        return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": report["content"]}]}
-    job = store.load_job(job_id)
+    try:
+        if is_report:
+            report = generate_job_report(store, job_id, fmt="markdown", output_path=None)
+            return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": report["content"]}]}
+        job = store.load_job(job_id)
+    except ValueError as exc:
+        raise RelayError("corrupt_job", f"Job {job_id!r} data is corrupt: {exc}") from exc
     text = json.dumps(job, ensure_ascii=False, indent=2)
     return {"contents": [{"uri": uri, "mimeType": "application/json", "text": text}]}

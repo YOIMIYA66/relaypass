@@ -240,7 +240,7 @@ relaypass prune --keep-last 50 --older-than-days 30
 
 ## MCP Server & Audit Reports
 
-Run the zero-dependency stdio MCP server to expose all 13 relaypass tools over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). A generic MCP client configuration is:
+Run the zero-dependency stdio MCP server to expose all 14 relaypass tools plus `resources/list` / `resources/read` (`relaypass://job/<job_id>` and `/report`) over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
 
 ```json
 {
@@ -259,6 +259,11 @@ Stdout is reserved for MCP messages. Generate a persisted job's standalone Markd
 relaypass report <job_id>
 relaypass report <job_id> --format html --output report.html
 # Use --raw for unwrapped stdout, --no-patch to omit changes.patch.
+
+# Inspect or prune persisted flow checkpoints:
+relaypass flows list --pretty
+relaypass flows show <flow_id> --pretty
+relaypass flows prune --keep-last 20 --dry-run --pretty
 ```
 
 ---
@@ -294,7 +299,7 @@ Plugin discovery is lazy, and plugin names cannot shadow built-in official adapt
 
 ## Guardrailed Python Workflow API
 
-`relaypass.flow` composes the same native sessions and mechanical gates from Python, with typed step results, bounded parallel fan-out, read-only synthesis, optional gate-failure auto-revert, and Mermaid tracing:
+`relaypass.flow` composes the same native sessions and mechanical gates from Python, with typed step results, bounded parallel fan-out, read-only synthesis, optional gate-failure auto-revert, atomic checkpoints, event streaming, and Mermaid tracing (see [Flow Guide](docs/FLOW.md) and [`examples/flow_resume.py`](examples/flow_resume.py)):
 
 ```python
 import sys

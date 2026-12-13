@@ -2,7 +2,8 @@
 
 `relaypass mcp` serves relaypass as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
 It exposes the same gated job operations as the CLI — probe, doctor, start, reply, review, cycle, status, jobs,
-apply, accept, revert, cancel, prune — as MCP tools, with no extra dependencies beyond the `relaypass` package.
+apply, accept, revert, cancel, prune, report — as MCP tools, plus persisted jobs and Markdown audit reports as MCP
+resources, with no extra dependencies beyond the `relaypass` package.
 
 The server is a plain JSON-RPC 2.0 loop: it never calls a vendor API directly, it only drives the official
 headless CLIs already installed on the machine, and every job still passes through relaypass mechanical gates.
@@ -87,10 +88,12 @@ non-default slot budget or a named configuration profile.
 
 | Method | Behavior |
 | --- | --- |
-| `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false` and `serverInfo` with the server name and relaypass version. |
+| `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, and `serverInfo` with the server name and relaypass version. |
 | `ping` | Returns an empty result. |
-| `tools/list` | Returns the 13 tool definitions with their JSON Schema `inputSchema`. |
+| `tools/list` | Returns the 14 tool definitions with their JSON Schema `inputSchema`. |
 | `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. |
+| `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` resources (`application/json`). |
+| `resources/read` | Reads `relaypass://job/<job_id>` (`application/json`) or `relaypass://job/<job_id>/report` (`text/markdown`). |
 
 Notifications (requests without an `id`) are accepted and answered with nothing, as JSON-RPC requires.
 
@@ -107,7 +110,7 @@ framing; the transport loop keeps running.
 
 ## Tools
 
-`tools/list` returns these 13 tools. Arguments marked **required** must be supplied; every other argument is optional
+`tools/list` returns these 14 tools. Arguments marked **required** must be supplied; every other argument is optional
 and falls back to the listed default. Model overrides are passed straight through to the backend CLI, so use whatever
 model identifier that CLI accepts (written as `<model>` below).
 
@@ -126,6 +129,7 @@ model identifier that CLI accepts (written as `<model>` below).
 | `relaypass_revert` | `job_id` | `reason` | Safely revert every file a job touched. |
 | `relaypass_cancel` | `job_id` | `reason`, `keep_worktree` (default `false`) | Cancel a job and optionally keep its isolated worktree. |
 | `relaypass_prune` | – | `keep_last`, `older_than_days`, `dry_run` (default `false`) | Clean up old terminal job directories that are provably idle. |
+| `relaypass_report` | `job_id` | `format` (`markdown`/`html`, default `markdown`), `include_patch` (default `true`), `max_patch_bytes` (default `200000`, minimum `1`) | Render a persisted job as an inline Markdown or offline single-file HTML5 audit report. |
 
 A successful `tools/call` returns `isError: false`, a single `content` item whose `text` is the compact JSON payload,
 and the same payload again in `structuredContent`.
@@ -156,6 +160,11 @@ Argument validation is fail-closed: an unknown argument, a wrong JSON type, a va
 - **State directory is the blast radius.** Job records, prompts, patches, and worktrees live under `--state-dir`; use a
   dedicated directory, and prefer `worktree: true` for jobs that write files.
 
-## Coming in 1.1.0
+## Resources
 
-A `relaypass_report` tool and `resources/*` (job artifacts exposed as MCP resources) are planned for 1.1.0.
+`resources/list` returns up to 50 recent persisted jobs as MCP resources (`relaypass://job/<job_id>`, MIME type `application/json`). `resources/read` serves:
+
+- `relaypass://job/<job_id>` — persisted `job.json` (`application/json`)
+- `relaypass://job/<job_id>/report` — standalone Markdown audit report (`text/markdown`)
+
+Resource URIs validate `<job_id>` strictly against `JOB_ID_RE`; invalid URIs, traversal attempts, missing jobs, or corrupt job files return JSON-RPC error `-32602`.

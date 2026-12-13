@@ -240,7 +240,7 @@ relaypass prune --keep-last 50 --older-than-days 30
 
 ## MCP 服务与审计报告
 
-零依赖 `relaypass mcp` 通过 stdio 提供全部 13 个工具，支持 NDJSON 与 `Content-Length` JSON-RPC 2.0 帧；stdout 仅用于协议消息。通用 MCP 客户端配置示例：
+零依赖 `relaypass mcp` 通过 stdio 提供全部 14 个工具以及 `resources/list` / `resources/read`（`relaypass://job/<job_id>` 与 `/report`），支持 NDJSON 与 `Content-Length` JSON-RPC 2.0 帧；stdout 仅用于协议消息。详见 [MCP 使用指南](docs/MCP.md) 与 [`examples/mcp/`](examples/mcp/)。通用 MCP 客户端配置示例：
 
 ```json
 {
@@ -259,6 +259,11 @@ relaypass prune --keep-last 50 --older-than-days 30
 relaypass report <job_id>
 relaypass report <job_id> --format html --output report.html
 # --raw 直接输出正文；--no-patch 省略 changes.patch。
+
+# 管理持久化的 flow 检查点：
+relaypass flows list --pretty
+relaypass flows show <flow_id> --pretty
+relaypass flows prune --keep-last 20 --dry-run --pretty
 ```
 
 ## 带护栏的 Python 工作流 API
@@ -290,7 +295,7 @@ with flow(
     print(ctx.to_mermaid())
 ```
 
-`flow_id` 启用原子 DAG 检查点，`event_stream` 输出结构化 NDJSON 事件。使用 `flow("<repo>", resume_from="implementation-options", event_stream=sys.stderr)` 可跳过已成功阶段并续跑；`ansi_progress=True` 可选启用 TTY 进度显示。
+`flow_id` 启用原子 DAG 检查点，`event_stream` 输出结构化 NDJSON 事件。使用 `flow("<repo>", resume_from="implementation-options", event_stream=sys.stderr)` 可跳过已成功阶段并续跑；`ansi_progress=True` 可选启用 TTY 进度显示。详见 [Flow 使用指南](docs/FLOW.md) 与离线示例 [`examples/flow_resume.py`](examples/flow_resume.py)。
 
 每个 `AgentSpec` 都携带 allow/deny/audit/git/verify 护栏。多个 writer 共享一个工作区时，`parallel()` 会强制要求所有 writer 设置 `worktree=True`；`synthesize()` 会强制投票者与综合者均为 `readonly`。`StepResult` 支持原生会话 `reply()`、可选 `review()`、`accept()` 与 `revert()`，`FlowContext.summary()` 则汇总门禁与耗时。
 

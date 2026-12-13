@@ -73,17 +73,24 @@ def list_flows(store: JobStore, *, limit: int = 30) -> dict[str, Any]:
                 "updated_at": checkpoint.get("updated_at"),
                 "completed_stages": len(checkpoint["completed_stages"]),
                 "steps": len(entries),
-                "all_gates_passed": all(bool(entry.get("gate_passed")) for entry in entries if isinstance(entry, dict)),
+                "all_gates_passed": all(isinstance(entry, dict) and bool(entry.get("gate_passed")) for entry in entries),
             }
         )
     return {"flows": flows, "skipped": skipped}
 
 
 def show_flow(store: JobStore, flow_id: str) -> dict[str, Any]:
-    checkpoint = load_flow_checkpoint(store.root, validate_flow_id(flow_id))
+    validated = validate_flow_id(flow_id)
+    flows_dir = _flows_dir(store)
+    entry = flows_dir / validated
+    if _is_link_or_junction(entry):
+        raise RelayError("unsafe_flow_path", f"Refusing to access linked flow checkpoint: {entry}")
+    if entry.exists() and entry.resolve(strict=True).parent != flows_dir.resolve(strict=True):
+        raise RelayError("unsafe_flow_path", f"Flow checkpoint escapes {flows_dir}: {entry}")
+    checkpoint = load_flow_checkpoint(store.root, validated)
     return {
         **checkpoint,
-        "resume_hint": f'flow({checkpoint.get("cwd") or ""}, resume_from="{flow_id}")',
+        "resume_hint": f'flow({checkpoint.get("cwd") or ""}, resume_from="{validated}")',
     }
 
 
@@ -153,7 +160,7 @@ def prune_flows(
         deleted.append(flow_id)
     result: dict[str, Any] = {
         "deleted": deleted,
-        "kept": len(candidates) - len(selected) + (0 if dry_run else len(selected) - len(deleted)),
+        "kept": len(candidates) - len(selected),
         "dry_run": bool(dry_run),
     }
     if dry_run:

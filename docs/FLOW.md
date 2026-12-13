@@ -187,6 +187,18 @@ With `ansi_progress=True` the stream receives single-line progress instead of ND
 TTY, `NO_COLOR` is unset, and `TERM` is not `dumb`. Each event rewrites one line as
 `[relaypass] <event> <stage>`; only `flow_completed` and `step_failed` terminate the line.
 
+## Managing checkpoints from the CLI
+
+Inspect or clean persisted flow checkpoints under `<state-dir>/flows/` with `relaypass flows`:
+
+```bash
+relaypass flows list --limit 20 --pretty
+relaypass flows show <flow_id> --pretty
+relaypass flows prune --keep-last 20 --older-than-days 7 --dry-run --pretty
+```
+
+`flows prune` is fail-closed: it refuses symlinks or paths escaping `<state-dir>/flows/` and requires at least one of `--keep-last` or `--older-than-days`.
+
 ## Runnable example
 
 [`examples/flow_resume.py`](../examples/flow_resume.py) runs fully offline against the built-in `fake` backend: a
