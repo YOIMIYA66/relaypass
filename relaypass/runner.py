@@ -39,6 +39,7 @@ from .policy import (
 )
 from .runner_common import (
     TERMINAL_STATES,
+    PhaseEventCallback,
     _compact_payload as _compact_payload,
     _finalize_cancel_if_requested as _common_finalize_cancel,
     _finish_cancellation as _finish_cancellation,
@@ -165,6 +166,7 @@ def start_job(
     reviewer_model: str | None = None,
     reviewer_effort: str | None = None,
     max_fix_rounds: int | None = None,
+    on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_worker()
     return _runner_worker.start_job(
@@ -195,6 +197,7 @@ def start_job(
         reviewer_model=reviewer_model,
         reviewer_effort=reviewer_effort,
         max_fix_rounds=max_fix_rounds,
+        on_event=on_event,
     )
 
 
@@ -206,10 +209,11 @@ def reply_job(
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
+    on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_worker()
     return _runner_worker.reply_job(
-        store, job_id=job_id, message=message, quiet=quiet, timeout=timeout, binary=binary
+        store, job_id=job_id, message=message, quiet=quiet, timeout=timeout, binary=binary, on_event=on_event
     )
 
 
@@ -225,6 +229,7 @@ def review_job(
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
+    on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_cycle()
     return _review_job_impl(
@@ -238,6 +243,7 @@ def review_job(
         quiet=quiet,
         timeout=timeout,
         binary=binary,
+        on_event=on_event,
     )
 
 
@@ -274,6 +280,7 @@ def run_cycle(
     max_model_request_retries: int | None = None,
     max_credits: float | None = None,
     max_cost_usd: float | None = None,
+    on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     _bind_cycle()
     _forward(_runner_cycle, ("start_job", "reply_job", "review_job"))
@@ -309,6 +316,7 @@ def run_cycle(
         max_model_request_retries=max_model_request_retries,
         max_credits=max_credits,
         max_cost_usd=max_cost_usd,
+        on_event=on_event,
     )
 
 

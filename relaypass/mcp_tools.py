@@ -31,10 +31,17 @@ from .store import JobStore
 
 # (JSON Schema type, description, optional constraints such as enum/default/minimum)
 Property = tuple[Any, ...]
-Handler = Callable[[JobStore, dict[str, Any]], dict[str, Any]]
+Handler = Callable[..., dict[str, Any]]
 
 _HANDLERS: dict[str, Handler] = {}
 _SPECS: dict[str, tuple[dict[str, Property], tuple[str, ...]]] = {}
+_STREAMING_TOOLS = frozenset({
+    "relaypass_start", "relaypass_reply", "relaypass_review", "relaypass_cycle", "relaypass_flow_run",
+})
+
+
+def _event_kwargs(on_event: Callable[[dict[str, Any]], None] | None) -> dict[str, Any]:
+    return {"on_event": on_event} if on_event is not None else {}
 
 
 def _split(prop: Property) -> tuple[str, str, dict[str, Any]]:
@@ -61,7 +68,9 @@ def _doctor(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _start(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _start(
+    store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
+) -> dict[str, Any]:
     return start_job(
         store,
         cwd=_path(args["cwd"]),
@@ -79,16 +88,26 @@ def _start(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         use_worktree=args["worktree"],
         quiet=True,
         timeout=args["timeout"],
+        **_event_kwargs(on_event),
     )
 
 
-def _reply(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _reply(
+    store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
+) -> dict[str, Any]:
     return reply_job(
-        store, job_id=args["job_id"], message=args["message"], quiet=True, timeout=args["timeout"]
+        store,
+        job_id=args["job_id"],
+        message=args["message"],
+        quiet=True,
+        timeout=args["timeout"],
+        **_event_kwargs(on_event),
     )
 
 
-def _review(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _review(
+    store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
+) -> dict[str, Any]:
     return review_job(
         store,
         job_id=args["job_id"],
@@ -98,10 +117,13 @@ def _review(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         verify_cmds=args["verify_cmds"],
         quiet=True,
         timeout=args["timeout"],
+        **_event_kwargs(on_event),
     )
 
 
-def _cycle(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _cycle(
+    store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
+) -> dict[str, Any]:
     return run_cycle(
         store,
         cwd=_path(args["cwd"]),
@@ -123,6 +145,7 @@ def _cycle(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         max_credits=args["max_credits"],
         max_cost_usd=args["max_cost_usd"],
         timeout=args["timeout"],
+        **_event_kwargs(on_event),
     )
 
 
@@ -184,7 +207,9 @@ def _report(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _flow_run(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _flow_run(
+    store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
+) -> dict[str, Any]:
     spec = load_flow_spec(_path(args["spec_path"]))
     return run_flow_spec(
         spec,
@@ -194,6 +219,7 @@ def _flow_run(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         resume_from=args["resume_from"],
         dry_run=args["dry_run"],
         max_workers=args["max_workers"],
+        **_event_kwargs(on_event),
     )
 
 
@@ -462,7 +488,13 @@ def validate_arguments(name: str, arguments: dict[str, Any] | None) -> dict[str,
     return out
 
 
-def dispatch_tool_call(store: JobStore, name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
+def dispatch_tool_call(
+    store: JobStore,
+    name: str,
+    arguments: dict[str, Any] | None,
+    *,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """Execute one MCP tool call and return its JSON-serializable payload.
 
     Runner calls always pass quiet=True so nothing is written to stdout, which would corrupt MCP framing.
@@ -470,4 +502,7 @@ def dispatch_tool_call(store: JobStore, name: str, arguments: dict[str, Any] | N
     handler = _HANDLERS.get(name)
     if handler is None:
         raise RelayError("unknown_tool", f"Unknown tool {name!r}; call tools/list for the available tools")
-    return handler(store, validate_arguments(name, arguments))
+    validated = validate_arguments(name, arguments)
+    if on_event is not None and name in _STREAMING_TOOLS:
+        return handler(store, validated, on_event=on_event)
+    return handler(store, validated)

@@ -26,6 +26,17 @@ INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
 _CONTENT_LENGTH_PREFIX = b"content-length:"
+_PHASE_PROGRESS_TARGETS = {
+    "worker_started": 15,
+    "gate_checked": 35,
+    "verify_started": 45,
+    "verify_completed": 55,
+    "review_started": 65,
+    "review_completed": 85,
+    "completed": 95,
+    "flow_started": 10,
+    "flow_completed": 95,
+}
 
 
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -66,6 +77,39 @@ def _notify_progress(
         "method": "notifications/progress",
         "params": {"progressToken": token, "progress": progress, "total": 100, "message": message},
     })
+
+
+def _progress_message(name: str, event: dict[str, Any]) -> str:
+    parts = [f"{name}: {event.get('event')}"]
+    for field, label in (("stage", "stage"), ("round_index", "round"), ("verdict", "verdict"), ("passed", "passed")):
+        if field in event:
+            parts.append(f"{label}={event[field]}")
+    return " ".join(parts)
+
+
+def _progress_reporter(
+    name: str, notify: Callable[[dict[str, Any]], None], token: str | int
+) -> Callable[[dict[str, Any]], None]:
+    lock = threading.Lock()
+    current = 0
+
+    def on_event(event: dict[str, Any]) -> None:
+        nonlocal current
+        event_type = str(event.get("event") or "")
+        with lock:
+            target = _PHASE_PROGRESS_TARGETS.get(event_type)
+            if event_type == "fix_round_started":
+                target = min(92, current + 5)
+            elif event_type == "step_started":
+                target = min(85, current + 10)
+            elif event_type in ("step_completed", "step_skipped_resumed", "step_failed"):
+                target = min(90, current + 10)
+            if target is None or current >= 95:
+                return
+            current = min(95, max(current + 1, target))
+            _notify_progress(notify, token, current, _progress_message(name, event))
+
+    return on_event
 
 
 class RelaypassMcpServer:
@@ -150,10 +194,11 @@ class RelaypassMcpServer:
             return _error(request_id, INVALID_PARAMS, "Invalid params: 'arguments' must be an object")
         token = _progress_token(params)
         _notify_progress(notify, token, 0, f"Starting {name}")
+        on_event = _progress_reporter(name, notify, token) if notify is not None and token is not None else None
         # Stray stdout writes from a tool must land on stderr, never on the JSON-RPC transport stream.
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                payload = dispatch_tool_call(self.store, name, arguments)
+                payload = dispatch_tool_call(self.store, name, arguments, on_event=on_event)
         except RelayError as exc:
             _notify_progress(notify, token, 100, f"Failed {name}")
             if exc.code == "unknown_tool":
