@@ -207,6 +207,7 @@ def _run_start_round(
         audit_logs=audit_list,
         round_index=round_index,
         is_reply=False,
+        verify_cmds=(job.get("verify_cmds") or []) if role == "worker" else [],
     )
     _progress(quiet, f"{role} round 1 ({adapter.name}/{job['model']}) starting job={jid}...")
     try:
@@ -472,6 +473,7 @@ def _run_reply_round(
         audit_logs=audit_list,
         round_index=round_index,
         is_reply=True,
+        verify_cmds=(job.get("verify_cmds") or []) if role == "worker" else [],
     )
     _progress(quiet, f"{role} round {round_index} ({adapter.name}/{job['model']}) resuming session={sid[:8]}...")
     try:
