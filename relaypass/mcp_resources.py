@@ -25,6 +25,23 @@ def _parse_resource_uri(uri: str) -> tuple[str, bool]:
     return job_id, is_report
 
 
+def list_resource_templates() -> list[dict[str, str]]:
+    return [
+        {
+            "uriTemplate": "relaypass://job/{job_id}",
+            "name": "job",
+            "description": "Persisted relaypass job JSON record",
+            "mimeType": "application/json",
+        },
+        {
+            "uriTemplate": "relaypass://job/{job_id}/report",
+            "name": "job_report",
+            "description": "Standalone Markdown audit report for a persisted job",
+            "mimeType": "text/markdown",
+        },
+    ]
+
+
 def list_job_resources(store: JobStore) -> list[dict[str, str]]:
     resources = []
     for job in store.list_jobs(limit=50):

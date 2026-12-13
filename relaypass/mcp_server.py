@@ -5,11 +5,14 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+import threading
+from collections.abc import Callable
 from typing import Any, BinaryIO
 
 from . import __version__
 from .core import RelayError
-from .mcp_resources import list_job_resources, read_job_resource
+from .mcp_prompts import get_prompt, list_prompt_definitions
+from .mcp_resources import list_job_resources, list_resource_templates, read_job_resource
 from .mcp_tools import dispatch_tool_call, list_tool_definitions
 from .store import JobStore
 
@@ -40,6 +43,31 @@ def _text(payload: dict[str, Any]) -> list[dict[str, str]]:
     return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
 
 
+def _progress_token(params: dict[str, Any]) -> str | int | None:
+    metadata = params.get("_meta")
+    if not isinstance(metadata, dict):
+        return None
+    token = metadata.get("progressToken")
+    if isinstance(token, (str, int)) and not isinstance(token, bool) and token != "":
+        return token
+    return None
+
+
+def _notify_progress(
+    notify: Callable[[dict[str, Any]], None] | None,
+    token: str | int | None,
+    progress: int,
+    message: str,
+) -> None:
+    if notify is None or token is None:
+        return
+    notify({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {"progressToken": token, "progress": progress, "total": 100, "message": message},
+    })
+
+
 class RelaypassMcpServer:
     """Handles one decoded JSON-RPC 2.0 message at a time; transport framing lives in `serve_stdio`.
 
@@ -47,12 +75,25 @@ class RelaypassMcpServer:
     error, while any other `RelayError` is a successful JSON-RPC response whose MCP result has `isError: True`.
     """
 
-    def __init__(self, store: JobStore | None = None, *, server_name: str = "relaypass", server_version: str | None = None):
+    def __init__(
+        self,
+        store: JobStore | None = None,
+        *,
+        server_name: str = "relaypass",
+        server_version: str | None = None,
+        notify: Callable[[dict[str, Any]], None] | None = None,
+    ):
         self.store = store if store is not None else JobStore()
         self.server_name = server_name
         self.server_version = server_version if server_version is not None else __version__
+        self.notify = notify
 
-    def handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_message(
+        self,
+        message: dict[str, Any],
+        *,
+        notify: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any] | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
             return _error(None, INVALID_REQUEST, "Invalid Request")
         method: str = message["method"]
@@ -69,11 +110,17 @@ class RelaypassMcpServer:
         if method == "tools/list":
             return _result(request_id, {"tools": list_tool_definitions()})
         if method == "tools/call":
-            return self._call_tool(request_id, params or {})
+            return self._call_tool(request_id, params or {}, notify if notify is not None else self.notify)
         if method == "resources/list":
             return _result(request_id, {"resources": list_job_resources(self.store)})
+        if method == "resources/templates/list":
+            return _result(request_id, {"resourceTemplates": list_resource_templates()})
         if method == "resources/read":
             return self._read_resource(request_id, params or {})
+        if method == "prompts/list":
+            return _result(request_id, {"prompts": list_prompt_definitions()})
+        if method == "prompts/get":
+            return self._get_prompt(request_id, params or {})
         return _error(request_id, METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -84,31 +131,53 @@ class RelaypassMcpServer:
             "capabilities": {
                 "tools": {"listChanged": False},
                 "resources": {"listChanged": False, "subscribe": False},
+                "prompts": {"listChanged": False},
             },
             "serverInfo": {"name": self.server_name, "version": self.server_version},
         }
 
-    def _call_tool(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+    def _call_tool(
+        self,
+        request_id: Any,
+        params: dict[str, Any],
+        notify: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         name = params.get("name")
         if not isinstance(name, str):
             return _error(request_id, INVALID_PARAMS, "Invalid params: 'name' must be a string")
         arguments = params.get("arguments")
         if arguments is not None and not isinstance(arguments, dict):
             return _error(request_id, INVALID_PARAMS, "Invalid params: 'arguments' must be an object")
+        token = _progress_token(params)
+        _notify_progress(notify, token, 0, f"Starting {name}")
         # Stray stdout writes from a tool must land on stderr, never on the JSON-RPC transport stream.
-        with contextlib.redirect_stdout(sys.stderr):
-            try:
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
                 payload = dispatch_tool_call(self.store, name, arguments)
-            except RelayError as exc:
-                if exc.code == "unknown_tool":
-                    return _error(request_id, INVALID_PARAMS, exc.message, exc.to_dict())
-                return _result(
-                    request_id, {"content": _text({"error": exc.to_dict()}), "isError": True}
-                )
+        except RelayError as exc:
+            _notify_progress(notify, token, 100, f"Failed {name}")
+            if exc.code == "unknown_tool":
+                return _error(request_id, INVALID_PARAMS, exc.message, exc.to_dict())
+            return _result(
+                request_id, {"content": _text({"error": exc.to_dict()}), "isError": True}
+            )
+        except Exception:
+            _notify_progress(notify, token, 100, f"Failed {name}")
+            raise
+        _notify_progress(notify, token, 100, f"Completed {name}")
         return _result(
             request_id,
             {"content": _text(payload), "structuredContent": payload, "isError": False},
         )
+
+    def _get_prompt(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        name = params.get("name")
+        if not isinstance(name, str):
+            return _error(request_id, INVALID_PARAMS, "Invalid params: 'name' must be a string")
+        try:
+            return _result(request_id, get_prompt(name, params.get("arguments")))
+        except RelayError as exc:
+            return _error(request_id, INVALID_PARAMS, exc.message, exc.to_dict())
 
     def _read_resource(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         uri = params.get("uri")
@@ -173,6 +242,17 @@ def serve_stdio(server: RelaypassMcpServer, *, stdin: BinaryIO | None = None, st
     """Serve JSON-RPC over binary stdio until EOF, replying in the framing each message arrived in."""
     source = stdin if stdin is not None else sys.stdin.buffer
     target = stdout if stdout is not None else sys.stdout.buffer
+    write_lock = threading.Lock()
+
+    def _send(payload: dict[str, Any], framed: bool) -> None:
+        data = _encode(payload)
+        with write_lock:
+            if framed:
+                target.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
+            else:
+                target.write(data + b"\n")
+            target.flush()
+
     while True:
         request_id: Any = None
         framed = False
@@ -184,7 +264,11 @@ def serve_stdio(server: RelaypassMcpServer, *, stdin: BinaryIO | None = None, st
             request: Any = json.loads(body.decode("utf-8"))
             if isinstance(request, dict):
                 request_id = request.get("id")
-            response = server.handle_message(request)
+
+            def notify(payload: dict[str, Any]) -> None:
+                _send(payload, framed)
+
+            response = server.handle_message(request, notify=notify)
         except ValueError as exc:
             response = _error(None, PARSE_ERROR, "Parse error", {"detail": str(exc)})
         except Exception as exc:
@@ -192,12 +276,7 @@ def serve_stdio(server: RelaypassMcpServer, *, stdin: BinaryIO | None = None, st
             response = _error(request_id, INTERNAL_ERROR, "Internal error", {"detail": str(exc)})
         if response is None:
             continue
-        data = _encode(response)
-        if framed:
-            target.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
-        else:
-            target.write(data + b"\n")
-        target.flush()
+        _send(response, framed)
 
 
 def main() -> int:

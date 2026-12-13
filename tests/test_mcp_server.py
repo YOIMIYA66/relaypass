@@ -127,6 +127,7 @@ def test_initialize_negotiates_supported_protocol_versions(requested: str):
         "capabilities": {
             "tools": {"listChanged": False},
             "resources": {"listChanged": False, "subscribe": False},
+            "prompts": {"listChanged": False},
         },
         "serverInfo": {"name": "relaypass", "version": "9.9.9"},
     }

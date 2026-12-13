@@ -112,6 +112,7 @@ def test_initialize_advertises_tools_and_resources():
     assert response["result"]["capabilities"] == {
         "tools": {"listChanged": False},
         "resources": {"listChanged": False, "subscribe": False},
+        "prompts": {"listChanged": False},
     }
 
 
