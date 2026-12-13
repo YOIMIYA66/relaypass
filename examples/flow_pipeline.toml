@@ -1,0 +1,44 @@
+# Offline, vendor-neutral DAG: two independent analyses feed one final synthesis.
+# Replace backend = "fake" and add model = "<model>" for a real backend.
+[flow]
+id = "feature-audit"
+quiet = true
+auto_revert_on_gate_fail = false
+
+[agents.analyst]
+backend = "fake"
+role = "readonly"
+allow_non_git = true
+timeout = 900
+
+[agents.synthesizer]
+backend = "fake"
+role = "readonly"
+allow_non_git = true
+timeout = 900
+
+[[steps]]
+id = "architecture"
+kind = "run"
+agent = "analyst"
+prompt = "Inspect the project architecture and summarize the main components without changing files."
+
+[[steps]]
+id = "risks"
+kind = "run"
+agent = "analyst"
+prompt = "Inspect reliability and security risks without changing files."
+
+[[steps]]
+id = "report"
+kind = "synthesize"
+agents = ["analyst", "analyst"]
+synthesizer = "synthesizer"
+depends_on = ["architecture", "risks"]
+prompt = """
+Combine the architecture summary and risk analysis into one prioritized audit.
+Architecture: {{steps.architecture.summary}}
+Architecture details: {{steps.architecture.response_text}}
+Risks: {{steps.risks.summary}}
+Risk details: {{steps.risks.response_text}}
+"""
