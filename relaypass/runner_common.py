@@ -17,6 +17,7 @@ from .policy import (
     compute_delta,
     export_worktree_patch,
     filter_peer_delta,
+    matches_any,
     remove_worktree,
 )
 from .process import cancel_file_scope, file_lock
@@ -73,10 +74,17 @@ def _emit_verification_completed(on_event: PhaseEventCallback | None, job_id: st
 
 
 def _emit_review_started(
-    on_event: PhaseEventCallback | None, job_id: str, round_index: int, adapter: Any, model: str
+    on_event: PhaseEventCallback | None,
+    job_id: str,
+    round_index: int,
+    adapter: Any,
+    model: str,
+    *,
+    resuming: bool = False,
 ) -> None:
     _emit_phase(
-        on_event, "review_started", job_id=job_id, round_index=round_index, backend=adapter.name, model=model
+        on_event, "review_started", job_id=job_id, round_index=round_index, backend=adapter.name, model=model,
+        resuming=bool(resuming),
     )
 
 
@@ -446,6 +454,22 @@ def _save_round_artifacts(
     return record
 
 
+def _gate_details(job: dict[str, Any]) -> dict[str, list[str]] | None:
+    allow_globs = list(job.get("allow_globs") or [])
+    if job["state"] != "gate_failed" or not allow_globs or job.get("role") == "readonly":
+        return None
+    deny_globs = list(job.get("deny_globs") or [])
+    touched = sorted(job.get("touched_files") or [])
+
+    def in_scope(path: str) -> bool:
+        return matches_any(path, allow_globs) and not matches_any(path, deny_globs)
+
+    return {
+        "in_scope_files": [path for path in touched if in_scope(path)],
+        "out_of_scope_files": [path for path in touched if not in_scope(path)],
+    }
+
+
 def _compact_payload(job: dict[str, Any], *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     rounds = job.get("rounds") or []
     last = rounds[-1] if rounds else None
@@ -488,6 +512,9 @@ def _compact_payload(job: dict[str, Any], *, extra: dict[str, Any] | None = None
         "last_review": job.get("last_review"),
         "last_error": job.get("last_error"),
     }
+    gate_details = _gate_details(job)
+    if gate_details is not None:
+        payload["gate_details"] = gate_details
     if extra:
         payload.update(extra)
     return payload

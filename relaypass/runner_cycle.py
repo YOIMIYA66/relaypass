@@ -10,6 +10,7 @@ from typing import Any
 from .adapters import get_adapter as get_adapter
 from .core import DEFAULT_TIMEOUT_SECONDS, RelayError
 from .policy import capture_snapshot as capture_snapshot, format_verify_failure, run_verify_commands
+from . import runner_rereview as _rereview
 from .runner_common import (
     TERMINAL_STATES,
     PhaseEventCallback,
@@ -175,12 +176,23 @@ def _review_fix_prompt(job: dict[str, Any], attempt: int, max_fixes: int) -> str
     report_path = review_info.get("report_path")
     if report_path and Path(report_path).is_file():
         review_text = Path(report_path).read_text(encoding="utf-8", errors="replace")
+    blocking = _rereview.extract_blocking_findings(review_text)
+    if blocking:
+        # Feed only blocking findings so fix rounds never burn turns on P3 advisories.
+        findings = "\n".join(f"- {line}" for line in blocking)
+        instruction = (
+            "Fix ONLY the blocking P0/P1/P2 defects above; do NOT spend turns refactoring "
+            "or addressing non-blocking P3 advisory suggestions. "
+        )
+    else:
+        findings = review_text[:10000]
+        instruction = "Address every real P0/P1 issue below at the root cause. "
     return (
         f"The independent reviewer returned FAIL (auto-fix attempt {attempt}/{max_fixes}).\n"
-        "Address every real P0/P1 issue below at the root cause, re-run verification commands, "
-        "and report concise evidence. If you disagree with a reviewer finding or hit ambiguity, "
+        f"{instruction}Re-run verification commands and report concise evidence. "
+        "If you disagree with a reviewer finding or hit ambiguity, "
         "stop with RELAY_STATUS: NEED_INPUT instead of guessing.\n\n"
-        f"## Independent Review Findings\n{review_text[:10000]}"
+        f"## Independent Review Findings\n{findings}"
     )
 
 
@@ -202,12 +214,15 @@ def _cycle_loop(
     worker_binary: str | None,
     reviewer_binary: str | None,
     max_credits: float | None,
-    max_cost_usd: float | None, on_event: PhaseEventCallback | None,
+    max_cost_usd: float | None,
+    resume_reviewer: bool | None,
+    on_event: PhaseEventCallback | None,
 ) -> dict[str, Any]:
     event_kwargs = {"on_event": on_event} if on_event is not None else {}
     if step["state"] != "awaiting_review":
         return step
     fix_attempts = 0
+    fix_diff_excerpt: str | None = None
     while True:
         job = store.load_job(active_job_id)
         stopped = _stop_if_budget_exceeded(store, job, max_credits, max_cost_usd)
@@ -254,6 +269,8 @@ def _cycle_loop(
             quiet=quiet,
             timeout=timeout,
             binary=reviewer_binary,
+            resume_reviewer=resume_reviewer,
+            fix_diff_excerpt=fix_diff_excerpt,
             **event_kwargs,
         )
         if review_result["state"] != "review_failed" or fix_attempts >= max_fixes:
@@ -266,6 +283,8 @@ def _cycle_loop(
             return review_result
         fix_attempts += 1
         _emit_fix_round_started(on_event, active_job_id, fix_attempts, max_fixes, "review_failed")
+        exec_cwd = Path(job["cwd"])
+        pre_fix_texts = _rereview.capture_text_files(exec_cwd, list(job.get("touched_files") or []))
         step = reply_job(
             store,
             job_id=active_job_id,
@@ -277,6 +296,22 @@ def _cycle_loop(
         )
         if step["state"] != "awaiting_review":
             return step
+        base_head = (job.get("initial_snapshot") or {}).get("head") if not job.get("forbid_commit", True) else None
+        fix_diff_excerpt = _rereview.build_incremental_fix_diff(
+            pre_fix_texts, exec_cwd, list(step.get("touched_files") or []), base_head=base_head
+        )
+
+
+def _cycle_review_settings(
+    resume_job: dict[str, Any] | None, review: bool | None, max_fix_rounds: int | None
+) -> tuple[bool, int]:
+    if resume_job is not None:
+        if review is None:
+            review = bool(resume_job.get("review", True))
+        if max_fix_rounds is None:
+            max_fix_rounds = resume_job.get("max_fix_rounds")
+    eff_review = True if review is None else bool(review)
+    return eff_review, (max(0, int(max_fix_rounds)) if max_fix_rounds is not None else 1)
 
 
 def _suppress_step_completed(on_event: PhaseEventCallback | None) -> PhaseEventCallback:
@@ -328,6 +363,7 @@ def run_cycle(
     max_files_changed: int | None = None,
     max_diff_lines: int | None = None,
     block_secrets: bool = False,
+    resume_reviewer: bool | None = None,
     on_event: PhaseEventCallback | None = None,
 ) -> dict[str, Any]:
     step_on_event = _suppress_step_completed(on_event)
@@ -335,16 +371,11 @@ def run_cycle(
         if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0):
             raise RelayError("invalid_args", f"{name} must be a finite number greater than zero")
     resume_job = store.load_job(resume_job_id) if resume_job_id else None
-    eff_review = True if review is None else bool(review)
     if resume_job is not None:
         reviewer_backend = reviewer_backend if reviewer_backend is not None else resume_job.get("reviewer_backend")
         reviewer_model = reviewer_model if reviewer_model is not None else resume_job.get("reviewer_model")
         reviewer_effort = reviewer_effort if reviewer_effort is not None else resume_job.get("reviewer_effort")
-        if review is None:
-            eff_review = bool(resume_job.get("review", True))
-        if max_fix_rounds is None:
-            max_fix_rounds = resume_job.get("max_fix_rounds")
-    max_fixes = max(0, int(max_fix_rounds)) if max_fix_rounds is not None else 1
+    eff_review, max_fixes = _cycle_review_settings(resume_job, review, max_fix_rounds)
     step, active_job_id = _begin_cycle(
         store,
         cwd=cwd,
@@ -408,6 +439,7 @@ def run_cycle(
         reviewer_binary=reviewer_binary,
         max_credits=max_credits,
         max_cost_usd=max_cost_usd,
+        resume_reviewer=resume_reviewer,
         on_event=loop_on_event,
     )
     _emit_completed(cycle_on_event, active_job_id, "cycle", payload)
