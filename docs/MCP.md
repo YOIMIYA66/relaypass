@@ -1,0 +1,170 @@
+# relaypass MCP server
+
+`relaypass mcp` serves relaypass as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
+It exposes the same gated job operations as the CLI — probe, doctor, start, reply, review, cycle, status, jobs,
+apply, accept, revert, cancel, prune, report — as MCP tools, plus persisted jobs and Markdown audit reports as MCP
+resources, with no extra dependencies beyond the `relaypass` package.
+
+The server is a plain JSON-RPC 2.0 loop: it never calls a vendor API directly, it only drives the official
+headless CLIs already installed on the machine, and every job still passes through relaypass mechanical gates.
+
+## Install
+
+```bash
+pip install relaypass
+```
+
+Or run it without a persistent install:
+
+```bash
+uvx relaypass mcp
+```
+
+The server is started by an MCP client, not by hand, so the command above normally appears only inside a client
+configuration file.
+
+## Register the server
+
+Every stdio MCP client needs the same two things: the executable to launch and its arguments. relaypass uses the
+`relaypass` console script with the `mcp` subcommand, and `--state-dir` points at the directory that holds job
+state, artifacts, patches, and worktrees.
+
+| Setting | Value |
+| --- | --- |
+| `command` | `relaypass` |
+| `args` | `["mcp", "--state-dir", "<path-to-state-dir>"]` |
+
+`<path-to-state-dir>` is a placeholder: replace it with a directory you own, for example a dedicated folder inside
+your project or your per-user relaypass state directory. When `--state-dir` is omitted, relaypass falls back to the
+`RELAYPASS_STATE_DIR` environment variable, then to the checkout `state/` directory in a source checkout, then to the
+per-user relaypass configuration state directory.
+
+Ready-to-copy files live in [`examples/mcp/`](../examples/mcp):
+
+- `examples/mcp/claude_desktop_config.json`
+- `examples/mcp/cursor_mcp.json`
+- `examples/mcp/generic_stdio.md`
+
+### Claude Desktop
+
+Add the server to the Claude Desktop configuration file (`claude_desktop_config.json`), then restart the client:
+
+```json
+{
+  "mcpServers": {
+    "relaypass": {
+      "command": "relaypass",
+      "args": ["mcp", "--state-dir", "<path-to-state-dir>"]
+    }
+  }
+}
+```
+
+### Cursor
+
+Cursor reads the same `mcpServers` shape from a project `.cursor/mcp.json` or from its global MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "relaypass": {
+      "command": "relaypass",
+      "args": ["mcp", "--state-dir", "<path-to-state-dir>"]
+    }
+  }
+}
+```
+
+### Any other stdio MCP client
+
+Any client that can launch a subprocess and speak JSON-RPC over its stdin/stdout works. Pass the command and the
+argument list above, send an `initialize` request first, and keep the process alive for the session. See
+[`examples/mcp/generic_stdio.md`](../examples/mcp/generic_stdio.md) for a minimal session transcript.
+
+`relaypass mcp` also accepts the shared store flags `--max-concurrent`, `--config`, and `--profile` when you need a
+non-default slot budget or a named configuration profile.
+
+## Protocol surface
+
+| Method | Behavior |
+| --- | --- |
+| `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, and `serverInfo` with the server name and relaypass version. |
+| `ping` | Returns an empty result. |
+| `tools/list` | Returns the 14 tool definitions with their JSON Schema `inputSchema`. |
+| `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. |
+| `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` resources (`application/json`). |
+| `resources/read` | Reads `relaypass://job/<job_id>` (`application/json`) or `relaypass://job/<job_id>/report` (`text/markdown`). |
+
+Notifications (requests without an `id`) are accepted and answered with nothing, as JSON-RPC requires.
+
+## Framing
+
+The server accepts both stdio framings and always answers in the framing the request arrived in:
+
+- **NDJSON** (default): one compact JSON object per line, terminated by `\n`.
+- **Content-Length**: a `Content-Length: <n>` header block (case-insensitive, terminated by a blank line) followed by
+  exactly `<n>` bytes of UTF-8 JSON.
+
+A body shorter than its declared length, or an unreadable header, is answered with a JSON-RPC parse error in the same
+framing; the transport loop keeps running.
+
+## Tools
+
+`tools/list` returns these 14 tools. Arguments marked **required** must be supplied; every other argument is optional
+and falls back to the listed default. Model overrides are passed straight through to the backend CLI, so use whatever
+model identifier that CLI accepts (written as `<model>` below).
+
+| Tool | Required args | Optional args | What it does |
+| --- | --- | --- | --- |
+| `relaypass_probe` | – | `backends`, `use_cache` (default `true`) | Inspect which official relaypass CLI backends are installed and report availability, versions, and models. |
+| `relaypass_doctor` | – | `cwd`, `backends`, `use_cache` (default `true`) | Run one-shot runtime, Git, state-directory, and backend diagnostics. |
+| `relaypass_start` | `cwd`, `brief`, `backend` | `role` (`worker`/`readonly`, default `worker`), `model` (`<model>`), `effort`, `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `allow_commit` (default `false`), `allow_non_git` (default `false`), `timeout` (default `900`, minimum `1`) | Start one gated relaypass job (a single backend turn protected by mechanical safety gates). |
+| `relaypass_reply` | `job_id`, `message` | `timeout` (default `900`, minimum `1`) | Resume an existing job in its native backend session with a coordinator message. |
+| `relaypass_review` | `job_id`, `backend` | `model` (`<model>`), `effort`, `verify_cmds`, `timeout` (default `900`, minimum `1`) | Run an independent zero-context read-only review of an existing job. |
+| `relaypass_cycle` | `cwd`, `brief`, `backend` | `model` (`<model>`), `effort`, `reviewer_backend`, `reviewer_model` (`<model>`), `reviewer_effort`, `review` (default `true`), `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `max_fix_rounds` (default `1`, minimum `0`), `max_credits`, `max_cost_usd`, `timeout` (default `900`, minimum `1`) | Run a full gated cycle: worker, verification, optional independent review, and bounded rework rounds. |
+| `relaypass_status` | `job_id` | – | Inspect one persisted job, including its recorded rounds. |
+| `relaypass_jobs` | – | `limit` (default `20`, minimum `1`) | List active slots and the most recently updated jobs. |
+| `relaypass_apply` | – | `job_id`, `job_ids`, `check_overlaps` (default `false`), `check` (default `false`), `three_way` (default `true`), `target_cwd`, `accept` (default `false`) | Safely check or apply a job patch: overlap check, dry-run check, three-way apply, optional accept. |
+| `relaypass_accept` | `job_id` | `note`, `keep_worktree` (default `false`) | Accept a finished job and optionally remove its isolated worktree. |
+| `relaypass_revert` | `job_id` | `reason` | Safely revert every file a job touched. |
+| `relaypass_cancel` | `job_id` | `reason`, `keep_worktree` (default `false`) | Cancel a job and optionally keep its isolated worktree. |
+| `relaypass_prune` | – | `keep_last`, `older_than_days`, `dry_run` (default `false`) | Clean up old terminal job directories that are provably idle. |
+| `relaypass_report` | `job_id` | `format` (`markdown`/`html`, default `markdown`), `include_patch` (default `true`), `max_patch_bytes` (default `200000`, minimum `1`) | Render a persisted job as an inline Markdown or offline single-file HTML5 audit report. |
+
+A successful `tools/call` returns `isError: false`, a single `content` item whose `text` is the compact JSON payload,
+and the same payload again in `structuredContent`.
+
+## Error model
+
+| Situation | Response |
+| --- | --- |
+| Unknown tool name | JSON-RPC error `-32602` (Invalid params) whose `error.data` is the structured relaypass error (`code: "unknown_tool"`, `message`, `details`). Call `tools/list` for the available tools. |
+| Any other relaypass failure (unknown or mistyped argument, missing required argument, gate failure, backend error) | A successful JSON-RPC response whose MCP result has `isError: true`; `content[0].text` is `{"error": {"code", "message", "details"}}` and there is no `structuredContent`. |
+| Malformed JSON | JSON-RPC error `-32700` (Parse error). |
+| Not a JSON-RPC 2.0 request | JSON-RPC error `-32600` (Invalid request). |
+| Unknown method | JSON-RPC error `-32601` (Method not found). |
+| Unexpected exception inside a tool | JSON-RPC error `-32603` (Internal error); the transport loop stays alive. |
+
+Argument validation is fail-closed: an unknown argument, a wrong JSON type, a value outside an `enum`, a value below a
+`minimum`, or a missing required argument is rejected before any backend turn starts.
+
+## Safety notes
+
+- **Gates stay server-side.** `allow`/`deny` globs, verification commands, commit prohibition, worktree isolation, and
+  the read-only role are enforced mechanically by relaypass after every backend turn, no matter what the caller asks for.
+- **Official CLIs only.** relaypass drives the official headless CLIs found on `PATH` through its built-in adapter
+  registry (plus any `relaypass.adapters` entry-point plugin you deliberately install). It never talks to a vendor API
+  directly and never proxies credentials.
+- **stdout is reserved for JSON-RPC.** Tool execution runs with stdout redirected to stderr and runner calls run quiet,
+  so a chatty backend cannot corrupt the transport stream. Point the client's stderr at a log if you want progress.
+- **State directory is the blast radius.** Job records, prompts, patches, and worktrees live under `--state-dir`; use a
+  dedicated directory, and prefer `worktree: true` for jobs that write files.
+
+## Resources
+
+`resources/list` returns up to 50 recent persisted jobs as MCP resources (`relaypass://job/<job_id>`, MIME type `application/json`). `resources/read` serves:
+
+- `relaypass://job/<job_id>` — persisted `job.json` (`application/json`)
+- `relaypass://job/<job_id>/report` — standalone Markdown audit report (`text/markdown`)
+
+Resource URIs validate `<job_id>` strictly against `JOB_ID_RE`; invalid URIs, traversal attempts, missing jobs, or corrupt job files return JSON-RPC error `-32602`.

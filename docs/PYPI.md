@@ -90,12 +90,17 @@ relaypass revert <job_id> --reason "gate_failed cleanup"
 # Preview the fail-closed inactive job-state cleanup
 relaypass prune --dry-run
 
-# Serve all 13 tools through the zero-dependency stdio MCP server
+# Serve all 14 tools and job/report resources through the zero-dependency stdio MCP server
 relaypass mcp --state-dir "<state-dir>"
 
 # Render a persisted job as standalone Markdown or offline single-file HTML5
 relaypass report <job_id>
 relaypass report <job_id> --format html --output report.html
+
+# Inspect or prune persisted flow checkpoints
+relaypass flows list --pretty
+relaypass flows show <flow_id> --pretty
+relaypass flows prune --keep-last 20 --dry-run --pretty
 ```
 
 `relaypass.flow` composes the same native sessions and mechanical gates from Python:
@@ -128,6 +133,8 @@ Set `flow_id` for atomic DAG checkpoints and `event_stream` for structured NDJSO
 - [README (English)](https://github.com/YOIMIYA66/relaypass/blob/main/README.md)
 - [简体中文文档](https://github.com/YOIMIYA66/relaypass/blob/main/README.zh-CN.md)
 - [Changelog](https://github.com/YOIMIYA66/relaypass/blob/main/CHANGELOG.md)
+- [MCP Server Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/MCP.md)
+- [Flow Workflow Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/FLOW.md)
 - [Publishing Guide](https://github.com/YOIMIYA66/relaypass/blob/main/docs/PUBLISHING.md)
 - [Issues](https://github.com/YOIMIYA66/relaypass/issues)
 

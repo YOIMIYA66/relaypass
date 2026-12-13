@@ -9,6 +9,7 @@ from typing import Any, BinaryIO
 
 from . import __version__
 from .core import RelayError
+from .mcp_resources import list_job_resources, read_job_resource
 from .mcp_tools import dispatch_tool_call, list_tool_definitions
 from .store import JobStore
 
@@ -69,6 +70,10 @@ class RelaypassMcpServer:
             return _result(request_id, {"tools": list_tool_definitions()})
         if method == "tools/call":
             return self._call_tool(request_id, params or {})
+        if method == "resources/list":
+            return _result(request_id, {"resources": list_job_resources(self.store)})
+        if method == "resources/read":
+            return self._read_resource(request_id, params or {})
         return _error(request_id, METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -76,7 +81,10 @@ class RelaypassMcpServer:
         negotiated = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else LATEST_PROTOCOL_VERSION
         return {
             "protocolVersion": negotiated,
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "resources": {"listChanged": False, "subscribe": False},
+            },
             "serverInfo": {"name": self.server_name, "version": self.server_version},
         }
 
@@ -101,6 +109,15 @@ class RelaypassMcpServer:
             request_id,
             {"content": _text(payload), "structuredContent": payload, "isError": False},
         )
+
+    def _read_resource(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        uri = params.get("uri")
+        if not isinstance(uri, str):
+            return _error(request_id, INVALID_PARAMS, "Invalid params: 'uri' must be a string")
+        try:
+            return _result(request_id, read_job_resource(self.store, uri))
+        except RelayError as exc:
+            return _error(request_id, INVALID_PARAMS, exc.message, exc.to_dict())
 
 
 def _read_line(stream: BinaryIO) -> bytes:

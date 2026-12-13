@@ -24,6 +24,7 @@ from .cli_parsers import build_parser
 from .config import merge_cli_overrides, resolve_config
 from .core import RelayError
 from .doctor import run_doctor
+from .flows_admin import list_flows, prune_flows, show_flow
 from .mcp_server import RelaypassMcpServer, serve_stdio
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
@@ -322,6 +323,22 @@ def main(argv: list[str] | None = None) -> int:
             raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
         store, eff = _resolve_store(args)
+        if args.command == "flows":
+            if args.flows_command == "list":
+                out = list_flows(store, limit=args.limit)
+            elif args.flows_command == "show":
+                out = show_flow(store, args.flow_id)
+            elif args.flows_command == "prune":
+                out = prune_flows(
+                    store,
+                    keep_last=args.keep_last,
+                    older_than_days=args.older_than_days,
+                    dry_run=bool(args.dry_run),
+                )
+            else:
+                raise RelayError("unknown_command", f"Unsupported flows subcommand: {args.flows_command}")
+            _emit(out, pretty=pretty)
+            return 0
         if args.command == "mcp":
             return serve_stdio(RelaypassMcpServer(store))
         if args.command == "report":
