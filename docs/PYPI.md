@@ -63,6 +63,17 @@ Verification tiers are intentionally explicit: `agy`, `copilot`, `kiro`, and `qo
 relaypass probe
 relaypass doctor --pretty
 
+# Preview project setup, or write a profile plus Cursor MCP configuration
+relaypass init --cwd .
+relaypass init --cwd . --mcp cursor --write
+
+# Render one terminal or NDJSON activity snapshot
+relaypass watch --once --no-color
+relaypass watch --once --format json
+
+# Build the static docs site from a source checkout
+python scripts/build_docs_site.py --out site
+
 # Direct single-agent delegation with mechanical allow/deny/audit/git gates
 relaypass start --cwd "<repo>" --backend claude --model "<model>" \
   --allow "src/module.py" --brief "Fix edge case X in src/module.py."
@@ -111,6 +122,8 @@ relaypass flows list --pretty
 relaypass flows show <flow_id> --pretty
 relaypass flows prune --keep-last 20 --dry-run --pretty
 ```
+
+`relaypass init` is a dry-run preview unless `--write` is supplied; use `--force` to overwrite existing outputs. `relaypass watch` refreshes every second without `--once`. The zero-dependency docs builder generates searchable offline HTML, and the source repository's `.github/workflows/docs.yml` provides opt-in GitHub Pages deployment.
 
 `relaypass.flow` composes the same native sessions and mechanical gates from Python:
 

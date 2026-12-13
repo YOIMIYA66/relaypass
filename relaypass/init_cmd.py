@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -72,10 +73,20 @@ def _existing_targets(targets: Sequence[Path]) -> list[str]:
     return [str(path) for path in targets if path.exists() or path.is_symlink()]
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    return path.is_symlink() or bool(is_junction is not None and is_junction())
+
+
 def _preflight_writes(targets: Sequence[Path], *, force: bool) -> None:
-    symlinks = [str(path) for path in targets if path.is_symlink()]
-    if symlinks:
-        raise RelayError("unsafe_path", f"Refusing to write through symlink(s): {', '.join(symlinks)}")
+    linked: list[str] = []
+    for target in targets:
+        absolute = target.absolute()
+        for path in (absolute, *absolute.parents):
+            if _is_link_or_junction(path) and str(path) not in linked:
+                linked.append(str(path))
+    if linked:
+        raise RelayError("unsafe_path", f"Refusing to write through linked path(s): {', '.join(linked)}")
     conflicts = _existing_targets(targets)
     if conflicts and not force:
         raise RelayError(
@@ -123,6 +134,8 @@ def run_init(
     probe_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Preview or write a starter project profile and optional MCP client configuration."""
+    if mcp_out is not None and mcp_client is None:
+        raise RelayError("invalid_args", "--mcp-out requires --mcp")
     profile_path = _output_path(cwd, profile_out or Path(".relaypass.toml"))
     mcp_block: dict[str, Any] | None = None
     mcp_path: Path | None = None
@@ -133,6 +146,8 @@ def run_init(
         elif mcp_client == "cursor":
             mcp_path = cwd / ".cursor" / "mcp.json"
         mcp_block["path"] = str(mcp_path) if mcp_path is not None else None
+    if mcp_path is not None and os.path.normcase(str(profile_path.resolve())) == os.path.normcase(str(mcp_path.resolve())):
+        raise RelayError("invalid_args", "profile_out and mcp_out cannot target the same file")
 
     targets = [profile_path] + ([mcp_path] if mcp_path is not None else [])
     existing_conflicts = _existing_targets(targets)

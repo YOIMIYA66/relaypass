@@ -19,6 +19,8 @@ PAGES = (
     ("ROLLBACK.md", "rollback.html", "Rollback"),
 )
 PAGE_TARGETS = {source: output for source, output, _ in PAGES}
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_BLOB_ROOT = "https://github.com/YOIMIYA66/relaypass/blob/main"
 INLINE_RE = re.compile(r"`[^`\n]+`|\[[^\]]+\]\([^)]+\)|</?[A-Za-z][^>]*>")
 LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)$")
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
@@ -49,7 +51,7 @@ def split_link_target(target: str) -> tuple[str, str]:
     return (match.group(1), "") if match else ("#", "")
 
 
-def rewrite_href(target: str, source: str) -> str:
+def rewrite_href(target: str, source: str, root: Path = REPO_ROOT) -> str:
     href, _ = split_link_target(target)
     if href.startswith("#"):
         return href
@@ -72,13 +74,19 @@ def rewrite_href(target: str, source: str) -> str:
             else:
                 parts.append(part)
         normalized = "/".join(parts)
-    rewritten = PAGE_TARGETS.get(normalized, path)
-    if path and rewritten == path and source.startswith("docs/"):
+    mapped = PAGE_TARGETS.get(normalized)
+    if mapped is not None:
+        rewritten = mapped
+    elif normalized.startswith("docs/assets/"):
         rewritten = normalized
+    elif path and (root / normalized).exists():
+        rewritten = f"{REPO_BLOB_ROOT}/{normalized}"
+    else:
+        rewritten = normalized if source.startswith("docs/") else path
     return rewritten + separator + fragment
 
 
-def safe_html_tag(tag: str, source: str) -> str | None:
+def safe_html_tag(tag: str, source: str, root: Path = REPO_ROOT) -> str | None:
     class TagParser(HTMLParser):
         name = ""
         attrs: list[tuple[str, str | None]] = []
@@ -112,7 +120,7 @@ def safe_html_tag(tag: str, source: str) -> str | None:
         if key not in ALLOWED_ATTRS[name] or value is None:
             continue
         if key in {"href", "src", "srcset"}:
-            value = rewrite_href(value, source)
+            value = rewrite_href(value, source, root)
             if value == "#":
                 continue
         if key == "align" and value != "center":
@@ -124,7 +132,7 @@ def safe_html_tag(tag: str, source: str) -> str | None:
     return f"<{name}{''.join(rendered)}{suffix}>"
 
 
-def render_inline(text: str, source: str) -> str:
+def render_inline(text: str, source: str, root: Path = REPO_ROOT) -> str:
     tokens: list[str] = []
 
     def stash(value: str) -> str:
@@ -140,9 +148,9 @@ def render_inline(text: str, source: str) -> str:
             label, target = link.groups()
             label_html = html.escape(label)
             label_html = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", r"<strong>\1\2</strong>", label_html)
-            href = rewrite_href(target, source)
+            href = rewrite_href(target, source, root)
             return stash(f'<a href="{html.escape(href, quote=True)}">{label_html}</a>')
-        safe = safe_html_tag(value, source)
+        safe = safe_html_tag(value, source, root)
         return stash(safe) if safe is not None else value
 
     rendered = html.escape(INLINE_RE.sub(replace, text))
@@ -177,7 +185,7 @@ def is_block_start(lines: list[str], index: int) -> bool:
     )
 
 
-def render_table(lines: list[str], index: int, source: str) -> tuple[str, int]:
+def render_table(lines: list[str], index: int, source: str, root: Path = REPO_ROOT) -> tuple[str, int]:
     headers = split_table_row(lines[index])
     aligns = []
     for cell in split_table_row(lines[index + 1]):
@@ -186,14 +194,14 @@ def render_table(lines: list[str], index: int, source: str) -> tuple[str, int]:
     output = ["<table>", "<thead><tr>"]
     for column, value in enumerate(headers):
         style = f' style="text-align:{aligns[column]}"' if column < len(aligns) and aligns[column] else ""
-        output.append(f'<th scope="col"{style}>{render_inline(value, source)}</th>')
+        output.append(f'<th scope="col"{style}>{render_inline(value, source, root)}</th>')
     output.append("</tr></thead><tbody>")
     index += 2
     while index < len(lines) and lines[index].strip() and "|" in lines[index]:
         output.append("<tr>")
         for column, value in enumerate(split_table_row(lines[index])):
             style = f' style="text-align:{aligns[column]}"' if column < len(aligns) and aligns[column] else ""
-            output.append(f"<td{style}>{render_inline(value, source)}</td>")
+            output.append(f"<td{style}>{render_inline(value, source, root)}</td>")
         output.append("</tr>")
         index += 1
     output.append("</tbody></table>")
@@ -201,7 +209,12 @@ def render_table(lines: list[str], index: int, source: str) -> tuple[str, int]:
 
 
 def render_list(
-    lines: list[str], index: int, source: str, headings: list[dict[str, Any]], slugs: dict[str, int]
+    lines: list[str],
+    index: int,
+    source: str,
+    headings: list[dict[str, Any]],
+    slugs: dict[str, int],
+    root: Path = REPO_ROOT,
 ) -> tuple[str, int]:
     first = LIST_RE.match(lines[index])
     assert first is not None
@@ -231,16 +244,20 @@ def render_list(
             item.append(lines[index][cut:])
             index += 1
         if len(item) == 1:
-            content = render_inline(item[0], source)
+            content = render_inline(item[0], source, root)
         else:
-            content = render_blocks(item, source, headings, slugs)
+            content = render_blocks(item, source, headings, slugs, root)
         output.append(f"<li>{content}</li>")
     output.append(f"</{tag}>")
     return "".join(output), index
 
 
 def render_blocks(
-    lines: list[str], source: str, headings: list[dict[str, Any]], slugs: dict[str, int]
+    lines: list[str],
+    source: str,
+    headings: list[dict[str, Any]],
+    slugs: dict[str, int],
+    root: Path = REPO_ROOT,
 ) -> str:
     output: list[str] = []
     index = 0
@@ -267,9 +284,9 @@ def render_blocks(
             title = heading.group(2).strip()
             base = slugify(title)
             slugs[base] = slugs.get(base, 0) + 1
-            slug = base if slugs[base] == 1 else f"{base}-{slugs[base]}"
+            slug = base if slugs[base] == 1 else f"{base}-{slugs[base] - 1}"
             headings.append({"title": re.sub(r"[`*_]", "", title), "id": slug, "level": level})
-            output.append(f'<h{level} id="{slug}">{render_inline(title, source)}</h{level}>')
+            output.append(f'<h{level} id="{slug}">{render_inline(title, source, root)}</h{level}>')
             index += 1
             continue
         if re.match(r"^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$", line):
@@ -277,7 +294,7 @@ def render_blocks(
             index += 1
             continue
         if LIST_RE.match(line):
-            rendered, index = render_list(lines, index, source, headings, slugs)
+            rendered, index = render_list(lines, index, source, headings, slugs, root)
             output.append(rendered)
             continue
         if re.match(r"^\s*>", line):
@@ -285,15 +302,15 @@ def render_blocks(
             while index < len(lines) and re.match(r"^\s*>", lines[index]):
                 quoted.append(re.sub(r"^\s*>\s?", "", lines[index]))
                 index += 1
-            output.append(f"<blockquote>{render_blocks(quoted, source, headings, slugs)}</blockquote>")
+            output.append(f"<blockquote>{render_blocks(quoted, source, headings, slugs, root)}</blockquote>")
             continue
         if index + 1 < len(lines) and "|" in line and is_table_separator(lines[index + 1]):
-            rendered, index = render_table(lines, index, source)
+            rendered, index = render_table(lines, index, source, root)
             output.append(rendered)
             continue
         if HTML_BLOCK_RE.match(line):
             while index < len(lines) and HTML_BLOCK_RE.match(lines[index]):
-                output.append(render_inline(lines[index], source))
+                output.append(render_inline(lines[index], source, root))
                 index += 1
             continue
         paragraph = [line.strip()]
@@ -301,7 +318,7 @@ def render_blocks(
         while index < len(lines) and not is_block_start(lines, index):
             paragraph.append(lines[index].strip())
             index += 1
-        output.append(f"<p>{render_inline(' '.join(paragraph), source)}</p>")
+        output.append(f"<p>{render_inline(' '.join(paragraph), source, root)}</p>")
     return "\n".join(output)
 
 
@@ -315,9 +332,11 @@ class TextExtractor(HTMLParser):
             self.parts.append(data.strip())
 
 
-def render_markdown(markdown: str, source: str) -> tuple[str, list[dict[str, Any]], str]:
+def render_markdown(
+    markdown: str, source: str, root: Path = REPO_ROOT
+) -> tuple[str, list[dict[str, Any]], str]:
     headings: list[dict[str, Any]] = []
-    body = render_blocks(markdown.splitlines(), source, headings, {})
+    body = render_blocks(markdown.splitlines(), source, headings, {}, root)
     extractor = TextExtractor()
     extractor.feed(body)
     excerpt = " ".join(" ".join(extractor.parts).split())[:600]
@@ -383,7 +402,7 @@ def build_site(root: Path, out_dir: Path) -> dict[str, Any]:
     pages: list[str] = []
     for source, output, title in PAGES:
         markdown = (root / source).read_text(encoding="utf-8")
-        body, headings, excerpt = render_markdown(markdown, source)
+        body, headings, excerpt = render_markdown(markdown, source, root)
         navigation = "".join(
             f'<li><a href="{target}"{current}>{label}</a></li>'
             for _, target, label in PAGES

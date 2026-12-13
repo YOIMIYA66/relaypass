@@ -142,7 +142,19 @@ relaypass doctor --no-cache --cwd "<repo>" --backend copilot --backend kiro
 
 `relaypass doctor` reports runtime, Git/worktree readiness, state-directory health, and backend availability in one JSON report. Use `--cwd` to inspect a repository and repeatable `--backend` options to limit backend probes. Successful probes use a binary-fingerprint cache; pass `--no-cache` to either `probe` or `doctor` to bypass cache reads/writes and probe live.
 
-### 2. Optional Project Config (`.relaypass.toml`)
+### 2. Initialize a Project and MCP Client
+
+```bash
+# Preview a starter profile without writing files (the default)
+relaypass init --cwd .
+
+# Write .relaypass.toml and .cursor/mcp.json
+relaypass init --cwd . --mcp cursor --write
+```
+
+The init wizard detects installed CLIs and returns the generated TOML in its JSON preview. Add `--force` to overwrite existing outputs, `--profile-out` / `--mcp-out` for custom destinations, or `--no-cache` to probe live.
+
+### 3. Optional Project Config (`.relaypass.toml`)
 
 Save recurring multi-agent team defaults once per repo (or globally at `~/.config/relaypass/config.toml`):
 
@@ -172,7 +184,7 @@ reviewer_model = "<model>"
 
 Inspect resolved layers with `relaypass config show --cwd . --profile verify-only`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections. Set `review = false` in any profile, or pass `--no-review`, to skip independent review. Because repo-local `.relaypass.toml` is loaded automatically from `--cwd` (and `verify_cmds` execute locally when `enforce_verify = true`), pass an explicit `--config` file when targeting untrusted repositories.
 
-### 3. Choose a Composable Workflow
+### 4. Choose a Composable Workflow
 
 ```bash
 # 1. Direct single-agent delegation with mechanical allow/deny/audit/git gates
@@ -212,7 +224,7 @@ The flow example uses the built-in `fake` backend; remove `--dry-run` to execute
 > - `cycle --max-credits <n> --max-cost-usd <usd>` stops before extra review/fix rounds when cumulative credits or USD cost reach either limit, returning `state="budget_exceeded"` and exit `6`.
 > - Live phase milestones stream to `stderr` while `stdout` stays strict JSON (pass `-q` / `--quiet` to silence `stderr`).
 
-### 4. Bidirectional Follow-Up, Safe Revert & Accept
+### 5. Bidirectional Follow-Up, Safe Revert & Accept
 
 ```bash
 # Answer a NEED_INPUT question (exit 2) in the exact same native session and continue the cycle:
@@ -234,7 +246,7 @@ relaypass apply --check-overlaps <job1> <job2>
 
 `relaypass apply` runs `git apply --check` before modifying target files; use `--no-3way` to disable three-way application or `--target-cwd <dir>` to select another destination.
 
-### 5. Prune Inactive Job State
+### 6. Prune Inactive Job State
 
 ```bash
 # Preview the default retention policy (keep 20 newest; prune eligible jobs older than 7 days):
@@ -245,6 +257,19 @@ relaypass prune --keep-last 50 --older-than-days 30
 ```
 
 `--keep-last` and `--older-than-days` are independent filters; when both are set, jobs matching either filter are pruned. Cleanup is fail-closed: active slots, live worktrees, running/cancelling jobs, recent unreadable directories, and symlinks are protected. Use `--dry-run` to inspect the JSON plan without deleting anything.
+
+### 7. Monitor Activity and Build the Docs Site
+
+```bash
+# Render one terminal snapshot, or one machine-readable NDJSON snapshot
+relaypass watch --once --no-color
+relaypass watch --once --format json
+
+# Build the searchable, zero-dependency static documentation site
+python scripts/build_docs_site.py --out site
+```
+
+Without `--once`, `relaypass watch` refreshes every second; tune `--interval`, `--limit`, and `--flow-limit` as needed. The docs builder uses only the Python standard library, and `.github/workflows/docs.yml` provides an opt-in GitHub Pages deployment.
 
 ---
 
