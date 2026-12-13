@@ -14,6 +14,7 @@ PAGES = (
     ("docs/MCP.md", "mcp.html", "MCP Server"),
     ("docs/FLOW.md", "flow.html", "Workflows"),
     ("docs/PUBLISHING.md", "publishing.html", "Publishing"),
+    ("docs/COMPATIBILITY.md", "compatibility.html", "Compatibility"),
     ("CHANGELOG.md", "changelog.html", "Changelog"),
     ("ACCEPTANCE.md", "acceptance.html", "Benchmarks"),
     ("ROLLBACK.md", "rollback.html", "Rollback"),
