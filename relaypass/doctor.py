@@ -16,6 +16,7 @@ from typing import Any
 
 from . import __version__
 from .core import RelayError, utc_now
+from .doctor_fix import remediate_state
 from .probe_cache import probe_backends_cached
 from .process import file_lock, get_process_born, pid_alive, same_born
 from .runner import probe_backends
@@ -255,6 +256,8 @@ def run_doctor(
     stale_job_threshold: int = 20,
     large_state_mb: float = 50.0,
     use_cache: bool = True,
+    fix: bool = False,
+    fix_dry_run: bool = False,
 ) -> dict[str, Any]:
     package_dir = Path(__file__).resolve().parent
     runtime = {
@@ -266,6 +269,7 @@ def run_doctor(
         "module_entrypoint": (package_dir / "__main__.py").is_file(),
     }
     git = _inspect_git(cwd)
+    remediation = remediate_state(store, dry_run=bool(fix_dry_run)) if fix or fix_dry_run else None
     state = _inspect_state(store)
     backend_summary = _inspect_backends(
         backends,
@@ -277,7 +281,7 @@ def run_doctor(
     statuses = {check["status"] for check in checks}
     status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok"
     recommendations = [_RECOMMENDATIONS[check["name"]] for check in checks if check["status"] != "pass"]
-    return {
+    report = {
         "checked_at": utc_now(),
         "status": status,
         "runtime": runtime,
@@ -287,3 +291,6 @@ def run_doctor(
         "checks": checks,
         "recommendations": recommendations,
     }
+    if remediation is not None:
+        report["remediation"] = remediation
+    return report

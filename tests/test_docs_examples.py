@@ -60,7 +60,7 @@ def test_mcp_json_examples_register_the_stdio_server() -> None:
 def test_mcp_doc_tool_table_matches_the_registry() -> None:
     documented = set(TOOL_ROW_RE.findall(MCP_DOC.read_text(encoding="utf-8")))
     assert documented == {tool["name"] for tool in MCP_TOOLS}
-    assert len(documented) == len(MCP_TOOLS) == 14
+    assert len(documented) == len(MCP_TOOLS) == 15
 
 
 def test_flow_doc_event_names_exist_in_flow_module() -> None:
