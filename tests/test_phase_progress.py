@@ -53,9 +53,11 @@ def _init_repo(repo: Path) -> None:
     _run_git(repo, "init")
     _run_git(repo, "config", "user.email", "test@example.com")
     _run_git(repo, "config", "user.name", "Test User")
-    (repo / "flag.txt").write_text("bad\n", encoding="utf-8")
+    (repo / "flag.txt").write_text("bad\n", encoding="utf-8", newline="\n")
     (repo / "check.py").write_text(
-        "import sys\nsys.exit(0 if open('flag.txt').read().strip() == 'ok' else 1)\n", encoding="utf-8"
+        "import sys\nsys.exit(0 if open('flag.txt').read().strip() == 'ok' else 1)\n",
+        encoding="utf-8",
+        newline="\n",
     )
     _run_git(repo, "add", "-A")
     _run_git(repo, "commit", "-m", "initial")
@@ -69,7 +71,7 @@ def _cycle_script(path: Path) -> Path:
     """Verify fails -> fix passes verify -> review FAIL -> fix -> review PASS."""
     path.write_text(
         json.dumps([
-            {"session_id": "cycle-session", "writes": {"flag.txt": "bad\n"}, "response": WORKER},
+            {"session_id": "cycle-session", "writes": {"flag.txt": "still-bad\n"}, "response": WORKER},
             {"expect_resume": True, "writes": {"flag.txt": "ok\n"}, "response": WORKER},
             {"expect_role": "reviewer", "response": REVIEW_FAIL},
             {"expect_resume": True, "writes": {"notes.txt": "fixed\n"}, "response": WORKER},
@@ -143,7 +145,7 @@ def test_start_and_reply_emit_exact_phase_payloads(tmp_path: Path, monkeypatch: 
     _init_repo(repo)
     monkeypatch.setenv(
         "RELAYPASS_FAKE_SCRIPT",
-        json.dumps({"session_id": "s-1", "writes": {"flag.txt": "bad\n"}, "response": WORKER}),
+        json.dumps({"session_id": "s-1", "writes": {"flag.txt": "updated\n"}, "response": WORKER}),
     )
     store = JobStore(tmp_path / "state")
     events: list[dict[str, Any]] = []
@@ -253,7 +255,7 @@ def test_cli_start_reply_review_stream_events(tmp_path: Path, monkeypatch: pytes
     _init_repo(repo)
     (tmp_path / "steps.json").write_text(
         json.dumps([
-            {"session_id": "s-1", "writes": {"flag.txt": "bad\n"}, "response": WORKER},
+            {"session_id": "s-1", "writes": {"flag.txt": "updated\n"}, "response": WORKER},
             {"expect_resume": True, "writes": {"flag.txt": "ok\n"}, "response": WORKER},
             {"expect_role": "reviewer", "response": REVIEW_PASS},
         ]),
@@ -376,7 +378,7 @@ def test_mcp_start_streams_monotonic_progress_ticks(tmp_path: Path, monkeypatch:
     repo = tmp_path / "repo"
     _init_repo(repo)
     monkeypatch.setenv(
-        "RELAYPASS_FAKE_SCRIPT", json.dumps({"session_id": "s-1", "writes": {"flag.txt": "bad\n"}, "response": WORKER})
+        "RELAYPASS_FAKE_SCRIPT", json.dumps({"session_id": "s-1", "writes": {"flag.txt": "updated\n"}, "response": WORKER})
     )
     server = RelaypassMcpServer(JobStore(tmp_path / "state"))
     request = _tool_call("relaypass_start", {"cwd": str(repo), "brief": "Fix flag", "backend": "fake", "allow": ALLOW})
@@ -409,7 +411,7 @@ def test_mcp_reply_and_review_stream_progress_ticks(tmp_path: Path, monkeypatch:
     _init_repo(repo)
     (tmp_path / "steps.json").write_text(
         json.dumps([
-            {"session_id": "s-1", "writes": {"flag.txt": "bad\n"}, "response": WORKER},
+            {"session_id": "s-1", "writes": {"flag.txt": "updated\n"}, "response": WORKER},
             {"expect_resume": True, "writes": {"flag.txt": "ok\n"}, "response": WORKER},
             {"expect_role": "reviewer", "response": REVIEW_PASS},
         ]),
