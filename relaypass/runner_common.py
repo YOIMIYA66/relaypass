@@ -130,6 +130,33 @@ def make_stderr_event_callback(stream: TextIO | None = None) -> PhaseEventCallba
     return write_event
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    return path.is_symlink() or bool(is_junction is not None and is_junction())
+
+
+def attach_events_log(events_path: Path, on_event: PhaseEventCallback | None = None) -> PhaseEventCallback:
+    """Forward phase events to ``on_event`` and append each one as a JSON line to ``events_path``.
+
+    Logging is best-effort: symlinked targets are refused and write failures never reach the job.
+    """
+    lock = threading.Lock()
+
+    def record(event: dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event(event)
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+            with lock:
+                if _is_link_or_junction(events_path):
+                    return
+                events_path.parent.mkdir(parents=True, exist_ok=True)
+                with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(line)
+
+    return record
+
+
 def _nonfile_baseline(snap: WorkspaceSnapshot) -> dict[str, Any]:
     return {
         "cwd": snap.cwd,
