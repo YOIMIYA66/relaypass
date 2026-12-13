@@ -32,9 +32,9 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 - **Composable Automation (`cycle`)** — Combines `Worker → Mechanical Gate → optional Verify Gate → optional Independent Reviewer → Auto-Fix`. Use `--no-review` for worker/verify-only cycles, or `review` as a separate opt-in step.
 - **Mechanical Safety Gates + One-Click Safe `revert`** — Enforces `--allow` edit whitelists, `--deny` forbidden globs, `HEAD` unchanged by default (`forbid_commit=True`, configurable with `--allow-commit`), `--audit-log-unchanged` SHA-256 invariance, non-git fail-closed checks, and fail-closed zero-diff verification on reviewers. `relaypass revert <job_id>` undoes *only* that job's touched files while preserving unrelated WIP.
 - **Bounded Parallelism + Isolated `--worktree` Mode** — Runs up to `--max-concurrent 4` concurrent agents on Windows and POSIX using pure Python stdlib locking (`msvcrt` on Windows, `fcntl` on POSIX): parallel read-only/review agents, disjoint-glob write agents, or automatic detached git worktrees with exported `changes.patch`.
-- **Declarative TOML DAGs + Zero-Credit Benchmarks** — Preview or execute validated run/cycle/synthesize workflows with checkpoints and Mermaid traces; measure probe-cache, snapshot, and fake gated-cycle hot paths without model credits.
-- **Full-Spec MCP** — Exposes 15 tools plus flow checkpoint resources, resource templates, built-in prompts, and opt-in real-time progress notifications over stdio.
-- **Zero Dependencies + `.relaypass.toml` Profiles** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, and a vendor-neutral `SKILL.md`.
+- **Declarative TOML DAGs, Local Telemetry & Zero-Credit Benchmarks** — Preview or execute validated run/cycle/synthesize workflows with checkpoints and Mermaid traces; summarize local job/flow latency, gate pass rates, rework rates, and spend with `relaypass stats`; measure hot paths without model credits via `relaypass bench`.
+- **Full-Spec MCP & Fine-Grained Phase Progress** — Exposes 15 tools plus flow checkpoint resources, resource templates, built-in prompts, CLI `--stream-events` NDJSON phase milestones, and intermediate MCP `notifications/progress` ticks (`0` → `1..95` → `100`) over stdio.
+- **Zero Dependencies, `.relaypass.toml` Profiles & IDE JSON Schemas** — Pure Python 3.11+ standard library (`tomllib`), native Windows `.cmd` launcher, Draft 2020-12 JSON Schemas (`relaypass schema` + static IDE schemas in `docs/schemas/`), and a vendor-neutral `SKILL.md`.
 
 ### How `relaypass` Compares
 
@@ -191,7 +191,7 @@ reviewer_backend = "qoder"
 reviewer_model = "<model>"
 ```
 
-Inspect resolved layers with `relaypass config show --cwd . --profile verify-only`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections. Set `review = false` in any profile, or pass `--no-review`, to skip independent review. Because repo-local `.relaypass.toml` is loaded automatically from `--cwd` (and `verify_cmds` execute locally when `enforce_verify = true`), pass an explicit `--config` file when targeting untrusted repositories.
+Inspect resolved layers with `relaypass config show --cwd . --profile verify-only`. For native TOML autocomplete and validation in VS Code / Cursor / Zed (via Taplo or Even Better TOML), point your file at the hosted static schemas ([`relaypass-config.schema.json`](docs/schemas/relaypass-config.schema.json), [`flow-spec.schema.json`](docs/schemas/flow-spec.schema.json)) or export local copies with `relaypass schema --output ./schemas`. Security-restrictive lists (`deny`, `audit_logs`) **union** across global, repo, and CLI layers so narrow profiles never drop repo protections. Set `review = false` in any profile, or pass `--no-review`, to skip independent review. Because repo-local `.relaypass.toml` is loaded automatically from `--cwd` (and `verify_cmds` execute locally when `enforce_verify = true`), pass an explicit `--config` file when targeting untrusted repositories.
 
 ### 4. Choose a Composable Workflow
 
@@ -223,15 +223,27 @@ relaypass flows run examples/flow_pipeline.toml --dry-run
 
 # Run reproducible offline benchmarks without spending model credits
 relaypass bench --no-probe --runs 1
+
+# Summarize local latency, gate pass rates, rework, credits, and top gate violations
+relaypass stats --days 30 --format markdown --raw
+relaypass stats --format csv --output stats.csv
+
+# Print or export pure-stdlib Draft 2020-12 JSON Schemas (config, flow, job)
+relaypass schema config --pretty
+relaypass schema --output ./schemas
+
+# Stream structured NDJSON phase milestones to stderr while stdout stays strict JSON
+relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
+  --allow "src/module.py" --stream-events --brief "Fix edge case X."
 ```
 
-The flow example uses the built-in `fake` backend; remove `--dry-run` to execute its parallel read-only analyses and final synthesis. `relaypass bench` also supports `--format markdown --raw` for a copy-paste-ready table and `--output <path>` for file output.
+The flow example uses the built-in `fake` backend; remove `--dry-run` to execute its parallel read-only analyses and final synthesis. `relaypass bench` also supports `--format markdown --raw` for a copy-paste-ready table and `--output <path>` for file output. `relaypass stats` summarizes persisted `jobs/` and `flows/` in JSON, Markdown, or CSV (`--days`, `--backend`, `--output`, `--raw`).
 
 > **Tips**:
 > - `--enforce-verify` runs `--verify-cmd` locally after the worker finishes; failures feed back into the same worker session (or exit `6`) before optional review.
 > - `--worktree` runs the selected workflow in an isolated detached git worktree, keeps your main working tree untouched, exports `changes.patch`, and lets multiple overlapping write agents run concurrently on the same repo.
 > - `cycle --max-credits <n> --max-cost-usd <usd>` stops before extra review/fix rounds when cumulative credits or USD cost reach either limit, returning `state="budget_exceeded"` and exit `6`.
-> - Live phase milestones stream to `stderr` while `stdout` stays strict JSON (pass `-q` / `--quiet` to silence `stderr`).
+> - Live phase milestones stream to `stderr` while `stdout` stays strict JSON (pass `-q` / `--quiet` to silence `stderr`, or `--stream-events` on `start`/`reply`/`review`/`cycle` for pure NDJSON phase events: `worker_started`, `gate_checked`, `verify_started`, `verify_completed`, `review_started`, `review_completed`, `fix_round_started`, `completed`).
 
 ### 5. Bidirectional Follow-Up, Safe Revert & Accept
 

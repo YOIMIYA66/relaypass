@@ -9,7 +9,8 @@
 - Mechanical safety gates: allow/deny globs, `HEAD` guard, audit-log SHA-256 invariance, fail-closed reviewers.
 - Isolated `--worktree` execution with exported `changes.patch`, bounded parallelism, and one-click safe `revert`.
 - Declarative TOML DAG workflows with dry-run Mermaid previews, checkpoints, parallel fan-out, and synthesis.
-- Reproducible zero-credit benchmarks plus full-spec MCP `prompts/list` / `prompts/get`, `resources/templates/list`, and `notifications/progress`.
+- Local execution telemetry (`relaypass stats`), pure-stdlib Draft 2020-12 IDE JSON Schemas (`relaypass schema`), and fine-grained CLI `--stream-events` + MCP `notifications/progress` phase streaming.
+- Reproducible zero-credit benchmarks plus full-spec MCP `prompts/list` / `prompts/get`, `resources/templates/list`, and intermediate `notifications/progress`.
 - Zero runtime dependencies — Python 3.11+ standard library only.
 
 ## Installation
@@ -125,6 +126,18 @@ relaypass flows run examples/flow_pipeline.toml --dry-run
 # Run reproducible zero-credit benchmarks and emit a raw Markdown table
 relaypass bench --no-probe --runs 1
 relaypass bench --no-probe --no-cycle --runs 1 --format markdown --raw
+
+# Summarize local latency, gate pass rate, rework rate, credits/USD spend, and top gate violations
+relaypass stats --days 30 --format markdown --raw
+relaypass stats --format csv --output stats.csv
+
+# Print or export pure-stdlib Draft 2020-12 JSON Schemas for IDE TOML validation
+relaypass schema config --pretty
+relaypass schema --output ./schemas
+
+# Stream structured NDJSON phase milestones to stderr while stdout stays strict JSON
+relaypass cycle --cwd "<repo>" --backend qoder --model "<model>" \
+  --allow "src/module.py" --stream-events --brief "Fix edge case X."
 
 # Inspect or prune persisted flow checkpoints
 relaypass flows list --pretty

@@ -31,7 +31,7 @@ def _non_negative_int(value: str) -> int:
     return number
 
 
-def _add_common_store_args(p: argparse.ArgumentParser) -> None:
+def _add_common_store_args(p: argparse.ArgumentParser, *, stream_events: bool = False) -> None:
     p.add_argument("--state-dir", type=Path, default=None, help="Override state/artifact directory")
     p.add_argument(
         "--max-concurrent",
@@ -47,6 +47,11 @@ def _add_common_store_args(p: argparse.ArgumentParser) -> None:
         help="Pretty-print indented JSON output (default: compact single-line JSON)",
     )
     p.add_argument("-q", "--quiet", action="store_true", default=None, help="Suppress stderr progress updates")
+    if stream_events:
+        p.add_argument(
+            "--stream-events", action="store_true", default=False,
+            help="Emit structured NDJSON phase progress events to stderr",
+        )
 
 
 def _add_policy_args(p: argparse.ArgumentParser) -> None:
@@ -324,6 +329,45 @@ def _add_watch_parser(sub: Any) -> None:
     p_watch.add_argument("--max-ticks", type=_positive_int, default=None, help="Stop after N ticks (optional)")
 
 
+def _add_stats_parser(sub: Any) -> None:
+    p_stats = sub.add_parser("stats", help="Summarize local job and flow telemetry (latency, gates, rework, spend)")
+    _add_common_store_args(p_stats)
+    p_stats.add_argument(
+        "--days", type=float, default=None, help="Only include jobs and flows updated within the last N days"
+    )
+    p_stats.add_argument("--backend", default=None, help="Filter telemetry to a single backend name")
+    p_stats.add_argument(
+        "--format",
+        choices=("json", "markdown", "md", "csv"),
+        default="json",
+        help="Output format: json (default), markdown/md, or csv",
+    )
+    p_stats.add_argument("--output", type=Path, default=None, help="Write rendered output directly to this file path")
+    p_stats.add_argument(
+        "--raw",
+        action="store_true",
+        default=False,
+        help="Write raw formatted content directly to stdout (conflicts with --output)",
+    )
+
+
+def _add_schema_parser(sub: Any) -> None:
+    p_schema = sub.add_parser("schema", help="Print or export JSON Schemas for config, flow, or job records")
+    p_schema.add_argument(
+        "target",
+        nargs="?",
+        choices=("config", "flow", "job"),
+        default=None,
+        help="Schema target: config, flow, or job (omit for all schemas)",
+    )
+    p_schema.add_argument(
+        "--output", type=Path, default=None, help="Write generated *.schema.json file(s) into this directory"
+    )
+    p_schema.add_argument(
+        "--pretty", action="store_true", help="Pretty-print indented JSON output (default: compact single-line JSON)"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     backend_names = "|".join(list_backends())
     parser = _RelayArgumentParser(
@@ -347,7 +391,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # start
     p_start = sub.add_parser("start", help="Start a delegated worker or readonly job")
-    _add_common_store_args(p_start)
+    _add_common_store_args(p_start, stream_events=True)
     _add_policy_args(p_start)
     p_start.add_argument("--cwd", type=Path, required=True, help="Target workspace directory")
     p_start.add_argument("--backend", default=None, help=f"Backend CLI ({backend_names})")
@@ -361,7 +405,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # reply
     p_reply = sub.add_parser("reply", help="Reply to an existing job in its exact native session")
-    _add_common_store_args(p_reply)
+    _add_common_store_args(p_reply, stream_events=True)
     p_reply.add_argument("job_id", help="Job ID to continue")
     p_reply.add_argument("--message", default=None, help="Inline reply message")
     p_reply.add_argument("--message-file", default=None, help="Path to UTF-8 reply message file")
@@ -370,7 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # review
     p_rev = sub.add_parser("review", help="Run a fresh read-only independent reviewer over a job's diff")
-    _add_common_store_args(p_rev)
+    _add_common_store_args(p_rev, stream_events=True)
     p_rev.add_argument("job_id", help="Job ID to review")
     p_rev.add_argument(
         "--backend", default=None, help=f"Reviewer backend ({backend_names}; defaults to job's backend)"
@@ -387,7 +431,7 @@ def build_parser() -> argparse.ArgumentParser:
         "cycle",
         help="Run automated Worker -> Mechanical Gate -> [Verify Gate] -> [Optional Reviewer] -> Auto-Fix loop",
     )
-    _add_common_store_args(p_cyc)
+    _add_common_store_args(p_cyc, stream_events=True)
     _add_policy_args(p_cyc)
     p_cyc.add_argument("--cwd", type=Path, default=None, help="Target workspace directory (for fresh job)")
     p_cyc.add_argument("--brief", default=None, help="Inline task brief (for fresh job)")
@@ -462,5 +506,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_mcp_parser(sub)
     _add_report_parser(sub)
     _add_bench_parser(sub)
+    _add_stats_parser(sub)
+    _add_schema_parser(sub)
 
     return parser

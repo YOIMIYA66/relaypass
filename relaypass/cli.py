@@ -45,6 +45,9 @@ from .runner import (
     show_status,
     start_job,
 )
+from .runner_common import make_stderr_event_callback
+from .schemas import export_schemas, get_schema
+from .stats import collect_stats, format_stats_output
 from .store import JobStore, default_state_dir
 from .watch import watch_loop
 
@@ -106,7 +109,14 @@ def _emit(data: dict[str, Any], *, pretty: bool = False) -> None:
     sys.stdout.flush()
 
 
+def _phase_event_options(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]:
+    streaming = bool(getattr(args, "stream_events", False))
+    kwargs = {"on_event": make_stderr_event_callback(sys.stderr)} if streaming else {}
+    return streaming, kwargs
+
+
 def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    streaming, event_kwargs = _phase_event_options(args)
     merged = merge_cli_overrides(
         eff,
         {
@@ -147,7 +157,7 @@ def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         enforce_verify=bool(merged["enforce_verify"]),
         review=bool(merged["review"]),
         use_worktree=bool(merged["worktree"]),
-        quiet=bool(merged["quiet"]),
+        quiet=bool(merged["quiet"]) or streaming,
         timeout=int(merged["timeout"]),
         binary=args.binary,
         max_output_tokens=merged["max_output_tokens"],
@@ -156,10 +166,12 @@ def _start_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         reviewer_model=merged["reviewer_model"],
         reviewer_effort=merged["reviewer_effort"],
         max_fix_rounds=int(merged["max_fix_rounds"]),
+        **event_kwargs,
     )
 
 
 def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any]) -> dict[str, Any]:
+    streaming, event_kwargs = _phase_event_options(args)
     merged = merge_cli_overrides(
         eff,
         {
@@ -219,7 +231,7 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         ),
         review=args.review if args.review is not None else (None if args.resume_job else bool(merged["review"])),
         use_worktree=bool(merged["worktree"]),
-        quiet=bool(merged["quiet"]),
+        quiet=bool(merged["quiet"]) or streaming,
         max_fix_rounds=None if args.resume_job and args.max_fix_rounds is None else int(merged["max_fix_rounds"]),
         timeout=int(merged["timeout"]),
         worker_binary=args.worker_binary,
@@ -228,6 +240,7 @@ def _cycle_command(args: argparse.Namespace, store: JobStore, eff: dict[str, Any
         max_model_request_retries=merged["max_model_request_retries"],
         max_credits=args.max_credits,
         max_cost_usd=args.max_cost_usd,
+        **event_kwargs,
     )
 
 
@@ -265,6 +278,108 @@ def _config_command(args: argparse.Namespace, *, pretty: bool) -> int:
     raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
 
+def _schema_command(args: argparse.Namespace, *, pretty: bool) -> int:
+    if args.output is not None:
+        _emit(export_schemas(args.target, output_dir=args.output), pretty=pretty)
+        return 0
+    if args.target is not None:
+        _emit(get_schema(args.target), pretty=pretty)
+        return 0
+    _emit(export_schemas(None, output_dir=None), pretty=pretty)
+    return 0
+
+
+def _stats_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.raw and args.output is not None:
+        raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+    stats = collect_stats(store, days=args.days, backend=args.backend)
+    if args.format == "json" and args.output is None and not args.raw:
+        _emit(stats, pretty=pretty)
+        return 0
+    out = format_stats_output(stats, fmt=args.format, output_path=args.output)
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _bench_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.raw and args.output is not None:
+        raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+    if args.raw and args.format == "json":
+        raise RelayError("conflicting_args", "--raw requires --format markdown or md")
+    report = run_benchmark(
+        store,
+        cwd=args.cwd,
+        backends=args.backend,
+        runs=args.runs,
+        include_probe=not args.no_probe,
+        include_snapshot=not args.no_snapshot,
+        include_cycle=not args.no_cycle,
+    )
+    out = format_benchmark_output(report, fmt=args.format, output_path=args.output)
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _flows_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.flows_command == "run":
+        spec = load_flow_spec(args.spec_file)
+        out = run_flow_spec(
+            spec,
+            cwd=args.cwd,
+            store=store,
+            flow_id=args.flow_id,
+            resume_from=args.resume_from,
+            dry_run=bool(args.dry_run),
+            event_stream=sys.stderr if (args.stream_events or args.ansi_progress) else None,
+            ansi_progress=bool(args.ansi_progress),
+            max_workers=args.max_workers,
+        )
+        _emit(out, pretty=pretty)
+        return 0 if args.dry_run or bool(out.get("ok")) else 1
+    if args.flows_command == "list":
+        out = list_flows(store, limit=args.limit)
+    elif args.flows_command == "show":
+        out = show_flow(store, args.flow_id)
+    elif args.flows_command == "prune":
+        out = prune_flows(
+            store,
+            keep_last=args.keep_last,
+            older_than_days=args.older_than_days,
+            dry_run=bool(args.dry_run),
+        )
+    else:
+        raise RelayError("unknown_command", f"Unsupported flows subcommand: {args.flows_command}")
+    _emit(out, pretty=pretty)
+    return 0
+
+
+def _report_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
+    if args.raw and args.output is not None:
+        raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+    out = generate_job_report(
+        store,
+        job_id=args.job_id,
+        fmt=args.format,
+        output_path=args.output,
+        include_patch=not args.no_patch,
+        max_patch_bytes=args.max_patch_bytes,
+    )
+    if args.raw:
+        sys.stdout.write(str(out.get("content") or ""))
+        sys.stdout.flush()
+        return 0
+    _emit(out, pretty=pretty)
+    return 0
+
+
 def _completions_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     script = generate_completion(args.shell, prog=args.prog, parser=parser)
     if args.json:
@@ -294,15 +409,18 @@ def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, 
         return _start_command(args, store, eff)
     if args.command == "reply":
         msg = _read_text_arg(args.message, args.message_file, "message") or ""
+        streaming, event_kwargs = _phase_event_options(args)
         return reply_job(
             store,
             job_id=args.job_id,
             message=msg,
-            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]) or streaming,
             timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
             binary=args.binary,
+            **event_kwargs,
         )
     if args.command == "review":
+        streaming, event_kwargs = _phase_event_options(args)
         return review_job(
             store,
             job_id=args.job_id,
@@ -311,9 +429,10 @@ def _dispatch_command(args: argparse.Namespace, store: JobStore, eff: dict[str, 
             reviewer_effort=args.effort or eff["reviewer_effort"],
             verify_cmds=args.verify_cmd,
             allow_opaque=bool(args.allow_opaque if args.allow_opaque is not None else eff["allow_opaque"]),
-            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]),
+            quiet=bool(args.quiet if args.quiet is not None else eff["quiet"]) or streaming,
             timeout=int(args.timeout if args.timeout is not None else eff["timeout"]),
             binary=args.binary,
+            **event_kwargs,
         )
     if args.command == "cycle":
         return _cycle_command(args, store, eff)
@@ -382,6 +501,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "config":
             return _config_command(args, pretty=pretty)
 
+        if args.command == "schema":
+            return _schema_command(args, pretty=pretty)
+
         store, eff = _resolve_store(args)
         if args.command == "init":
             out = _init_command(args, store)
@@ -389,77 +511,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "watch":
             return _watch_command(args, store)
+        if args.command == "stats":
+            return _stats_command(args, store, pretty=pretty)
         if args.command == "bench":
-            if args.raw and args.output is not None:
-                raise RelayError("conflicting_args", "--raw cannot be combined with --output")
-            if args.raw and args.format == "json":
-                raise RelayError("conflicting_args", "--raw requires --format markdown or md")
-            report = run_benchmark(
-                store,
-                cwd=args.cwd,
-                backends=args.backend,
-                runs=args.runs,
-                include_probe=not args.no_probe,
-                include_snapshot=not args.no_snapshot,
-                include_cycle=not args.no_cycle,
-            )
-            out = format_benchmark_output(report, fmt=args.format, output_path=args.output)
-            if args.raw:
-                sys.stdout.write(str(out.get("content") or ""))
-                sys.stdout.flush()
-                return 0
-            _emit(out, pretty=pretty)
-            return 0
+            return _bench_command(args, store, pretty=pretty)
         if args.command == "flows":
-            if args.flows_command == "run":
-                spec = load_flow_spec(args.spec_file)
-                out = run_flow_spec(
-                    spec,
-                    cwd=args.cwd,
-                    store=store,
-                    flow_id=args.flow_id,
-                    resume_from=args.resume_from,
-                    dry_run=bool(args.dry_run),
-                    event_stream=sys.stderr if (args.stream_events or args.ansi_progress) else None,
-                    ansi_progress=bool(args.ansi_progress),
-                    max_workers=args.max_workers,
-                )
-                _emit(out, pretty=pretty)
-                return 0 if args.dry_run or bool(out.get("ok")) else 1
-            if args.flows_command == "list":
-                out = list_flows(store, limit=args.limit)
-            elif args.flows_command == "show":
-                out = show_flow(store, args.flow_id)
-            elif args.flows_command == "prune":
-                out = prune_flows(
-                    store,
-                    keep_last=args.keep_last,
-                    older_than_days=args.older_than_days,
-                    dry_run=bool(args.dry_run),
-                )
-            else:
-                raise RelayError("unknown_command", f"Unsupported flows subcommand: {args.flows_command}")
-            _emit(out, pretty=pretty)
-            return 0
+            return _flows_command(args, store, pretty=pretty)
         if args.command == "mcp":
             return serve_stdio(RelaypassMcpServer(store))
         if args.command == "report":
-            if args.raw and args.output is not None:
-                raise RelayError("conflicting_args", "--raw cannot be combined with --output")
-            out = generate_job_report(
-                store,
-                job_id=args.job_id,
-                fmt=args.format,
-                output_path=args.output,
-                include_patch=not args.no_patch,
-                max_patch_bytes=args.max_patch_bytes,
-            )
-            if args.raw:
-                sys.stdout.write(str(out.get("content") or ""))
-                sys.stdout.flush()
-                return 0
-            _emit(out, pretty=pretty)
-            return 0
+            return _report_command(args, store, pretty=pretty)
 
         out = _dispatch_command(args, store, eff)
         _emit(out, pretty=pretty)

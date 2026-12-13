@@ -49,6 +49,8 @@ def test_build_writes_all_pages_and_offline_assets(site: Path) -> None:
         "assets/search.js",
         ".nojekyll",
         "docs/assets/icon.svg",
+        "schemas/relaypass-config.schema.json",
+        "schemas/flow-spec.schema.json",
     ]
     for relative in expected:
         path = site / relative

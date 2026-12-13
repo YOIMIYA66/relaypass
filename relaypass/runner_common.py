@@ -5,8 +5,9 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TextIO
 
 from .core import RelayError, RoundResult, utc_now
 from .policy import (
@@ -22,6 +23,111 @@ from .process import cancel_file_scope, file_lock
 from .store import JobStore
 
 TERMINAL_STATES = frozenset({"accepted", "cancelled", "reverted"})
+PhaseEventCallback = Callable[[dict[str, Any]], None]
+PHASE_EVENTS = (
+    "worker_started",
+    "gate_checked",
+    "verify_started",
+    "verify_completed",
+    "review_started",
+    "review_completed",
+    "fix_round_started",
+    "completed",
+)
+
+
+def _emit_phase(
+    on_event: PhaseEventCallback | None, event_type: str, **fields: Any
+) -> dict[str, Any] | None:
+    if on_event is None:
+        return None
+    event = {"ts": utc_now(), "event": event_type, **fields}
+    on_event(event)
+    return event
+
+
+def _emit_worker_started(
+    on_event: PhaseEventCallback | None, job: dict[str, Any], adapter: Any, round_index: int, resuming: bool
+) -> None:
+    _emit_phase(
+        on_event, "worker_started", job_id=job["job_id"], round_index=round_index, role=job["role"],
+        backend=adapter.name, model=job["model"], resuming=resuming,
+    )
+
+
+def _emit_gate_checked(
+    on_event: PhaseEventCallback | None, job_id: str, round_index: int, role: str, gate: Any
+) -> None:
+    _emit_phase(
+        on_event, "gate_checked", job_id=job_id, round_index=round_index, role=role,
+        passed=bool(gate.passed), touched_count=len(gate.touched_files), violations_count=len(gate.violations),
+    )
+
+
+def _emit_verification_completed(on_event: PhaseEventCallback | None, job_id: str, verify_result: Any) -> None:
+    _emit_phase(
+        on_event, "verify_completed", job_id=job_id, passed=bool(verify_result.passed),
+        commands_count=len(verify_result.results),
+        failed_count=sum(1 for result in verify_result.results if not result["passed"]),
+    )
+
+
+def _emit_review_started(
+    on_event: PhaseEventCallback | None, job_id: str, round_index: int, adapter: Any, model: str
+) -> None:
+    _emit_phase(
+        on_event, "review_started", job_id=job_id, round_index=round_index, backend=adapter.name, model=model
+    )
+
+
+def _emit_review_completed(
+    on_event: PhaseEventCallback | None, job_id: str, round_index: int, result: Any, parsed: Any, gate: Any
+) -> None:
+    _emit_phase(
+        on_event, "review_completed", job_id=job_id, round_index=round_index, backend=result.backend,
+        model=result.model, verdict=parsed.status, gate_passed=bool(gate.passed), duration_ms=result.duration_ms,
+    )
+
+
+def _emit_fix_round_started(
+    on_event: PhaseEventCallback | None, job_id: str, attempt: int, max_fixes: int, reason: str
+) -> None:
+    _emit_phase(
+        on_event, "fix_round_started", job_id=job_id, attempt=attempt, max_fixes=max_fixes, reason=reason
+    )
+
+
+def _emit_completed(
+    on_event: PhaseEventCallback | None, job_id: str, operation: str, payload: dict[str, Any]
+) -> None:
+    _emit_phase(
+        on_event, "completed", job_id=job_id, state=payload["state"], operation=operation,
+        rounds_count=payload.get("rounds_count", 0),
+    )
+
+
+def _without_completed(on_event: PhaseEventCallback | None) -> PhaseEventCallback | None:
+    if on_event is None:
+        return None
+
+    def forward(event: dict[str, Any]) -> None:
+        if event.get("event") != "completed":
+            on_event(event)
+
+    return forward
+
+
+def make_stderr_event_callback(stream: TextIO | None = None) -> PhaseEventCallback:
+    output = stream or sys.stderr
+    lock = threading.Lock()
+
+    def write_event(event: dict[str, Any]) -> None:
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with lock:
+            output.write(line)
+            output.flush()
+
+    return write_event
 
 
 def _nonfile_baseline(snap: WorkspaceSnapshot) -> dict[str, Any]:
@@ -140,6 +246,35 @@ def _set_cycle_state(store: JobStore, job_id: str, new_state: str) -> dict[str, 
         job["state"] = new_state
         store.save_job(job)
     return _compact_payload(job)
+
+
+def _check_budget(job: dict[str, Any], max_credits: float | None, max_cost_usd: float | None) -> dict[str, Any] | None:
+    summary = job.get("credits_summary") or {}
+    total_credits, total_cost_usd = summary.get("total_credits"), summary.get("total_cost_usd")
+    reason = None
+    if max_credits is not None and total_credits is not None and total_credits >= max_credits:
+        reason = "max_credits"
+    elif max_cost_usd is not None and total_cost_usd is not None and total_cost_usd >= max_cost_usd:
+        reason = "max_cost_usd"
+    if reason is None:
+        return None
+    return {
+        "exceeded": True, "reason": reason, "total_credits": total_credits, "max_credits": max_credits,
+        "total_cost_usd": total_cost_usd, "max_cost_usd": max_cost_usd,
+    }
+
+
+def _stop_if_budget_exceeded(
+    store: JobStore, job: dict[str, Any], max_credits: float | None, max_cost_usd: float | None
+) -> dict[str, Any] | None:
+    budget = _check_budget(job, max_credits, max_cost_usd)
+    if budget is None:
+        return None
+    job["budget"] = budget
+    store.save_job(job)
+    _set_cycle_state(store, job["job_id"], "budget_exceeded")
+    job["state"] = "budget_exceeded"
+    return _compact_payload(job, extra={"budget": budget})
 
 
 def _reject_cancelling(job: dict[str, Any]) -> None:
