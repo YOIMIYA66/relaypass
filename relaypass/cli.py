@@ -20,10 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from .apply import apply_job_patch, check_patch_overlaps
+from .bench import format_benchmark_output, run_benchmark
 from .cli_parsers import build_parser
 from .config import merge_cli_overrides, resolve_config
 from .core import RelayError
 from .doctor import run_doctor
+from .flow_spec import load_flow_spec, run_flow_spec
 from .flows_admin import list_flows, prune_flows, show_flow
 from .mcp_server import RelaypassMcpServer, serve_stdio
 from .probe_cache import probe_backends_cached
@@ -323,7 +325,43 @@ def main(argv: list[str] | None = None) -> int:
             raise RelayError("unknown_command", f"Unsupported config subcommand: {args.config_command}")
 
         store, eff = _resolve_store(args)
+        if args.command == "bench":
+            if args.raw and args.output is not None:
+                raise RelayError("conflicting_args", "--raw cannot be combined with --output")
+            if args.raw and args.format == "json":
+                raise RelayError("conflicting_args", "--raw requires --format markdown or md")
+            report = run_benchmark(
+                store,
+                cwd=args.cwd,
+                backends=args.backend,
+                runs=args.runs,
+                include_probe=not args.no_probe,
+                include_snapshot=not args.no_snapshot,
+                include_cycle=not args.no_cycle,
+            )
+            out = format_benchmark_output(report, fmt=args.format, output_path=args.output)
+            if args.raw:
+                sys.stdout.write(str(out.get("content") or ""))
+                sys.stdout.flush()
+                return 0
+            _emit(out, pretty=pretty)
+            return 0
         if args.command == "flows":
+            if args.flows_command == "run":
+                spec = load_flow_spec(args.spec_file)
+                out = run_flow_spec(
+                    spec,
+                    cwd=args.cwd,
+                    store=store,
+                    flow_id=args.flow_id,
+                    resume_from=args.resume_from,
+                    dry_run=bool(args.dry_run),
+                    event_stream=sys.stderr if (args.stream_events or args.ansi_progress) else None,
+                    ansi_progress=bool(args.ansi_progress),
+                    max_workers=args.max_workers,
+                )
+                _emit(out, pretty=pretty)
+                return 0 if args.dry_run or bool(out.get("ok")) else 1
             if args.flows_command == "list":
                 out = list_flows(store, limit=args.limit)
             elif args.flows_command == "show":

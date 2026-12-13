@@ -195,6 +195,8 @@ Inspect or clean persisted flow checkpoints under `<state-dir>/flows/` with `rel
 relaypass flows list --limit 20 --pretty
 relaypass flows show <flow_id> --pretty
 relaypass flows prune --keep-last 20 --older-than-days 7 --dry-run --pretty
+relaypass flows run examples/flow_pipeline.toml --dry-run --pretty
+relaypass flows run examples/flow_pipeline.toml --cwd "<repo>" --stream-events
 ```
 
 `flows prune` is fail-closed: it refuses symlinks or paths escaping `<state-dir>/flows/` and requires at least one of `--keep-last` or `--older-than-days`.

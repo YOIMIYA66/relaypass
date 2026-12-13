@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.1.x | Yes |
-| 1.0.x | No |
+| 1.2.x | Yes |
+| 1.1.x | No |
 | Older releases | No |
 
 Install the latest supported release before reporting a reproducible issue.

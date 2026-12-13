@@ -138,7 +138,7 @@ def _parse_step(raw: Any, index: int) -> StepSpec:
     if not JOB_ID_RE.fullmatch(step_id):
         raise _invalid(f"Invalid step id {step_id!r}; use [A-Za-z0-9._-]")
     prompt = _string(data.get("prompt"), f"{label}.prompt", non_empty=True)
-    depends_on = _strings(data.get("depends_on", []), f"{label}.depends_on")
+    depends_on = tuple(dict.fromkeys(_strings(data.get("depends_on", []), f"{label}.depends_on")))
     values: dict[str, Any] = {}
     if kind in ("run", "cycle"):
         values["agent"] = _string(data.get("agent"), f"{label}.agent", non_empty=True)
@@ -282,7 +282,9 @@ def _step_agent(spec: FlowSpec, step: StepSpec) -> AgentSpec:
     return spec.agents[step.agent]
 
 
-def _execute_step(ctx: FlowContext, spec: FlowSpec, step: StepSpec, prompt: str) -> StepResult:
+def _execute_step(
+    ctx: FlowContext, spec: FlowSpec, step: StepSpec, prompt: str, max_workers: int
+) -> StepResult:
     if step.kind == "run":
         return ctx.run(_step_agent(spec, step), prompt, stage=step.id)
     if step.kind == "cycle":
@@ -300,6 +302,7 @@ def _execute_step(ctx: FlowContext, spec: FlowSpec, step: StepSpec, prompt: str)
         agents=[spec.agents[name] for name in step.agents],
         synthesizer=spec.agents[step.synthesizer],
         stage=step.id,
+        max_workers=max_workers,
     )
     return result
 
@@ -317,7 +320,7 @@ def _execute_layer(
     parallel_ids = {step.id for step in run_steps} if len(run_steps) > 1 else set()
     for step in layer:
         if step.id not in parallel_ids:
-            layer_results[step.id] = _execute_step(ctx, spec, step, prompts[step.id])
+            layer_results[step.id] = _execute_step(ctx, spec, step, prompts[step.id], max_workers)
     return layer_results
 
 
