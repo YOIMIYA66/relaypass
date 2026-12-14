@@ -6,6 +6,7 @@ import http.client
 import json
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -403,3 +404,82 @@ def test_repo_read_rejects_oversized_file(tmp_path: Path, monkeypatch: pytest.Mo
     with pytest.raises(RelayError) as exc:
         mcp_repo_tools.repo_read(tmp_path, path="big.txt")
     assert exc.value.code == "file_too_large"
+
+
+def test_mcp_dispatch_exposes_idempotency_key_and_deduplicates_tools_call(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    store = JobStore(tmp_path / "state")
+    policy = build_mcp_policy(
+        allowed_roots=[repo], allowed_backends=["fake"], disable_verify_cmds=True
+    )
+    server = RelaypassMcpServer(store, policy=policy)
+
+    listed = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert listed is not None
+    tools = {tool["name"]: tool for tool in listed["result"]["tools"]}
+    schema = tools["relaypass_dispatch"]["inputSchema"]
+    prop = schema["properties"]["idempotency_key"]
+    assert prop["type"] == "string"
+    assert prop["minLength"] == 1
+    assert prop["maxLength"] == 128
+    assert "idempotency_key" not in schema.get("required", [])
+
+    def call_dispatch(req_id: int) -> dict[str, Any]:
+        response = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {
+                    "name": "relaypass_dispatch",
+                    "arguments": {
+                        "tool": "relaypass_start",
+                        "arguments": {
+                            "cwd": str(repo),
+                            "brief": "idempotent mcp work",
+                            "backend": "fake",
+                            "role": "readonly",
+                        },
+                        "idempotency_key": "mcp-idem-key-1",
+                    },
+                },
+            }
+        )
+        assert response is not None
+        return response["result"]
+
+    first = call_dispatch(2)
+    assert first["isError"] is False
+    first_payload = first["structuredContent"]
+    assert first_payload["deduplicated"] is False
+    assert first_payload["idempotency_key"] == "mcp-idem-key-1"
+    task_id = first_payload["task_id"]
+
+    second = call_dispatch(3)
+    assert second["isError"] is False
+    second_payload = second["structuredContent"]
+    assert second_payload["deduplicated"] is True
+    assert second_payload["task_id"] == task_id
+    assert second_payload["idempotency_key"] == "mcp-idem-key-1"
+
+    done_payload: dict[str, Any] = {}
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        response = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "relaypass_wait",
+                    "arguments": {"task_id": task_id, "max_wait_seconds": 1},
+                },
+            }
+        )
+        assert response is not None
+        done_payload = response["result"]["structuredContent"]
+        if done_payload["done"]:
+            break
+    assert done_payload["done"] is True
+    assert done_payload["status"] == "completed"

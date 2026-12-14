@@ -477,3 +477,306 @@ def test_list_tasks_returns_newest_first(tmp_path: Path):
 def test_active_job_states_constant_matches_reconciliation_contract():
     assert ACTIVE_JOB_STATES == frozenset({"running", "cancelling"})
     assert DEFAULT_MAX_EVENTS == 50
+
+
+# ---- Part C: idempotency_key, cancelled alignment, elapsed_ms ----
+
+
+def test_dispatch_idempotency_key_replays_without_reexecuting(tmp_path: Path):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+    calls: list[dict] = []
+
+    def execute(arguments: dict, on_event) -> dict:
+        calls.append(dict(arguments))
+        return {"ok": True}
+
+    first = manager.dispatch(
+        store,
+        tool="relaypass_start",
+        arguments={"brief": "work"},
+        execute=execute,
+        idempotency_key="idem-replay-1",
+    )
+    assert first["deduplicated"] is False
+    assert first["idempotency_key"] == "idem-replay-1"
+    _join_live(manager, first["task_id"])
+
+    replay = manager.dispatch(
+        store,
+        tool="relaypass_start",
+        arguments={"brief": "work"},
+        execute=execute,
+        idempotency_key="idem-replay-1",
+    )
+    assert replay["deduplicated"] is True
+    assert replay["task_id"] == first["task_id"]
+    assert replay["idempotency_key"] == "idem-replay-1"
+    assert len(calls) == 1
+
+    restarted = AsyncJobManager()
+    replay_after_restart = restarted.dispatch(
+        store,
+        tool="relaypass_start",
+        arguments={"brief": "work"},
+        execute=execute,
+        idempotency_key="idem-replay-1",
+    )
+    assert replay_after_restart["deduplicated"] is True
+    assert replay_after_restart["task_id"] == first["task_id"]
+    assert len(calls) == 1
+
+    mapping_dir = store.root / "async_tasks" / "idempotency"
+    mappings = list(mapping_dir.glob("*.json"))
+    assert len(mappings) == 1
+    mapping = json.loads(mappings[0].read_text(encoding="utf-8"))
+    assert set(mapping) >= {"idempotency_key", "request_hash", "task_id", "created_at"}
+    assert mapping["idempotency_key"] == "idem-replay-1"
+    assert mapping["task_id"] == first["task_id"]
+
+
+def test_idempotency_stale_mapping_allows_fresh_dispatch(tmp_path: Path):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+    calls: list[dict] = []
+
+    def execute(arguments: dict, on_event) -> dict:
+        calls.append(dict(arguments))
+        return {"ok": True}
+
+    first = manager.dispatch(
+        store, tool="relaypass_start", arguments={}, execute=execute, idempotency_key="idem-stale"
+    )
+    _join_live(manager, first["task_id"])
+    (store.root / "async_tasks" / f"{first['task_id']}.json").unlink()
+
+    second = manager.dispatch(
+        store, tool="relaypass_start", arguments={}, execute=execute, idempotency_key="idem-stale"
+    )
+    assert second["deduplicated"] is False
+    assert second["task_id"] != first["task_id"]
+    _join_live(manager, second["task_id"])
+    assert len(calls) == 2
+
+
+def test_concurrent_dispatch_same_idempotency_key_executes_once(tmp_path: Path):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+    lock = threading.Lock()
+    calls: list[dict] = []
+
+    def execute(arguments: dict, on_event) -> dict:
+        with lock:
+            calls.append(dict(arguments))
+        time.sleep(0.05)
+        return {"ok": True}
+
+    worker_count = 8
+    barrier = threading.Barrier(worker_count)
+    results: list[dict] = []
+    errors: list[Exception] = []
+
+    def run() -> None:
+        barrier.wait()
+        try:
+            out = manager.dispatch(
+                store,
+                tool="relaypass_start",
+                arguments={"brief": "race"},
+                execute=execute,
+                idempotency_key="idem-concurrent",
+            )
+            with lock:
+                results.append(out)
+        except Exception as exc:  # noqa: BLE001
+            with lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors
+    assert len(results) == worker_count
+    assert sum(1 for item in results if item["deduplicated"] is False) == 1
+    assert sum(1 for item in results if item["deduplicated"] is True) == worker_count - 1
+    task_ids = {item["task_id"] for item in results}
+    assert len(task_ids) == 1
+    task_id = task_ids.pop()
+    _join_live(manager, task_id)
+    assert len(calls) == 1
+
+
+def test_idempotency_key_conflict_on_different_arguments_or_tool(tmp_path: Path):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+
+    first = manager.dispatch(
+        store,
+        tool="relaypass_start",
+        arguments={"brief": "one"},
+        execute=lambda args, emit: {"ok": True},
+        idempotency_key="idem-conflict",
+    )
+    _join_live(manager, first["task_id"])
+
+    with pytest.raises(RelayError) as exc_args:
+        manager.dispatch(
+            store,
+            tool="relaypass_start",
+            arguments={"brief": "two"},
+            execute=lambda args, emit: {"ok": True},
+            idempotency_key="idem-conflict",
+        )
+    assert exc_args.value.code == "idempotency_conflict"
+
+    with pytest.raises(RelayError) as exc_tool:
+        manager.dispatch(
+            store,
+            tool="relaypass_cycle",
+            arguments={"brief": "one"},
+            execute=lambda args, emit: {"ok": True},
+            idempotency_key="idem-conflict",
+        )
+    assert exc_tool.value.code == "idempotency_conflict"
+
+
+@pytest.mark.parametrize(
+    "bad_key", ["", " ", "has space", "tab\tkey", "line\nbreak", "\x01", "\x7f", "x" * 129]
+)
+def test_dispatch_rejects_invalid_idempotency_key(tmp_path: Path, bad_key: str):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+    calls: list[dict] = []
+
+    with pytest.raises(RelayError) as exc:
+        manager.dispatch(
+            store,
+            tool="relaypass_start",
+            arguments={},
+            execute=lambda args, emit: calls.append(dict(args)) or {"ok": True},
+            idempotency_key=bad_key,
+        )
+    assert exc.value.code == "invalid_args"
+    assert calls == []
+
+
+def test_job_cancelled_error_and_cancelled_result_align_task_state(tmp_path: Path):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+
+    def raise_cancelled(arguments: dict, on_event) -> dict:
+        raise RelayError("job_cancelled", "cancelled by user")
+
+    first = manager.dispatch(
+        store,
+        tool="relaypass_review",
+        arguments={"job_id": "job-cancel-error"},
+        execute=raise_cancelled,
+    )
+    first_payload = _wait_terminal(manager, store, first["task_id"])
+    assert first_payload["status"] == "cancelled"
+    assert first_payload["done"] is True
+    assert first_payload["error"]["code"] == "job_cancelled"
+    assert any(event["event"] == "task_cancelled" for event in first_payload["events"])
+    assert not any(event["event"] == "task_failed" for event in first_payload["events"])
+
+    def return_cancelled(arguments: dict, on_event) -> dict:
+        return {"state": "cancelled", "ok": True}
+
+    second = manager.dispatch(
+        store,
+        tool="relaypass_review",
+        arguments={"job_id": "job-cancel-result"},
+        execute=return_cancelled,
+    )
+    second_payload = _wait_terminal(manager, store, second["task_id"])
+    assert second_payload["status"] == "cancelled"
+    assert second_payload["done"] is True
+    assert second_payload["result"] == {"state": "cancelled", "ok": True}
+    assert any(event["event"] == "task_cancelled" for event in second_payload["events"])
+    assert not any(event["event"] == "task_completed" for event in second_payload["events"])
+
+
+@pytest.mark.parametrize("job_state", ["cancelling", "cancelled"])
+def test_reconcile_dead_task_linked_to_cancelled_job_marks_cancelled(
+    tmp_path: Path, job_state: str
+):
+    store = JobStore(tmp_path / "state")
+    first = AsyncJobManager()
+    _make_job(store, "job-cancel-link", job_state)
+    started, block = threading.Event(), threading.Event()
+
+    def execute(arguments: dict, on_event) -> dict:
+        started.set()
+        block.wait(5.0)
+        return {"ok": True}
+
+    out = first.dispatch(
+        store,
+        tool="relaypass_reply",
+        arguments={"job_id": "job-cancel-link", "message": "wait"},
+        execute=execute,
+    )
+    assert started.wait(2.0)
+    task_id = out["task_id"]
+    record_path = store.root / "async_tasks" / f"{task_id}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record.update({"status": "running", "runner_pid": DEAD_PID, "runner_born": None})
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+    second = AsyncJobManager()
+    payload = second.poll(store, task_id=task_id)
+
+    assert payload["status"] == "cancelled"
+    assert payload["done"] is True
+    assert payload["error"]["code"] == "job_cancelled"
+    assert any(event["event"] == "task_cancelled" for event in payload["events"])
+    persisted = json.loads(record_path.read_text(encoding="utf-8"))
+    assert persisted["status"] == "cancelled"
+    assert store.load_job("job-cancel-link")["state"] in ("cancelled", "cancelling")
+
+    block.set()
+    _join_live(first, task_id)
+
+
+def test_poll_and_wait_include_elapsed_ms(tmp_path: Path):
+    store = JobStore(tmp_path / "state")
+    manager = AsyncJobManager()
+    started, block = threading.Event(), threading.Event()
+
+    out = manager.dispatch(
+        store, tool="relaypass_start", arguments={}, execute=_blocking_executor(started, block)
+    )
+    assert started.wait(2.0)
+    running = manager.poll(store, task_id=out["task_id"])
+    assert isinstance(running["elapsed_ms"], int) and not isinstance(running["elapsed_ms"], bool)
+    assert running["elapsed_ms"] >= 0
+
+    running_wait = manager.wait(
+        store,
+        task_id=out["task_id"],
+        cursor=running["next_cursor"],
+        max_wait_seconds=0.05,
+        poll_interval=0.01,
+    )
+    assert isinstance(running_wait["elapsed_ms"], int)
+    assert running_wait["elapsed_ms"] >= 0
+
+    block.set()
+    done = _wait_terminal(manager, store, out["task_id"])
+    assert done["status"] == "completed"
+    assert isinstance(done["elapsed_ms"], int) and not isinstance(done["elapsed_ms"], bool)
+    assert done["elapsed_ms"] >= 0
+
+    waited = manager.wait(store, task_id=out["task_id"], max_wait_seconds=1.0)
+    assert waited["done"] is True
+    assert isinstance(waited["elapsed_ms"], int)
+    assert waited["elapsed_ms"] >= 0
+
+    _make_job(store, "plain-elapsed", "awaiting_review", finished_at=utc_now())
+    fallback = manager.poll(store, task_id="plain-elapsed")
+    assert isinstance(fallback["elapsed_ms"], int) and not isinstance(fallback["elapsed_ms"], bool)
+    assert fallback["elapsed_ms"] >= 0

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,11 +47,54 @@ def _require_int(name: str, value: Any, minimum: int) -> int:
     return value
 
 
+def _validate_idempotency_key(key: Any) -> str:
+    if not isinstance(key, str) or not 1 <= len(key) <= 128:
+        raise RelayError("invalid_args", "idempotency_key must be a string of length 1..128")
+    if any(ch.isspace() for ch in key) or not all(ch.isprintable() and ord(ch) >= 32 for ch in key):
+        raise RelayError("invalid_args", "idempotency_key must contain printable non-whitespace characters")
+    return key
+
+
+def _request_hash(tool: str, arguments: dict[str, Any]) -> str:
+    try:
+        payload = json.dumps(
+            {"tool": tool, "arguments": arguments},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise RelayError("invalid_args", f"arguments must be JSON-serializable: {exc}") from exc
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _compute_elapsed_ms(created_at: Any, finished_at: Any, *, done: bool) -> int | None:
+    start = _parse_utc(created_at)
+    if start is None:
+        return None
+    end = _parse_utc(finished_at) if done else None
+    if end is None:
+        end = datetime.now(timezone.utc)
+    return max(0, int((end - start).total_seconds() * 1000))
+
+
 class AsyncJobManager:
     """Thread-safe dispatcher backed by ``<state>/async_tasks`` metadata and NDJSON event logs."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._live: dict[str, _LiveTask] = {}
 
     # ---- Paths & persistence ----
@@ -64,7 +109,9 @@ class AsyncJobManager:
         return self._tasks_dir(store) / f"{task_id}.events.jsonl"
 
     def _read_record(self, store: JobStore, task_id: str) -> dict[str, Any] | None:
-        path = self._task_path(store, task_id)
+        return self._read_json(self._task_path(store, task_id))
+
+    def _read_json(self, path: Path) -> dict[str, Any] | None:
         try:
             raw = _retry_sharing_violation(lambda: path.read_text(encoding="utf-8"))
         except OSError:
@@ -74,6 +121,10 @@ class AsyncJobManager:
         except ValueError:
             return None
         return data if isinstance(data, dict) else None
+
+    def _idempotency_path(self, store: JobStore, key: str) -> Path:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        return self._tasks_dir(store) / "idempotency" / f"{digest}.json"
 
     def _write_record(self, store: JobStore, record: dict[str, Any]) -> None:
         _atomic_write_json(self._task_path(store, record["task_id"]), record)
@@ -168,44 +219,104 @@ class AsyncJobManager:
     # ---- Dispatch ----
 
     def dispatch(
-        self, store: JobStore, *, tool: str, arguments: dict[str, Any], execute: Executor
+        self,
+        store: JobStore,
+        *,
+        tool: str,
+        arguments: dict[str, Any],
+        execute: Executor,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         if tool not in DISPATCHABLE_TOOLS:
             raise RelayError("invalid_args", f"Tool {tool!r} is not async-dispatchable")
         if not isinstance(arguments, dict):
             raise RelayError("invalid_args", "arguments must be a dict")
+        if idempotency_key is not None:
+            idempotency_key = _validate_idempotency_key(idempotency_key)
+        request_hash = _request_hash(tool, arguments)
         exec_args = dict(arguments)
-        task_id, job_id, flow_id = self._prepare_exec(store, tool, exec_args)
-        created_at = utc_now()
-        record = {
-            "task_id": task_id, "tool": tool, "job_id": job_id, "flow_id": flow_id,
-            "status": "queued", "created_at": created_at, "updated_at": created_at,
-            "finished_at": None, "runner_pid": os.getpid(),
-            "runner_born": get_process_born(os.getpid()), "result": None, "error": None,
-        }
-        handle = _LiveTask(condition=threading.Condition())
         with self._lock:
+            idem_path = (
+                self._idempotency_path(store, idempotency_key)
+                if idempotency_key is not None
+                else None
+            )
+            if idempotency_key is not None and idem_path is not None:
+                mapping = self._read_json(idem_path)
+                if mapping is not None:
+                    mapped_id = mapping.get("task_id")
+                    valid_id: str | None = None
+                    existing_record: dict[str, Any] | None = None
+                    if isinstance(mapped_id, str) and mapped_id:
+                        with contextlib.suppress(RelayError):
+                            valid_id = store.validate_job_id(mapped_id)
+                            existing_record = self._read_record(store, valid_id)
+                    if existing_record is not None and valid_id is not None:
+                        if mapping.get("request_hash") != request_hash:
+                            raise RelayError(
+                                "idempotency_conflict",
+                                f"idempotency_key {idempotency_key!r} was already used with different arguments",
+                            )
+                        existing_record = self._reconcile_dead_task(store, valid_id, existing_record)
+                        return {
+                            "task_id": existing_record["task_id"],
+                            "tool": existing_record.get("tool"),
+                            "job_id": existing_record.get("job_id"),
+                            "flow_id": existing_record.get("flow_id"),
+                            "status": existing_record.get("status"),
+                            "created_at": existing_record.get("created_at"),
+                            "idempotency_key": idempotency_key,
+                            "deduplicated": True,
+                        }
+            task_id, job_id, flow_id = self._prepare_exec(store, tool, exec_args)
+            created_at = utc_now()
+            record: dict[str, Any] = {
+                "task_id": task_id, "tool": tool, "job_id": job_id, "flow_id": flow_id,
+                "status": "queued", "created_at": created_at, "updated_at": created_at,
+                "finished_at": None, "runner_pid": os.getpid(),
+                "runner_born": get_process_born(os.getpid()), "result": None, "error": None,
+            }
+            if idempotency_key is not None:
+                record["idempotency_key"] = idempotency_key
+            handle = _LiveTask(condition=threading.Condition())
             existing = self._live.get(task_id)
             if existing is not None and not existing.done:
                 raise RelayError("task_already_running", f"Async task {task_id!r} is already running")
             self._live[task_id] = handle
-        try:
-            self._write_record(store, record)
-            self._write_event(store, task_id, {"event": "task_queued"})
-            thread = threading.Thread(
-                target=self._run_task, args=(store, task_id, handle, execute, exec_args), daemon=True
-            )
-            handle.thread = thread
-            thread.start()
-        except BaseException:
-            with self._lock:
+            mapping_written = False
+            try:
+                self._write_record(store, record)
+                if idempotency_key is not None and idem_path is not None:
+                    _atomic_write_json(
+                        idem_path,
+                        {
+                            "idempotency_key": idempotency_key,
+                            "request_hash": request_hash,
+                            "task_id": task_id,
+                            "created_at": created_at,
+                        },
+                    )
+                    mapping_written = True
+                self._write_event(store, task_id, {"event": "task_queued"})
+                thread = threading.Thread(
+                    target=self._run_task, args=(store, task_id, handle, execute, exec_args), daemon=True
+                )
+                handle.thread = thread
+                thread.start()
+            except BaseException:
                 if self._live.get(task_id) is handle:
                     self._live.pop(task_id, None)
-            raise
-        return {
+                if mapping_written and idem_path is not None:
+                    with contextlib.suppress(OSError):
+                        idem_path.unlink(missing_ok=True)
+                raise
+        result: dict[str, Any] = {
             "task_id": task_id, "tool": tool, "job_id": job_id, "flow_id": flow_id,
-            "status": "queued", "created_at": created_at,
+            "status": "queued", "created_at": created_at, "deduplicated": False,
         }
+        if idempotency_key is not None:
+            result["idempotency_key"] = idempotency_key
+        return result
 
     def _prepare_exec(
         self, store: JobStore, tool: str, exec_args: dict[str, Any]
@@ -240,7 +351,10 @@ class AsyncJobManager:
         try:
             result = execute(exec_args, on_event)
         except RelayError as exc:
-            self._finish(store, task_id, "failed", error=exc.to_dict(), event_name="task_failed")
+            if exc.code == "job_cancelled":
+                self._finish(store, task_id, "cancelled", error=exc.to_dict(), event_name="task_cancelled")
+            else:
+                self._finish(store, task_id, "failed", error=exc.to_dict(), event_name="task_failed")
         except Exception as exc:  # noqa: BLE001 - surface any executor failure as structured state
             self._finish(
                 store,
@@ -250,7 +364,10 @@ class AsyncJobManager:
                 event_name="task_failed",
             )
         else:
-            self._finish(store, task_id, "completed", result=result, event_name="task_completed")
+            if isinstance(result, dict) and result.get("state") == "cancelled":
+                self._finish(store, task_id, "cancelled", result=result, event_name="task_cancelled")
+            else:
+                self._finish(store, task_id, "completed", result=result, event_name="task_completed")
         finally:
             with handle.condition:
                 handle.done = True
@@ -323,6 +440,9 @@ class AsyncJobManager:
             "events": events, "result": record.get("result"), "error": record.get("error"),
             "created_at": record.get("created_at"), "updated_at": record.get("updated_at"),
             "finished_at": record.get("finished_at"),
+            "elapsed_ms": _compute_elapsed_ms(
+                record.get("created_at"), record.get("finished_at"), done=done
+            ),
         }
         payload.update(job_fields)
         return payload
@@ -337,9 +457,10 @@ class AsyncJobManager:
         events, next_cursor, has_more = self._read_events(job_dir / "events.jsonl", cursor, max_events)
         excerpt, truncated = self._read_patch(job_dir / "changes.patch", max_diff_chars)
         job_state = job.get("state")
+        done = job_state not in ACTIVE_JOB_STATES
         return {
             "task_id": task_id, "tool": job.get("tool"), "status": job_state,
-            "done": job_state not in ACTIVE_JOB_STATES, "job_id": task_id,
+            "done": done, "job_id": task_id,
             "flow_id": job.get("flow_id"), "job_state": job_state,
             "rounds_count": len(job.get("rounds") or []), "cursor": cursor,
             "next_cursor": next_cursor, "has_more_events": has_more, "events": events,
@@ -349,6 +470,9 @@ class AsyncJobManager:
             "error": job.get("last_error") or job.get("error"),
             "created_at": job.get("created_at"), "updated_at": job.get("updated_at"),
             "finished_at": job.get("finished_at"),
+            "elapsed_ms": _compute_elapsed_ms(
+                job.get("created_at"), job.get("finished_at"), done=done
+            ),
         }
 
     def _job_fields(self, store: JobStore, job_id: Any, *, reconcile: bool, max_diff_chars: int) -> dict[str, Any]:
@@ -392,8 +516,21 @@ class AsyncJobManager:
         elif self._task_runner_alive(record):
             return record
         now = utc_now()
-        aborted = dict(record)
-        aborted.update(
+        updated = dict(record)
+        if self._linked_job_state(store, record.get("job_id")) in ("cancelled", "cancelling"):
+            updated.update(
+                {
+                    "status": "cancelled", "updated_at": now, "finished_at": now,
+                    "error": {
+                        "code": "job_cancelled",
+                        "message": "Async task was cancelled before completion",
+                    },
+                }
+            )
+            self._write_record(store, updated)
+            self._write_event(store, task_id, {"event": "task_cancelled", "error": updated["error"]})
+            return updated
+        updated.update(
             {
                 "status": "aborted", "updated_at": now, "finished_at": now,
                 "error": {
@@ -402,9 +539,24 @@ class AsyncJobManager:
                 },
             }
         )
-        self._write_record(store, aborted)
-        self._write_event(store, task_id, {"event": "task_aborted", "error": aborted["error"]})
-        return aborted
+        self._write_record(store, updated)
+        self._write_event(store, task_id, {"event": "task_aborted", "error": updated["error"]})
+        return updated
+
+    def _linked_job_state(self, store: JobStore, job_id: Any) -> Any:
+        if not isinstance(job_id, str) or not job_id:
+            return None
+        try:
+            if not store.job_file(job_id).is_file():
+                return None
+        except RelayError:
+            return None
+        with contextlib.suppress(RelayError):
+            store.reconcile_job(job_id, grace_seconds=2.0)
+        try:
+            return store.load_job(job_id).get("state")
+        except (RelayError, OSError, ValueError):
+            return None
 
     def _task_runner_alive(self, record: dict[str, Any]) -> bool:
         pid = record.get("runner_pid")

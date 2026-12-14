@@ -21,8 +21,15 @@ server to that caller is unsafe. Instead, `relaypass` keeps every mutation serve
   is mandatory unless explicitly disabled on a loopback-only listener.
 - **Origin validation.** State-changing requests must come from an allowed `Origin`, blocking browser-based
   cross-site abuse.
-- **Non-blocking async delegation.** Long runs return a `task_id`/`job_id` immediately; the caller polls for
-  progress instead of holding one HTTP request open past its timeout.
+- **Non-blocking, idempotent async delegation.** Long runs return a `task_id`/`job_id` immediately; the caller polls
+  for progress instead of holding one HTTP request open past its timeout. Pass an optional `idempotency_key` (1–128
+  printable non-whitespace characters) on `relaypass_dispatch` so HTTP retries return the existing task with
+  `deduplicated: true` instead of launching duplicate model runs; reusing a key with different arguments fails closed
+  with `idempotency_conflict`.
+- **Incremental progress and explicit terminal states.** `relaypass_poll` and `relaypass_wait` return incremental
+  `cursor`/`next_cursor` pagination, live status, `elapsed_ms`, gate details, and bounded diff/log summaries alongside
+  `created_at`/`updated_at`/`finished_at` timestamps; `relaypass_wait` also reports `timed_out` and `waited_ms`.
+  Terminal task states are `completed`, `failed`, `aborted`, and `cancelled`.
 - **Bounded read-only context.** `relaypass_repo_status`, `relaypass_repo_diff`, and `relaypass_repo_read` expose
   just enough repository context with byte caps, path confinement, and secret redaction — never a raw shell.
 
@@ -116,11 +123,16 @@ Why Quick Tunnel and legacy SSE are discouraged:
    `relaypass_repo_diff` and `relaypass_repo_read` for bounded, redacted views of the changes and files you need.
    Every path is confined to `--allowed-root`; every payload is byte-capped and secret-redacted.
 2. **Dispatch long-running work.** Call `relaypass_dispatch` with `tool` (`relaypass_start`, `relaypass_cycle`,
-   `relaypass_review`, `relaypass_reply`, or `relaypass_flow_run`) and `arguments`.
-   It returns a `task_id`/`job_id` immediately so the HTTP call never blocks past a client timeout.
+   `relaypass_review`, `relaypass_reply`, or `relaypass_flow_run`), `arguments`, and an optional per-intent
+   `idempotency_key` (1–128 printable non-whitespace characters). It returns a `task_id`/`job_id` immediately so the
+   HTTP call never blocks past a client timeout. Replaying the same `idempotency_key` with matching arguments returns
+   the existing task (`deduplicated: true`) without running the worker twice; reusing the key with different arguments
+   fails closed with `idempotency_conflict`.
 3. **Poll incrementally.** Use `relaypass_wait` with `max_wait_seconds <= 25`, or `relaypass_poll` with the returned
-   `cursor`, to fetch new phase events, live status, gate details, and bounded diff/log summaries. Keep each poll
-   short and loop until the job reaches a terminal state.
+   `cursor`, to fetch new phase events, live status, `elapsed_ms`, gate details, and bounded diff/log summaries, along
+   with `created_at`/`updated_at`/`finished_at` timestamps. Use `next_cursor` and `has_more_events` to page
+   incrementally; `relaypass_wait` also reports `timed_out` and `waited_ms`. Keep each poll short and loop until the
+   job reaches an explicit terminal state (`completed`, `failed`, `aborted`, or `cancelled`).
 4. **Inspect and apply.** Read `relaypass_report` and `relaypass_stats` for the rendered audit and metrics, then
    apply or revert with `relaypass_apply` / `relaypass_revert` under the server-side gates.
 

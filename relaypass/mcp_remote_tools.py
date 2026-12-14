@@ -213,7 +213,13 @@ def build_remote_tool_specs(
         ) -> dict[str, Any]:
             return dispatch_sync(store, target_tool, exec_args, on_event=on_event)
 
-        return manager.dispatch(store, tool=target_tool, arguments=inner_args, execute=_execute)
+        return manager.dispatch(
+            store,
+            tool=target_tool,
+            arguments=inner_args,
+            execute=_execute,
+            idempotency_key=args["idempotency_key"],
+        )
 
     async_specs: tuple[ToolSpec, ...] = (
         (
@@ -226,6 +232,11 @@ def build_remote_tool_specs(
                     {"enum": sorted(DISPATCHABLE_TOOLS)},
                 ),
                 "arguments": ("object", "Argument object forwarded to the target tool."),
+                "idempotency_key": (
+                    "string",
+                    "Optional caller-supplied key (1-128 printable non-whitespace chars) to deduplicate retried dispatches.",
+                    {"minLength": 1, "maxLength": 128},
+                ),
             },
             ("tool", "arguments"),
             _dispatch,
