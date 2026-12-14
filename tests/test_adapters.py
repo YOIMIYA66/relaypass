@@ -24,7 +24,7 @@ from relaypass.adapters.claude import ClaudeAdapter, parse_claude_json
 from relaypass.adapters.codex import CodexAdapter, parse_codex_jsonl
 from relaypass.adapters.copilot import CopilotAdapter, parse_copilot_jsonl
 from relaypass.core import RelayError
-from relaypass.process import RunOutput
+from relaypass.process import RunOutput, run_cli
 
 
 def test_qoder_opaque_guard_and_model_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -571,7 +571,17 @@ def test_timeout_preserves_native_session_id(
         )
 
     assert exc.value.code == error_code
-    assert exc.value.details == {"native_session_id": sid, "resumable": True}
+    details = exc.value.details
+    assert details["native_session_id"] == sid
+    assert details["resumable"] is True
+    if error_code == "qoder_timeout":
+        assert details["assistant_turns"] == 0
+        assert details["tool_calls"] == 0
+        assert details["last_tool"] is None
+        assert details["duration_ms"] == 5
+        assert details["stdout_bytes"] == len(stdout.encode("utf-8"))
+    else:
+        assert details == {"native_session_id": sid, "resumable": True}
 
 
 @pytest.mark.parametrize(
@@ -718,7 +728,13 @@ def test_qoder_timeout_rejects_malformed_native_session_id(tmp_path: Path, monke
         )
 
     assert exc.value.code == "qoder_timeout"
-    assert exc.value.details == {"native_session_id": None, "resumable": False}
+    details = exc.value.details
+    assert details["native_session_id"] is None
+    assert details["resumable"] is False
+    assert details["assistant_turns"] == 0
+    assert details["tool_calls"] == 0
+    assert details["last_tool"] is None
+    assert details["duration_ms"] == 5
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])
@@ -2118,3 +2134,178 @@ def test_success_rejects_invalid_or_mismatched_session_ids(
 
     assert exc.value.code == f"{backend}_{error_suffix}"
     assert exc.value.details == {"native_session_id": None, "resumable": False}
+
+
+def test_qoder_parse_stream_json_reports_partial_telemetry():
+    stdout = "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "session_id": "sid-telemetry", "model": "GLM-5.4"}),
+        json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "looking"},
+            {"type": "tool_use", "name": "Read", "input": {}},
+        ]}}),
+        json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {}},
+            {"type": "tool_use", "name": "", "input": {}},
+        ]}}),
+        json.dumps({"type": "assistant", "message": {"content": "plain text"}}),
+    ])
+
+    parsed = qoder_mod.parse_stream_json(stdout)
+
+    assert parsed["assistant_turns"] == 3
+    assert parsed["tool_calls"] == 3
+    assert parsed["last_tool"] == "Bash"
+    assert parsed["stdout_bytes"] == len(stdout.encode("utf-8"))
+    # Existing keys and semantics are unchanged.
+    assert parsed["session_id"] == "sid-telemetry"
+    assert parsed["init_model"] == "GLM-5.4"
+    assert parsed["response_text"] == "looking\nplain text"
+
+
+def test_qoder_timeout_carries_partial_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+    stdout = "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "GLM-5.4"}),
+        json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {}},
+        ]}}),
+    ])
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(
+        qoder_mod,
+        "run_cli",
+        lambda *a, **kw: RunOutput(exit_code=0, stdout=stdout, stderr="", duration_ms=1234, timed_out=True),
+    )
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=7,
+        )
+
+    err = exc.value
+    assert err.code == "qoder_timeout"
+    assert "timed out after 7s" in err.message
+    details = err.details
+    assert details["native_session_id"] == sid
+    assert details["resumable"] is True
+    assert details["duration_ms"] == 1234
+    assert details["assistant_turns"] == 1
+    assert details["tool_calls"] == 1
+    assert details["last_tool"] == "Edit"
+    assert details["stdout_bytes"] == len(stdout.encode("utf-8"))
+
+
+def test_qoder_run_round_max_turns_circuit_breaker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    adapter = qoder_mod.QoderAdapter()
+    sid = "11111111-2222-3333-4444-555555555555"
+    stdout = "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "GLM-5.4"}),
+        json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}}),
+        json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}),
+        json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {}}]}}),
+    ])
+    captured: dict = {}
+
+    def fake_run_cli(argv, **kw):
+        captured["argv"] = argv
+        captured.update(kw)
+        return RunOutput(
+            exit_code=-1,
+            stdout=stdout,
+            stderr="",
+            duration_ms=42,
+            stopped_reason="qoder_max_turns_exceeded",
+        )
+
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+    monkeypatch.setattr(qoder_mod, "run_cli", fake_run_cli)
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=60,
+            max_turns=2,
+        )
+
+    err = exc.value
+    assert err.code == "qoder_max_turns_exceeded"
+    assert "max_turns=2" in err.message
+    details = err.details
+    assert details["native_session_id"] == sid
+    assert details["resumable"] is True
+    assert details["max_turns"] == 2
+    assert details["duration_ms"] == 42
+    assert details["assistant_turns"] == 3
+    assert details["tool_calls"] == 3
+    assert details["last_tool"] == "Edit"
+    assert details["stdout_bytes"] == len(stdout.encode("utf-8"))
+
+    predicate = captured["line_stop_predicate"]
+    assert predicate is not None
+    assert predicate(b'{"type": "assistant"}') is None
+    assert predicate(b'{"type": "assistant"}') is None
+    assert predicate(b'{"type": "assistant"}') == "qoder_max_turns_exceeded"
+
+
+@pytest.mark.parametrize("bad_max_turns", [0, True, -1])
+def test_qoder_run_round_rejects_invalid_max_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_max_turns
+):
+    adapter = qoder_mod.QoderAdapter()
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli.exe")
+
+    with pytest.raises(RelayError) as exc:
+        adapter.run_round(
+            prompt="work",
+            cwd=tmp_path,
+            role="worker",
+            model="GLM-5.4",
+            effort=None,
+            resume_session_id=None,
+            round_dir=tmp_path,
+            timeout=1,
+            max_turns=bad_max_turns,
+        )
+
+    assert exc.value.code == "invalid_args"
+
+
+def test_run_cli_line_stop_predicate_stops_early_and_preserves_stdout(tmp_path: Path):
+    script = (
+        "import sys, time\n"
+        "for i in range(200):\n"
+        "    sys.stdout.write('chunk-%d\\n' % i)\n"
+        "    sys.stdout.flush()\n"
+        "    time.sleep(0.02)\n"
+    )
+    stdout_path = tmp_path / "stdout.jsonl"
+
+    out = run_cli(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        timeout=30,
+        stdout_path=stdout_path,
+        line_stop_predicate=lambda line: "stop_here" if line == b"chunk-2" else None,
+    )
+
+    assert out.stopped_reason == "stop_here"
+    assert out.timed_out is False
+    assert out.canceled is False
+    assert "chunk-0" in out.stdout
+    assert "chunk-2" in out.stdout
+    assert "chunk-199" not in out.stdout
+    assert stdout_path.read_text(encoding="utf-8").startswith("chunk-0")

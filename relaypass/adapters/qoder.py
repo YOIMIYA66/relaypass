@@ -10,7 +10,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..core import RelayError, RoundResult
 from ..process import RunOutput, run_cli
@@ -171,6 +171,9 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
     init_events: list[dict[str, Any]] = []
     result_events: list[dict[str, Any]] = []
     assistant_chunks: list[str] = []
+    assistant_turns = 0
+    tool_calls = 0
+    last_tool: str | None = None
 
     for raw in stdout_text.splitlines():
         ln = raw.strip()
@@ -189,13 +192,21 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
         elif ev_type == "result":
             result_events.append(ev)
         elif ev_type == "assistant":
+            assistant_turns += 1
             msg = ev.get("message")
             if isinstance(msg, dict):
                 content = msg.get("content")
                 if isinstance(content, list):
                     for blk in content:
-                        if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                        if not isinstance(blk, dict):
+                            continue
+                        if blk.get("type") == "text" and isinstance(blk.get("text"), str):
                             assistant_chunks.append(blk["text"])
+                        elif blk.get("type") == "tool_use":
+                            tool_calls += 1
+                            name = blk.get("name")
+                            if isinstance(name, str) and name:
+                                last_tool = name
                 elif isinstance(content, str):
                     assistant_chunks.append(content)
 
@@ -230,6 +241,10 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
         "permission_denials": res.get("permission_denials") or [],
         "errors": errors,
         "error_code": res.get("error_code"),
+        "assistant_turns": assistant_turns,
+        "tool_calls": tool_calls,
+        "last_tool": last_tool,
+        "stdout_bytes": len(stdout_text.encode("utf-8")),
     }
 
 
@@ -247,15 +262,77 @@ def _round_session(parsed: dict[str, Any], resume_session_id: str | None) -> str
     )
 
 
+def _validate_max_turns(max_turns: int) -> None:
+    if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
+        raise RelayError("invalid_args", f"max_turns must be an int >= 1 (got {max_turns!r})")
+
+
+def _turn_limit_predicate(max_turns: int) -> Callable[[bytes], str | None]:
+    seen = 0
+
+    def predicate(line: bytes) -> str | None:
+        nonlocal seen
+        if b'"assistant"' not in line:
+            return None
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return None
+        if isinstance(event, dict) and event.get("type") == "assistant":
+            seen += 1
+            if seen > max_turns:
+                return "qoder_max_turns_exceeded"
+        return None
+
+    return predicate
+
+
+def _partial_telemetry(parsed: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "assistant_turns": parsed["assistant_turns"],
+        "tool_calls": parsed["tool_calls"],
+        "last_tool": parsed["last_tool"],
+        "stdout_bytes": parsed["stdout_bytes"],
+        "permission_denials": parsed["permission_denials"],
+        "init_model": parsed["init_model"],
+    }
+
+
 def _raise_round_error(
-    out: RunOutput, parsed: dict[str, Any], resume_session_id: str | None, timeout: int
+    out: RunOutput,
+    parsed: dict[str, Any],
+    resume_session_id: str | None,
+    timeout: int,
+    max_turns: int | None = None,
 ) -> None:
+    if out.stopped_reason == "qoder_max_turns_exceeded":
+        sid = _round_session(parsed, resume_session_id)
+        raise RelayError(
+            "qoder_max_turns_exceeded",
+            f"qodercli exceeded max_turns={max_turns} "
+            f"(assistant_turns={parsed['assistant_turns']}, tool_calls={parsed['tool_calls']}, "
+            f"last_tool={parsed['last_tool'] or 'none'})",
+            details={
+                "native_session_id": sid,
+                "resumable": bool(sid),
+                "max_turns": max_turns,
+                "duration_ms": out.duration_ms,
+                **_partial_telemetry(parsed),
+            },
+        )
     if out.timed_out:
         sid = _round_session(parsed, resume_session_id)
         raise RelayError(
             "qoder_timeout",
-            f"qodercli timed out after {timeout}s",
-            details={"native_session_id": sid, "resumable": bool(sid)},
+            f"qodercli timed out after {timeout}s "
+            f"(assistant_turns={parsed['assistant_turns']}, tool_calls={parsed['tool_calls']}, "
+            f"last_tool={parsed['last_tool'] or 'none'})",
+            details={
+                "native_session_id": sid,
+                "resumable": bool(sid),
+                "duration_ms": out.duration_ms,
+                **_partial_telemetry(parsed),
+            },
         )
     if out.exit_code == 0 and parsed["result_count"] > 0 and parsed["is_error"] is False and parsed["subtype"] == "success":
         return
@@ -429,7 +506,10 @@ class QoderAdapter(BackendAdapter):
         extra_tools: list[str] | None = None,
         max_output_tokens: int | None = None,
         max_model_request_retries: int | None = None,
+        max_turns: int | None = None,
     ) -> RoundResult:
+        if max_turns is not None:
+            _validate_max_turns(max_turns)
         exe = _resolve_binary(binary)
         argv = self.build_argv(
             binary=exe,
@@ -450,9 +530,10 @@ class QoderAdapter(BackendAdapter):
             timeout=timeout,
             stdout_path=round_dir / "stdout.jsonl",
             stderr_path=round_dir / "stderr.log",
+            line_stop_predicate=_turn_limit_predicate(max_turns) if max_turns is not None else None,
         )
         parsed = parse_stream_json(out.stdout)
-        _raise_round_error(out, parsed, resume_session_id, timeout)
+        _raise_round_error(out, parsed, resume_session_id, timeout, max_turns)
         warnings: list[str] = []
 
         raw_sid = parsed["session_id"]

@@ -24,7 +24,7 @@ CSV_COLUMNS = (
     "total_duration_ms", "total_credits", "total_cost_usd", "models",
 )
 GATE_FAILED_STATE = "gate_failed"
-REWORK_KINDS = ("worker", "readonly")
+REWORK_KINDS = ("worker", "readonly", "start", "reply")
 UNKNOWN_STATE = "unknown"
 MAX_TOP_VIOLATIONS = 10
 MAX_SAMPLE_CHARS = 200

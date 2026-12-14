@@ -649,3 +649,64 @@ def test_valid_days_accept_int_float_and_filters_shape(tmp_path: Path) -> None:
     stats = collect_stats(_store(tmp_path), days=7, backend="alpha", now=NOW)
     assert stats["filters"] == {"days": 7.0, "backend": "alpha"}
     assert stats["generated_at"].endswith("+00:00")
+
+
+# ---- Rework kinds ----
+
+
+def test_start_and_reply_executor_rounds_count_as_reworked(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _write_job(
+        store,
+        "job-start-reply",
+        {
+            "job_id": "job-start-reply",
+            "state": "done",
+            "backend": "alpha",
+            "rounds": [_round("start", "alpha"), _round("reply", "alpha")],
+        },
+    )
+    summary = collect_stats(store, now=NOW)["summary"]
+    assert (summary["reworked_jobs"], summary["rework_rate"]) == (1, 1.0)
+
+
+def test_start_with_review_kinds_is_not_reworked(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _write_job(
+        store,
+        "job-review-only",
+        {
+            "job_id": "job-review-only",
+            "state": "done",
+            "backend": "alpha",
+            "rounds": [
+                _round("start", "alpha"),
+                _round("review", "alpha"),
+                _round("review_clarify", "alpha"),
+            ],
+        },
+    )
+    summary = collect_stats(store, now=NOW)["summary"]
+    assert (summary["reworked_jobs"], summary["rework_rate"]) == (0, 0.0)
+
+
+def test_non_executor_timeout_round_without_gate_does_not_inflate_metrics(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _write_job(
+        store,
+        "job-timeout",
+        {
+            "job_id": "job-timeout",
+            "state": "done",
+            "backend": "alpha",
+            "rounds": [_round("timeout", "alpha", gate={})],
+        },
+    )
+    summary = collect_stats(store, now=NOW)["summary"]
+    assert (summary["reworked_jobs"], summary["rework_rate"]) == (0, 0.0)
+    assert (summary["gate_checked_jobs"], summary["gate_passed_jobs"], summary["gate_pass_rate"]) == (0, 0, None)
+    assert (
+        summary["gate_checked_rounds"],
+        summary["gate_passed_rounds"],
+        summary["round_gate_pass_rate"],
+    ) == (0, 0, None)
