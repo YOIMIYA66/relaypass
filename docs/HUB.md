@@ -45,20 +45,21 @@ labelled explicitly.
 
 ## Collaboration Hub and External Reviewer Tools
 
-The Collaboration Hub and External Reviewer MCP surface exposes twelve tools. Local clients reach them over stdio;
+The Collaboration Hub and External Reviewer MCP surface exposes thirteen tools. Local clients reach them over stdio;
 remote clients reach the same tools through the Streamable HTTP MCP transport on the same `--state-dir`.
 
 | Tool | Purpose |
 | :--- | :--- |
 | `relaypass_thread_create` | Create a collaboration thread with goal, optional `job_id`, and `must_preserve` invariants. |
 | `relaypass_thread_list` | List collaboration threads filtered by state, job, or cwd with bounded results. |
-| `relaypass_thread_get` | Fetch one thread with message, pending decision, pending approval, and reservation counts. |
+| `relaypass_thread_get` | Fetch one thread with message, pending decision, pending approval, and reservation counts plus decision and review details. |
 | `relaypass_post_message` | Append a structured thread message (role, kind, recipient, artifact refs, optional idempotency key). |
 | `relaypass_inbox` | Page through thread or global messages using a monotonic cursor. |
 | `relaypass_request_decision` | Pause a thread in `waiting_decision` with a bounded context packet, diff excerpt, and options. |
 | `relaypass_submit_decision` | Resolve a pending decision ticket with the chosen option, rationale, and `must_preserve` updates. |
-| `relaypass_reserve_files` | Record an advisory time-bounded path reservation and report overlapping active reservations. |
-| `relaypass_release_reservation` | Release an active path reservation owned by the calling agent. |
+| `relaypass_decisions` | Read one decision ticket or list decision tickets filtered by thread or status. |
+| `relaypass_reserve_files` | Record an advisory time-bounded path reservation, report overlapping active reservations, and release by reservation ID. |
+| `relaypass_approvals` | Inspect one local approval ticket or list approval tickets filtered by status, thread, or job. |
 | `relaypass_submit_review` | Record a structured `PASS` or `CHANGES_REQUESTED` external review against a job. |
 | `relaypass_request_revision` | Request blocking-only rework with explicit `must_preserve` invariants and prior findings. |
 | `relaypass_approve` | Record explicit approval for a reviewed change set and advance the collaboration lifecycle. |
