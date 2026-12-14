@@ -1,0 +1,622 @@
+"""Regression tests for the local SQLite WAL collaboration hub store."""
+
+from __future__ import annotations
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from relaypass.core import RelayError
+from relaypass.hub_store import (
+    MAX_CONTEXT_PACKET_BYTES,
+    MAX_DIFF_EXCERPT_BYTES,
+    MAX_MESSAGE_BYTES,
+    HubStore,
+)
+
+
+def _store(tmp_path: Path) -> HubStore:
+    return HubStore(tmp_path / "state")
+
+
+def _thread_id(store: HubStore, title: str = "Thread") -> str:
+    return store.create_thread(title=title)["thread_id"]
+
+
+def test_wal_mode_and_clean_connection_closing(tmp_path: Path):
+    state_dir = tmp_path / "state"
+    store = HubStore(state_dir)
+    store.create_thread(title="WAL thread")
+    assert (state_dir / "hub.db").is_file()
+    raw = sqlite3.connect(store.db_path)
+    try:
+        mode = raw.execute("PRAGMA journal_mode").fetchone()[0]
+    finally:
+        raw.close()
+    assert mode.lower() == "wal"
+    assert store.summary()["threads_total"] == 1
+    for name in ("hub.db", "hub.db-wal", "hub.db-shm"):
+        path = state_dir / name
+        if path.exists():
+            path.unlink()
+
+
+@pytest.mark.parametrize(
+    "bad", ["", ".", "..", "a..b", "../x", "a/b", "a\\b", "has space", "x" * 121]
+)
+def test_validate_id_rejects_bad_values(tmp_path: Path, bad: str):
+    store = _store(tmp_path)
+    with pytest.raises(RelayError) as exc:
+        store.validate_id(bad, "thread_id")
+    assert exc.value.code == "invalid_args"
+
+
+def test_validate_id_accepts_safe_values(tmp_path: Path):
+    store = _store(tmp_path)
+    assert store.validate_id("thr-1.A_b", "thread_id") == "thr-1.A_b"
+
+
+def test_thread_crud_state_transitions_and_must_preserve(tmp_path: Path):
+    store = _store(tmp_path)
+    thread = store.create_thread(
+        title="Refactor auth",
+        goal="make safe",
+        cwd="/repo",
+        job_id="job-1",
+        must_preserve=["api stable", "api stable", "no deps"],
+        metadata={"owner": "backend"},
+        thread_id="thr-main",
+    )
+    assert thread["thread_id"] == "thr-main"
+    assert thread["state"] == "open"
+    assert thread["goal"] == "make safe"
+    assert thread["cwd"] == "/repo"
+    assert thread["created_by"] == "coordinator"
+    assert thread["must_preserve"] == ["api stable", "no deps"]
+    assert thread["metadata"] == {"owner": "backend"}
+    detail = store.get_thread("thr-main")
+    assert detail["messages_count"] == 0
+    assert detail["pending_decisions"] == 0
+    assert detail["pending_approvals"] == 0
+    assert detail["external_reviews"] == 0
+    assert detail["active_reservations"] == 0
+    assert store.get_thread("thr-main", include_details=False) == thread
+
+    with pytest.raises(RelayError) as exc:
+        store.create_thread(title="dup", thread_id="thr-main")
+    assert exc.value.code == "thread_exists"
+
+    updated = store.update_thread_state(
+        "thr-main", "planning", job_id="job-2", must_preserve=["x", "api stable", "x"]
+    )
+    assert updated["state"] == "planning"
+    assert updated["job_id"] == "job-2"
+    assert updated["must_preserve"] == ["api stable", "no deps", "x"]
+    assert store.list_threads(state="planning", job_id="job-2") == [updated]
+    assert store.list_threads(job_id="job-1") == []
+    assert store.list_threads(cwd="/repo") == [updated]
+
+    other = store.create_thread(title="Other", cwd="/other")
+    assert {t["thread_id"] for t in store.list_threads(limit=10)} == {"thr-main", other["thread_id"]}
+    assert store.list_threads(cwd="/other", limit=5)[0]["thread_id"] == other["thread_id"]
+    assert store.list_threads(limit=0) == []
+
+    with pytest.raises(RelayError) as exc:
+        store.update_thread_state("missing", "open")
+    assert exc.value.code == "thread_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.get_thread("missing")
+    assert exc.value.code == "thread_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.create_thread(title="bad", state="nope")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.create_thread(title="   ")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.create_thread(title="bad job", job_id="not a job")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.update_thread_state("thr-main", "bogus")
+    assert exc.value.code == "invalid_args"
+
+
+def test_mailbox_seq_pagination_and_filters(tmp_path: Path):
+    store = _store(tmp_path)
+    thread_a = _thread_id(store, "A")
+    thread_b = _thread_id(store, "B")
+    m1 = store.post_message(
+        thread_a, sender="arch", role="architect", body="one", recipient="impl", artifact_refs=["a.py"]
+    )
+    m2 = store.post_message(thread_a, sender="impl", role="implementer", body="two", kind="status")
+    m3 = store.post_message(thread_b, sender="arch", role="architect", body="three")
+    assert [m1["seq"], m2["seq"], m3["seq"]] == [1, 2, 1]
+    assert [m1["deduplicated"], m2["deduplicated"], m3["deduplicated"]] == [False, False, False]
+    assert m1["artifact_refs"] == ["a.py"]
+
+    page1 = store.list_inbox(thread_id=thread_a, limit=1)
+    assert [m["body"] for m in page1["messages"]] == ["one"]
+    assert page1["cursor"] == 0
+    assert page1["next_cursor"] == 1
+    assert page1["has_more"] is True
+    page2 = store.list_inbox(thread_id=thread_a, cursor=1, limit=10)
+    assert [m["body"] for m in page2["messages"]] == ["two"]
+    assert page2["next_cursor"] == 2
+    assert page2["has_more"] is False
+    empty = store.list_inbox(thread_id=thread_a, cursor=2)
+    assert empty["messages"] == []
+    assert empty["next_cursor"] == 2
+    assert empty["has_more"] is False
+
+    global_page1 = store.list_inbox(limit=2)
+    assert [m["body"] for m in global_page1["messages"]] == ["one", "two"]
+    assert global_page1["has_more"] is True
+    global_page2 = store.list_inbox(cursor=global_page1["next_cursor"], limit=2)
+    assert [m["body"] for m in global_page2["messages"]] == ["three"]
+    assert global_page2["has_more"] is False
+
+    assert [m["body"] for m in store.list_inbox(recipient="impl")["messages"]] == ["one"]
+    assert [m["body"] for m in store.list_inbox(role="implementer")["messages"]] == ["two"]
+    assert store.get_thread(thread_a)["messages_count"] == 2
+
+
+def test_mailbox_idempotency_dedup_and_conflict(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    kwargs = dict(
+        sender="coord",
+        role="coordinator",
+        body="payload",
+        recipient="impl",
+        artifact_refs=["x.py"],
+        idempotency_key="key-1",
+    )
+    first = store.post_message(tid, **kwargs)
+    again = store.post_message(tid, **kwargs)
+    assert first["deduplicated"] is False
+    assert again["deduplicated"] is True
+    assert again["message_id"] == first["message_id"]
+    assert again["seq"] == first["seq"]
+    assert store.get_thread(tid)["messages_count"] == 1
+
+    for change in (
+        {"body": "different"},
+        {"artifact_refs": []},
+        {"recipient": "other"},
+        {"kind": "status"},
+        {"role": "human"},
+    ):
+        with pytest.raises(RelayError) as exc:
+            store.post_message(tid, **{**kwargs, **change})
+        assert exc.value.code == "idempotency_conflict"
+
+    tid2 = _thread_id(store, "T2")
+    other = store.post_message(tid2, **kwargs)
+    assert other["seq"] == 1
+    assert other["deduplicated"] is False
+
+
+def test_mailbox_validation_and_size_limit(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    exact = "a" * MAX_MESSAGE_BYTES
+    message = store.post_message(tid, sender="s", role="human", body=exact)
+    assert len(message["body"]) == MAX_MESSAGE_BYTES
+    with pytest.raises(RelayError) as exc:
+        store.post_message(tid, sender="s", role="human", body=exact + "b")
+    assert exc.value.code == "invalid_args"
+
+    bad_cases = [
+        dict(sender="", role="human", body="x"),
+        dict(sender="s", role="human", body="   "),
+        dict(sender="s", role="nope", body="x"),
+        dict(sender="s", role="human", body="x", kind="nope"),
+        dict(sender="s", role="human", body="x", idempotency_key="has space"),
+        dict(sender="s", role="human", body="x", idempotency_key="x" * 129),
+        dict(sender="s", role="human", body="x", idempotency_key="bad\tkey"),
+    ]
+    for kwargs in bad_cases:
+        with pytest.raises(RelayError) as exc:
+            store.post_message(tid, **kwargs)
+        assert exc.value.code == "invalid_args"
+
+    with pytest.raises(RelayError) as exc:
+        store.post_message("missing", sender="s", role="human", body="x")
+    assert exc.value.code == "thread_not_found"
+    with pytest.raises(RelayError):
+        store.list_inbox(cursor=-1)
+    with pytest.raises(RelayError):
+        store.list_inbox(limit=0)
+    with pytest.raises(RelayError):
+        store.list_inbox(role="nope")
+
+
+def test_decision_lifecycle_and_must_preserve(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    first = store.request_decision(
+        tid,
+        question="Which API?",
+        requested_by="architect",
+        options=["v1", "v2"],
+        context_packet="ctx",
+        diff_excerpt="+x",
+        job_id="job-1",
+    )
+    assert first["decision_id"].startswith("dec-")
+    assert first["status"] == "pending"
+    assert first["options"] == ["v1", "v2"]
+    assert first["context_packet"] == "ctx"
+    thread = store.get_thread(tid)
+    assert thread["state"] == "waiting_decision"
+    assert thread["pending_decisions"] == 1
+
+    second = store.request_decision(tid, question="Second?", requested_by="architect")
+    resolved = store.submit_decision(
+        first["decision_id"],
+        decision="v1",
+        decided_by="human",
+        rationale="stable",
+        must_preserve=["compat", "compat"],
+    )
+    assert resolved["status"] == "resolved"
+    assert resolved["decision"] == "v1"
+    assert resolved["rationale"] == "stable"
+    assert resolved["decided_by"] == "human"
+    assert resolved["resolved_at"]
+    assert resolved["must_preserve"] == ["compat"]
+    thread = store.get_thread(tid)
+    assert thread["state"] == "waiting_decision"
+    assert thread["must_preserve"] == ["compat"]
+    assert thread["pending_decisions"] == 1
+
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(first["decision_id"], decision="v2", decided_by="human")
+    assert exc.value.code == "decision_not_pending"
+
+    resolved2 = store.submit_decision(
+        second["decision_id"], decision="ok", decided_by="human",
+        must_preserve=["compat", "perf"], next_state="planning",
+    )
+    assert resolved2["status"] == "resolved"
+    thread = store.get_thread(tid)
+    assert thread["state"] == "planning"
+    assert thread["must_preserve"] == ["compat", "perf"]
+    assert thread["pending_decisions"] == 0
+    assert store.get_decision(first["decision_id"])["decision"] == "v1"
+
+    resolved_ids = {d["decision_id"] for d in store.list_decisions(thread_id=tid, status="resolved")}
+    assert resolved_ids == {first["decision_id"], second["decision_id"]}
+    assert store.list_decisions(status="pending") == []
+
+    with pytest.raises(RelayError) as exc:
+        store.get_decision("dec-missing")
+    assert exc.value.code == "decision_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision("dec-missing", decision="x", decided_by="human")
+    assert exc.value.code == "decision_not_found"
+
+
+def test_decision_packet_size_limits(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    decision = store.request_decision(
+        tid,
+        question="q",
+        requested_by="a",
+        context_packet="c" * MAX_CONTEXT_PACKET_BYTES,
+        diff_excerpt="d" * MAX_DIFF_EXCERPT_BYTES,
+    )
+    assert len(decision["context_packet"]) == MAX_CONTEXT_PACKET_BYTES
+    assert len(decision["diff_excerpt"]) == MAX_DIFF_EXCERPT_BYTES
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="q", requested_by="a",
+            context_packet="c" * (MAX_CONTEXT_PACKET_BYTES + 1),
+        )
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="q", requested_by="a",
+            diff_excerpt="d" * (MAX_DIFF_EXCERPT_BYTES + 1),
+        )
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.request_decision("missing", question="q", requested_by="a")
+    assert exc.value.code == "thread_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(tid, question="", requested_by="a")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision("dec-x", decision="x", decided_by="u", next_state="bogus")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.list_decisions(status="bogus")
+    assert exc.value.code == "invalid_args"
+
+
+def test_external_review_state_transitions_and_listing(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    review = store.record_external_review(
+        job_id="job-1",
+        verdict="CHANGES_REQUESTED",
+        reviewer="external-bot",
+        summary="fix tests",
+        findings=["P1 bug"],
+        blocking_findings=["P1 bug"],
+        thread_id=tid,
+        must_preserve=["no regressions"],
+        body="details",
+    )
+    assert review["review_id"].startswith("rev-")
+    assert review["findings"] == ["P1 bug"]
+    assert review["blocking_findings"] == ["P1 bug"]
+    assert review["body"] == "details"
+    thread = store.get_thread(tid)
+    assert thread["state"] == "needs_revision"
+    assert thread["must_preserve"] == ["no regressions"]
+    assert thread["external_reviews"] == 1
+
+    passed = store.record_external_review(
+        job_id="job-1",
+        verdict="PASS",
+        reviewer="external-bot",
+        summary="looks good",
+        findings=[],
+        blocking_findings=[],
+        thread_id=tid,
+        must_preserve=["no regressions", "keep docs"],
+    )
+    thread = store.get_thread(tid)
+    assert thread["state"] == "waiting_approval"
+    assert thread["must_preserve"] == ["no regressions", "keep docs"]
+
+    store.update_thread_state(tid, "approved")
+    store.record_external_review(
+        job_id="job-1", verdict="PASS", reviewer="ext", summary="ok",
+        findings=[], blocking_findings=[], thread_id=tid,
+    )
+    assert store.get_thread(tid)["state"] == "approved"
+    store.update_thread_state(tid, "closed")
+    store.record_external_review(
+        job_id="job-1", verdict="PASS", reviewer="ext", summary="ok",
+        findings=[], blocking_findings=[], thread_id=tid,
+    )
+    assert store.get_thread(tid)["state"] == "closed"
+
+    standalone = store.record_external_review(
+        job_id="job-2", verdict="PASS", reviewer="ext", summary="ok",
+        findings=["P3 nit"], blocking_findings=[],
+    )
+    assert standalone["thread_id"] is None
+    job_reviews = store.list_external_reviews(job_id="job-1", limit=20)
+    assert {r["review_id"] for r in job_reviews} >= {review["review_id"], passed["review_id"]}
+    thread_reviews = store.list_external_reviews(thread_id=tid, limit=20)
+    assert {r["review_id"] for r in thread_reviews} >= {review["review_id"], passed["review_id"]}
+    assert store.list_external_reviews(job_id="job-2")[0]["review_id"] == standalone["review_id"]
+
+
+def test_review_and_approval_validation_errors(tmp_path: Path):
+    store = _store(tmp_path)
+    with pytest.raises(RelayError) as exc:
+        store.record_external_review(
+            job_id="bad id", verdict="PASS", reviewer="r", summary="s",
+            findings=[], blocking_findings=[],
+        )
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.record_external_review(
+            job_id="job-1", verdict="FAIL", reviewer="r", summary="s",
+            findings=[], blocking_findings=[],
+        )
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.record_external_review(
+            job_id="job-1", verdict="PASS", reviewer="", summary="s",
+            findings=[], blocking_findings=[],
+        )
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.record_external_review(
+            job_id="job-1", verdict="PASS", reviewer="r", summary="s",
+            findings=[], blocking_findings=[], thread_id="missing",
+        )
+    assert exc.value.code == "thread_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.request_approval(action="", summary="x")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.request_approval(action="x", summary="")
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.request_approval(action="x", summary="y", thread_id="missing")
+    assert exc.value.code == "thread_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.list_approvals(status="weird")
+    assert exc.value.code == "invalid_args"
+
+
+def test_approval_lifecycle_approve_and_reject(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    approval = store.request_approval(
+        action="push",
+        summary="Push branch",
+        requested_by="worker-1",
+        thread_id=tid,
+        job_id="job-1",
+        payload={"branch": "feat"},
+    )
+    assert approval["approval_id"].startswith("apr-")
+    assert approval["status"] == "pending"
+    assert approval["payload"] == {"branch": "feat"}
+    thread = store.get_thread(tid)
+    assert thread["state"] == "waiting_approval"
+    assert thread["pending_approvals"] == 1
+
+    decided = store.decide_approval(approval["approval_id"], approve=True, decided_by="human", note="ok")
+    assert decided["status"] == "approved"
+    assert decided["decision_note"] == "ok"
+    assert decided["decided_by"] == "human"
+    assert decided["decided_at"]
+    assert store.get_thread(tid)["state"] == "approved"
+
+    with pytest.raises(RelayError) as exc:
+        store.decide_approval(approval["approval_id"], approve=False)
+    assert exc.value.code == "approval_not_pending"
+
+    tid2 = _thread_id(store, "T2")
+    approval2 = store.request_approval(action="delete", summary="Delete branch", thread_id=tid2)
+    rejected = store.decide_approval(approval2["approval_id"], approve=False, note="not yet")
+    assert rejected["status"] == "rejected"
+    assert store.get_thread(tid2)["state"] == "needs_revision"
+
+    standalone = store.request_approval(action="info", summary="FYI")
+    assert standalone["thread_id"] is None
+    assert store.get_approval(standalone["approval_id"])["status"] == "pending"
+    assert {a["approval_id"] for a in store.list_approvals(status="rejected")} == {approval2["approval_id"]}
+    assert {a["approval_id"] for a in store.list_approvals(thread_id=tid, job_id="job-1")} == {
+        approval["approval_id"]
+    }
+    assert {a["approval_id"] for a in store.list_approvals(job_id="job-1")} == {approval["approval_id"]}
+
+    with pytest.raises(RelayError) as exc:
+        store.get_approval("apr-missing")
+    assert exc.value.code == "approval_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.decide_approval("apr-missing", approve=True)
+    assert exc.value.code == "approval_not_found"
+
+
+def test_file_reservations_conflicts_expiry_and_release(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    reservation = store.reserve_files(
+        tid, agent="alice", paths=["src\\a.py", "./src//b.py", "src/a.py"], reason="edit"
+    )
+    assert reservation["reservation_id"].startswith("res-")
+    assert reservation["paths"] == ["src/a.py", "src/b.py"]
+    assert reservation["conflicts"] == []
+    assert reservation["expires_at"]
+    assert reservation["released_at"] is None
+    assert store.get_thread(tid)["active_reservations"] == 1
+
+    same_agent = store.reserve_files(tid, agent="alice", paths=["src/a.py"])
+    assert same_agent["conflicts"] == []
+
+    clash = store.reserve_files(tid, agent="bob", paths=["src/a.py", "src/c.py"])
+    assert len(clash["conflicts"]) >= 1
+    assert clash["conflicts"][0]["agent"] == "alice"
+    assert "src/a.py" in clash["conflicts"][0]["paths"]
+
+    dir_clash = store.reserve_files(tid, agent="carol", paths=["src"])
+    assert dir_clash["conflicts"]
+
+    released = store.release_reservation(reservation["reservation_id"])
+    assert released["released_at"] is not None
+    released_again = store.release_reservation(reservation["reservation_id"])
+    assert released_again["released_at"] == released["released_at"]
+    active_ids = {r["reservation_id"] for r in store.list_reservations(thread_id=tid)}
+    assert reservation["reservation_id"] not in active_ids
+    all_ids = {r["reservation_id"] for r in store.list_reservations(thread_id=tid, active_only=False)}
+    assert reservation["reservation_id"] in all_ids
+
+    bob_res = next(r for r in store.list_reservations(active_only=False) if r["agent"] == "bob")
+    raw = sqlite3.connect(store.db_path)
+    try:
+        raw.execute(
+            "UPDATE reservations SET expires_at=? WHERE reservation_id=?",
+            ("2000-01-01T00:00:00+00:00", bob_res["reservation_id"]),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    fresh = store.reserve_files(tid, agent="dave", paths=["src/c.py"])
+    assert all(c["reservation_id"] != bob_res["reservation_id"] for c in fresh["conflicts"])
+    assert {r["reservation_id"] for r in store.list_reservations(thread_id=tid)} >= {fresh["reservation_id"]}
+
+    with pytest.raises(RelayError) as exc:
+        store.release_reservation("res-missing")
+    assert exc.value.code == "reservation_not_found"
+
+
+def test_reservation_validation_errors(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    bad_cases = [
+        dict(agent="", paths=["a.py"]),
+        dict(agent="a", paths=[]),
+        dict(agent="a", paths=["../escape.py"]),
+        dict(agent="a", paths=["."]),
+        dict(agent="a", paths=["a.py"], ttl_seconds=0),
+        dict(agent="a", paths=["a.py"], ttl_seconds=86401),
+        dict(agent="a", paths=["a.py"], ttl_seconds=True),
+    ]
+    for kwargs in bad_cases:
+        with pytest.raises(RelayError) as exc:
+            store.reserve_files(tid, **kwargs)
+        assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.reserve_files("missing", agent="a", paths=["a.py"])
+    assert exc.value.code == "thread_not_found"
+
+
+def test_summary_counts(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    store.create_thread(title="T2", state="planning")
+    decision = store.request_decision(tid, question="q", requested_by="a")
+    store.request_approval(action="act", summary="sum", thread_id=tid)
+    store.record_external_review(
+        job_id="job-1", verdict="PASS", reviewer="r", summary="s", findings=[], blocking_findings=[]
+    )
+    store.reserve_files(tid, agent="agent", paths=["a.py"])
+    summary = store.summary()
+    assert summary["db_path"] == str(store.db_path)
+    assert summary["threads_total"] == 2
+    assert summary["threads_by_state"] == {"waiting_approval": 1, "planning": 1}
+    assert summary["pending_decisions"] == 1
+    assert summary["pending_approvals"] == 1
+    assert summary["external_reviews"] == 1
+    assert summary["active_reservations"] == 1
+
+    store.submit_decision(decision["decision_id"], decision="yes", decided_by="human")
+    pending_approval = store.list_approvals(status="pending")[0]["approval_id"]
+    store.decide_approval(pending_approval, approve=True)
+    summary = store.summary()
+    assert summary["pending_decisions"] == 0
+    assert summary["pending_approvals"] == 0
+
+
+def test_concurrent_threads_and_messages_have_no_lost_writes(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store, "Shared")
+    workers = 8
+    per_worker = 6
+
+    def work(index: int) -> list[int]:
+        seqs: list[int] = []
+        for j in range(per_worker):
+            message = store.post_message(
+                tid, sender=f"agent-{index}", role="implementer", body=f"{index}:{j}"
+            )
+            assert message["deduplicated"] is False
+            seqs.append(message["seq"])
+        if index % 2 == 0:
+            store.create_thread(title=f"concurrent-{index}")
+        return seqs
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(work, range(workers)))
+
+    all_seqs = sorted(seq for seqs in results for seq in seqs)
+    assert all_seqs == list(range(1, workers * per_worker + 1))
+    inbox = store.list_inbox(thread_id=tid, limit=workers * per_worker + 10)
+    assert len(inbox["messages"]) == workers * per_worker
+    assert [m["seq"] for m in inbox["messages"]] == list(range(1, workers * per_worker + 1))
+    assert len({m["message_id"] for m in inbox["messages"]}) == workers * per_worker
+    assert len(store.list_threads(limit=100)) == 1 + workers // 2
+    assert store.get_thread(tid)["messages_count"] == workers * per_worker
