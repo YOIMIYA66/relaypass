@@ -28,7 +28,7 @@ def _init_repo(repo: Path) -> None:
 
 
 def test_version_and_core_rereview_unification() -> None:
-    assert __version__ == "1.7.0"
+    assert tuple(int(part) for part in __version__.split(".")[:3]) >= (1, 7, 0)
     assert rr.extract_blocking_findings is extract_blocking_findings
     assert rr.build_prior_review_block is build_prior_review_block
     assert rr.build_warm_rereview_prompt is build_rereview_prompt

@@ -4,6 +4,15 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-14 — Qoder Partial Timeout Telemetry, Streaming Turn Brake & Start/Reply Rework Stats
+
+### Added
+- **Streaming `line_stop_predicate` in `relaypass/process.py`**: `run_cli()` now accepts an optional `line_stop_predicate` callback for early streaming termination and records the trigger in `RunOutput.stopped_reason` (cleanly tearing down the process tree).
+- **Qoder partial timeout telemetry & `max_turns` brake (`relaypass/adapters/qoder.py`)**: tracks deduplicated `assistant_turns`, `tool_calls`, `last_tool`, and `stdout_bytes` by `message.id` so timed-out or interrupted rounds preserve partial diagnostic telemetry; adds `run_round(..., max_turns=...)` streaming turn-budget brake backed by `line_stop_predicate`.
+
+### Fixed
+- **Rework telemetry coverage (`relaypass/stats.py`)**: extended `REWORK_KINDS` to include `start` and `reply` rounds alongside `fix` / `worker` so rework statistics accurately reflect reply-driven follow-up turns.
+
 ## [1.7.0] - 2026-12-14 — Rework Efficiency, Gate Resilience & Concurrency Scaling
 
 ### Added
