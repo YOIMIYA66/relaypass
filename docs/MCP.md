@@ -7,8 +7,7 @@ apply, accept, revert, cancel, prune, report, stats, validate — plus declarati
 dispatch/poll/wait, and bounded read-only repository context tools, and persisted jobs, flow checkpoints, and Markdown
 audit reports as MCP resources, with no extra dependencies beyond the `relaypass` package.
 
-For hardened remote HTTP transport, Bearer authentication, caller policy locks, and private tunnel setup (OpenAI Secure
-MCP Tunnel / Cloudflare Named Tunnel), see [REMOTE_MCP.md](REMOTE_MCP.md).
+For hardened remote HTTP transport, Bearer authentication, caller policy locks (`--require-approval`, `--allowed-root`), and private tunnel setup (OpenAI Secure MCP Tunnel / Cloudflare Named Tunnel), see [REMOTE_MCP.md](REMOTE_MCP.md). For multi-agent threads, decision tickets, external review loops, and local approvals, see [HUB.md](HUB.md).
 
 The server is a plain JSON-RPC 2.0 loop: it never calls a vendor API directly, it only drives the official
 headless CLIs already installed on the machine, and every job still passes through relaypass mechanical gates.
@@ -124,7 +123,7 @@ framing; the transport loop keeps running.
 
 ## Tools
 
-`tools/list` returns these 23 tools. Arguments marked **required** must be supplied; every other argument is optional
+`tools/list` returns these 35 tools. Arguments marked **required** must be supplied; every other argument is optional
 and falls back to the listed default. Model overrides are passed straight through to the backend CLI, so use whatever
 model identifier that CLI accepts (written as `<model>` below).
 
@@ -145,14 +144,26 @@ model identifier that CLI accepts (written as `<model>` below).
 | `relaypass_cancel` | `job_id` | `reason`, `keep_worktree` (default `false`) | Cancel a job and optionally keep its isolated worktree. |
 | `relaypass_prune` | – | `keep_last`, `older_than_days`, `dry_run` (default `false`) | Clean up old terminal job directories that are provably idle. |
 | `relaypass_report` | `job_id` | `format` (`markdown`/`html`, default `markdown`), `include_patch` (default `true`), `max_patch_bytes` (default `200000`, minimum `1`) | Render a persisted job as an inline Markdown or offline single-file HTML5 audit report. |
-| `relaypass_dispatch` | `tool`, `arguments` | – | Launch a long-running tool (`relaypass_start`/`reply`/`review`/`cycle`/`flow_run`) asynchronously and return `task_id`/`job_id` immediately. |
-| `relaypass_poll` | `task_id` | `cursor` (default `0`), `max_events` (default `50`), `max_diff_chars` (default `8000`) | Fetch incremental phase events, live status, gate details, and bounded diff summary for a task or job. |
+| `relaypass_dispatch` | `tool`, `arguments` | `idempotency_key` | Launch a long-running tool (`relaypass_start`/`reply`/`review`/`cycle`/`flow_run`) asynchronously and return `task_id`/`job_id` immediately (with optional disk-persisted deduplication). |
+| `relaypass_poll` | `task_id` | `cursor` (default `0`), `max_events` (default `50`), `max_diff_chars` (default `8000`) | Fetch incremental phase events, live status, `elapsed_ms`, gate details, and bounded diff summary for a task or job. |
 | `relaypass_wait` | `task_id` | `cursor` (default `0`), `max_wait_seconds` (default `20`, max `25`), `max_events` (default `50`), `max_diff_chars` (default `8000`) | Bounded wait (`<= 25s`) for new incremental events or task completion without tripping remote HTTP timeouts. |
 | `relaypass_repo_status` | `cwd` | `max_entries` (default `200`, max `1000`) | Read bounded git branch, HEAD, and working-tree status for an authorized repository. |
 | `relaypass_repo_diff` | `cwd` | `paths`, `staged` (default `false`), `base_ref`, `max_bytes` (default `32000`, max `256000`), `redact` (default `true`) | Read a root-confined, secret-redacted, byte-capped git diff. |
 | `relaypass_repo_read` | `cwd`, `path` | `start_line` (default `1`), `end_line`, `max_bytes` (default `32000`, max `256000`), `redact` (default `true`) | Read a root-confined, secret-redacted, byte-capped line slice of one UTF-8 text file. |
 | `relaypass_stats` | – | `days`, `backend` | Summarize local job latency, gate pass/rework rates, and spend telemetry from the JobStore. |
 | `relaypass_validate` | `path` | `target` (`auto`/`config`/`flow`/`job`, default `auto`), `strict` (default `false`) | Validate a config, flow, or job file against schema and semantic rules. |
+| `relaypass_thread_create` | `title` | `goal`, `cwd`, `job_id`, `created_by`, `state`, `must_preserve`, `thread_id` | Create a persistent multi-agent collaboration thread in the local SQLite WAL hub. |
+| `relaypass_thread_list` | – | `state`, `job_id`, `cwd`, `limit` (default `50`, max `200`) | List collaboration threads filtered by collaboration state, linked job, or working directory. |
+| `relaypass_thread_get` | `thread_id` | `include_details` (default `true`) | Inspect a collaboration thread alongside its linked `JobStore` execution state and pending ticket counts. |
+| `relaypass_post_message` | `thread_id`, `sender`, `body` | `role`, `kind`, `recipient`, `artifact_refs`, `idempotency_key` | Post a bounded, role-tagged, idempotent message to a collaboration thread. |
+| `relaypass_inbox` | – | `thread_id`, `recipient`, `role`, `cursor` (default `0`), `limit` (default `50`, max `200`) | Poll cursor-paginated agent mailbox messages across a thread or the entire hub. |
+| `relaypass_request_decision` | `thread_id`, `question` | `requested_by`, `options`, `context_packet`, `diff_excerpt`, `job_id`, `cwd`, `auto_context` (default `true`), `decision_id` | Pause a thread in `waiting_decision` with a bounded, secret-redacted decision ticket and wake-up handoff prompt. |
+| `relaypass_submit_decision` | `decision_id`, `decision` | `decided_by`, `rationale`, `must_preserve`, `next_state` | Resolve a pending decision ticket, propagate `must_preserve` invariants to the thread, and resume collaboration state. |
+| `relaypass_submit_review` | `job_id`, `verdict` | `reviewer`, `summary`, `findings`, `body`, `thread_id`, `must_preserve`, `review_id` | Record an authoritative external review (`PASS` / `CHANGES_REQUESTED`) into SQLite and `JobStore` with fail-closed contradictory-PASS checks. |
+| `relaypass_request_revision` | `job_id` | `reviewer`, `summary`, `findings`, `body`, `thread_id`, `must_preserve`, `review_id` | Request blocking-only rework on a job and return a ready-to-use `rework_prompt` excluding `P3`/`LOW` advisories. |
+| `relaypass_approve` | – | `job_id`, `thread_id`, `reviewer`, `summary`, `must_preserve`, `request_local_approval` (default `false`) | Approve a job or thread directly, or queue a local `waiting_approval` ticket for human confirmation. |
+| `relaypass_approvals` | – | `approval_id`, `thread_id`, `job_id`, `status`, `limit` (default `50`, max `200`) | Inspect one local approval ticket or list approval tickets by status/thread/job. |
+| `relaypass_reserve_files` | – | `thread_id`, `agent`, `paths`, `reason`, `ttl_seconds` (default `1800`), `release_reservation_id` | Record or release advisory file reservations and detect overlapping active reservations across agents. |
 
 A successful `tools/call` returns `isError: false`, a single `content` item whose `text` is the compact JSON payload,
 and the same payload again in `structuredContent`.

@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 from . import __version__
 from .adapters import list_backends
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+from .hub_cli import add_hub_subparsers
 from .mcp_http import add_mcp_subparser
 from .policy_worktree import VALID_WORKTREE_MODES
 
@@ -589,5 +590,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_stats_parser(sub)
     _add_schema_parser(sub)
     _add_validate_parser(sub)
+    add_hub_subparsers(sub, _add_common_store_args)
 
     return parser

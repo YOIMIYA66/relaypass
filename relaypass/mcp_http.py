@@ -471,6 +471,10 @@ def add_mcp_subparser(sub: Any, add_common_store_args: Callable[[argparse.Argume
         help="Repeatable allowed backend CLI name",
     )
     p.add_argument("--require-worktree", action="store_true", default=False, help="Require worktree isolation for edits")
+    p.add_argument(
+        "--require-approval", action="store_true", default=False,
+        help="Pause high-risk remote mutations (apply/revert/non-worktree writes) in WAITING_APPROVAL",
+    )
     p.add_argument("--read-only", action="store_true", default=False, help="Block all mutating MCP tools")
     p.add_argument("--disable-verify-cmds", action="store_true", default=False, help="Reject caller verify_cmds")
     p.add_argument(
@@ -508,6 +512,7 @@ def run_mcp_command(
         args.read_only,
         args.disable_verify_cmds,
         args.verify_cmd_allowlist,
+        getattr(args, "require_approval", False),
     ))
     policy = (
         build_mcp_policy(
@@ -517,6 +522,7 @@ def run_mcp_command(
             read_only=bool(args.read_only),
             disable_verify_cmds=bool(args.disable_verify_cmds),
             verify_cmd_allowlist=args.verify_cmd_allowlist,
+            require_approval=bool(getattr(args, "require_approval", False)),
         )
         if has_policy
         else None

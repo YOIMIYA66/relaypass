@@ -386,6 +386,10 @@ class AsyncJobManager:
         error: dict[str, Any] | None = None,
         event_name: str,
     ) -> None:
+        event: dict[str, Any] = {"event": event_name, "status": status}
+        if error is not None:
+            event["error"] = error
+        self._write_event(store, task_id, event)
         self._update_record(
             store,
             task_id,
@@ -394,10 +398,6 @@ class AsyncJobManager:
             result=result,
             error=error,
         )
-        event: dict[str, Any] = {"event": event_name, "status": status}
-        if error is not None:
-            event["error"] = error
-        self._write_event(store, task_id, event)
 
     # ---- Poll ----
 
@@ -527,8 +527,8 @@ class AsyncJobManager:
                     },
                 }
             )
-            self._write_record(store, updated)
             self._write_event(store, task_id, {"event": "task_cancelled", "error": updated["error"]})
+            self._write_record(store, updated)
             return updated
         updated.update(
             {
@@ -539,8 +539,8 @@ class AsyncJobManager:
                 },
             }
         )
-        self._write_record(store, updated)
         self._write_event(store, task_id, {"event": "task_aborted", "error": updated["error"]})
+        self._write_record(store, updated)
         return updated
 
     def _linked_job_state(self, store: JobStore, job_id: Any) -> Any:

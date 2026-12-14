@@ -11,8 +11,10 @@ from typing import Any, BinaryIO
 
 from . import __version__
 from .core import RelayError
+from .hub_store import HubStore
+from .hub_workbench import build_handoff_prompt
 from .mcp_async import AsyncJobManager
-from .mcp_policy import McpPolicy, check_resource_policy, check_tool_policy
+from .mcp_policy import McpPolicy, approval_required_action, check_resource_policy, check_tool_policy
 from .mcp_prompts import get_prompt, list_prompt_definitions
 from .mcp_resources import list_job_resources, list_resource_templates, read_job_resource
 from .mcp_tools import dispatch_tool_call, list_tool_definitions
@@ -208,6 +210,14 @@ class RelaypassMcpServer:
         try:
             if self.policy is not None:
                 check_tool_policy(self.policy, self.store, name, arguments)
+                gate = approval_required_action(self.policy, name, arguments)
+                if gate is not None:
+                    payload = self._pause_for_approval(name, arguments, gate[0], gate[1])
+                    _notify_progress(notify, token, 100, f"Waiting approval for {name}")
+                    return _result(
+                        request_id,
+                        {"content": _text(payload), "structuredContent": payload, "isError": False},
+                    )
             with contextlib.redirect_stdout(sys.stderr):
                 payload = dispatch_tool_call(
                     self.store, name, arguments, on_event=on_event, async_manager=self.async_manager
@@ -227,6 +237,33 @@ class RelaypassMcpServer:
             request_id,
             {"content": _text(payload), "structuredContent": payload, "isError": False},
         )
+
+    def _pause_for_approval(
+        self, name: str, arguments: dict[str, Any] | None, action: str, summary: str
+    ) -> dict[str, Any]:
+        args = arguments if isinstance(arguments, dict) else {}
+        raw_inner = args.get("arguments")
+        inner: dict[str, Any] = raw_inner if name == "relaypass_dispatch" and isinstance(raw_inner, dict) else args
+        raw_job = inner.get("job_id")
+        job_id = raw_job if isinstance(raw_job, str) and raw_job else None
+        raw_thread = inner.get("thread_id")
+        thread_id = raw_thread if isinstance(raw_thread, str) and raw_thread else None
+        hub = HubStore(self.store.root)
+        approval = hub.request_approval(
+            action=action,
+            summary=summary,
+            requested_by="remote_mcp",
+            thread_id=thread_id,
+            job_id=job_id,
+            payload={"tool": name, "arguments": args},
+        )
+        aid = approval["approval_id"]
+        return {
+            "status": "waiting_approval",
+            "approval": approval,
+            "handoff_prompt": build_handoff_prompt("approval", aid, thread_id),
+            "hint": f"Run locally: relaypass approve {aid}",
+        }
 
     def _get_prompt(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")

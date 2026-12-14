@@ -4,6 +4,15 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-14 — Shared Multi-Agent Collaboration Hub, External Reviewer Loop, Local Approval Gate & Read-Only Workbench Prototype
+
+### Added
+- **Local SQLite WAL Collaboration Hub (`relaypass/hub_store.py`)**: pure-stdlib `sqlite3` WAL store (`<state_dir>/hub.db`) strictly separating **Collaboration State** (`open`, `planning`, `needs_context`, `waiting_decision`, `waiting_approval`, `needs_revision`, `approved`, `closed`) from `JobStore`'s **Execution State**, supporting threads, monotonic idempotent mailbox messages (`idempotency_key` + cursor pagination), structured decision tickets (`<= 50 KB` context packet + `must_preserve` propagation), authoritative external review records linked by `job_id`, local approval tickets, and advisory file reservations.
+- **First-class External Reviewer Bridge & Decision Context Packets (`relaypass/hub_review.py`)**: `normalize_external_review()` (with fail-closed contradictory-`PASS` blocking guard reusing `extract_blocking_findings`), `apply_external_review_to_job()` (syncing `last_review`, job state, and best-effort `events.jsonl`), `build_external_rework_prompt()` (blocking-only rework excluding `P3`/`LOW` advisories plus `must_preserve` invariants), and `build_decision_context_packet()` (bounded, secret-redacted job/repo context + diff excerpts).
+- **12 Collaboration Hub & External Reviewer MCP Tools (`relaypass/mcp_hub_tools.py`, `docs/HUB.md`)**: expanded the built-in MCP server to 35 tools with `relaypass_thread_create`, `relaypass_thread_list`, `relaypass_thread_get`, `relaypass_post_message`, `relaypass_inbox`, `relaypass_request_decision` (with automatic redacted context & wake-up handoff prompt), `relaypass_submit_decision`, `relaypass_submit_review`, `relaypass_request_revision`, `relaypass_approve`, `relaypass_approvals`, and `relaypass_reserve_files`.
+- **Human-in-the-Loop Local Approval Gate (`--require-approval`, `relaypass/hub_cli.py`)**: `relaypass mcp --require-approval` pauses high-risk remote mutations (`relaypass_apply`, `relaypass_revert`, non-worktree worker writes, unapproved `verify_cmds`) as durable `waiting_approval` tickets resolved locally via `relaypass approve <id>` / `relaypass reject <id>` and surfaced in `relaypass watch` when `hub.db` is present.
+- **Early Internal Read-Only Workbench Prototype (`relaypass/hub_workbench.py`, `relaypass hub snapshot`)**: offline single-file HTML5 + normalized JSON inspection console (`relaypass hub snapshot --format html|json [--output PATH] [--raw]`) displaying dual Collaboration/Execution state badges, prioritized `waiting_decision` / `waiting_approval` inbox cards with copyable local CLI & wake-up prompts, external review blocking findings, and XSS-escaped diff evidence with zero runtime dependencies and zero CDN assets.
+
 ## [1.8.0] - 2026-12-14 — Remote Streamable HTTP MCP, Caller Policy Locks, Async Delegation & Bounded Repo Context
 
 ### Added

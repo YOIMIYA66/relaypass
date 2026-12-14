@@ -13,6 +13,7 @@ from typing import Any, Callable, TextIO
 from .core import RelayError, utc_now
 from .events import should_use_ansi
 from .flows_admin import list_flows
+from .hub_store import HubStore
 from .runner_admin import list_jobs_summary
 from .runner_common import _is_link_or_junction
 from .store import JobStore
@@ -156,6 +157,7 @@ def collect_watch_snapshot(store: JobStore, *, limit: int = 15, flow_limit: int 
     summary = list_jobs_summary(store, limit=limit)
     active = summary["active_slots"] or {}
     flows = list_flows(store, limit=flow_limit)
+    hub_counts = _hub_pending_counts(store)
     return {
         "timestamp": utc_now(),
         "state_dir": str(store.root),
@@ -165,7 +167,22 @@ def collect_watch_snapshot(store: JobStore, *, limit: int = 15, flow_limit: int 
         "jobs": [_job_row(store, job) for job in summary["jobs"]],
         "flows": flows["flows"],
         "flows_skipped": len(flows["skipped"]),
+        **hub_counts,
     }
+
+
+def _hub_pending_counts(store: JobStore) -> dict[str, int]:
+    db_path = store.root / "hub.db"
+    if not db_path.is_file() or _is_link_or_junction(db_path):
+        return {"hub_pending_decisions": 0, "hub_pending_approvals": 0}
+    try:
+        info = HubStore(store.root).summary()
+        return {
+            "hub_pending_decisions": int(info.get("pending_decisions", 0)),
+            "hub_pending_approvals": int(info.get("pending_approvals", 0)),
+        }
+    except Exception:  # noqa: BLE001 - watch stays resilient if hub.db is corrupt/locked
+        return {"hub_pending_decisions": 0, "hub_pending_approvals": 0}
 
 
 def _cell(record: dict[str, Any], key: str, width: int) -> str:
@@ -190,10 +207,17 @@ def _render_row(columns: tuple[tuple[str, str, int], ...], record: dict[str, Any
 
 
 def _header_line(snapshot: dict[str, Any]) -> str:
+    pending_dec = int(snapshot.get("hub_pending_decisions") or 0)
+    pending_apr = int(snapshot.get("hub_pending_approvals") or 0)
+    hub_badge = (
+        f"  |  hub: {pending_dec} dec / {pending_apr} apr"
+        if (pending_dec or pending_apr)
+        else ""
+    )
     return (
         f"relaypass watch  |  slots: {snapshot.get('active_count', 0)}/{snapshot.get('max_concurrent', 0)}"
         f"  |  jobs: {len(snapshot.get('jobs') or [])}"
-        f"  |  flows: {len(snapshot.get('flows') or [])}  |  {snapshot.get('timestamp', '')}"
+        f"  |  flows: {len(snapshot.get('flows') or [])}{hub_badge}  |  {snapshot.get('timestamp', '')}"
     )
 
 
