@@ -2335,3 +2335,102 @@ def test_qoder_turn_counting_deduplicates_split_assistant_events_by_message_id()
         )
         == "qoder_max_turns_exceeded"
     )
+
+
+@pytest.mark.parametrize("bad_cw", [0, True, -1])
+def test_qoder_context_window_build_argv_and_validation(tmp_path: Path, bad_cw):
+    adapter = qoder_mod.QoderAdapter()
+    argv_with = adapter.build_argv(
+        binary="qodercli",
+        cwd=tmp_path,
+        role="worker",
+        model="DeepSeek-Flash",
+        effort="high",
+        resume_session_id=None,
+        context_window=400000,
+    )
+    assert argv_with[-2:] == ["--context-window", "400000"]
+
+    argv_without = adapter.build_argv(
+        binary="qodercli",
+        cwd=tmp_path,
+        role="worker",
+        model="DeepSeek-Flash",
+        effort="high",
+        resume_session_id=None,
+    )
+    assert "--context-window" not in argv_without
+
+    with pytest.raises(RelayError) as exc:
+        adapter.build_argv(
+            binary="qodercli",
+            cwd=tmp_path,
+            role="worker",
+            model="DeepSeek-Flash",
+            effort="high",
+            resume_session_id=None,
+            context_window=bad_cw,
+        )
+    assert exc.value.code == "invalid_args"
+
+
+def test_qoder_run_round_verifies_transcript_context_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sid = "22222222-2222-2222-2222-222222222222"
+    stdout = "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "DeepSeek-Flash", "tools": ["Read"]}),
+        json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "OK", "modelUsage": {"dfmodel": {"credits": 0.01}}}),
+    ])
+    t_match = tmp_path / "match.jsonl"
+    t_match.write_text(
+        json.dumps({"type": "runtime-config", "model": "dfmodel", "reasoningEffort": "high", "contextWindow": 400000}) + "\n",
+        encoding="utf-8",
+    )
+    t_null = tmp_path / "null.jsonl"
+    t_null.write_text(
+        json.dumps({"type": "runtime-config", "model": "dfmodel", "reasoningEffort": "high", "contextWindow": None}) + "\n",
+        encoding="utf-8",
+    )
+    captured_argvs: list[list[str]] = []
+
+    def fake_run_cli(argv, **kwargs):
+        captured_argvs.append(list(argv))
+        return RunOutput(exit_code=0, stdout=stdout, stderr="", duration_ms=10, timed_out=False)
+
+    adapter = qoder_mod.QoderAdapter()
+    monkeypatch.setattr(qoder_mod, "_resolve_binary", lambda explicit=None: "qodercli")
+    monkeypatch.setattr(qoder_mod, "run_cli", fake_run_cli)
+
+    monkeypatch.setattr(qoder_mod, "_find_transcript", lambda session_id: t_match)
+    res_ok = adapter.run_round(
+        prompt="hi",
+        cwd=tmp_path,
+        role="readonly",
+        model="DeepSeek-Flash",
+        effort="high",
+        resume_session_id=None,
+        round_dir=tmp_path,
+        timeout=30,
+        context_window=400000,
+    )
+    assert captured_argvs[-1][-2:] == ["--context-window", "400000"]
+    assert res_ok.raw_meta["requested_context_window"] == 400000
+    assert res_ok.raw_meta["verified_context_window"] == 400000
+    assert res_ok.warnings == []
+
+    monkeypatch.setattr(qoder_mod, "_find_transcript", lambda session_id: t_null)
+    res_warn = adapter.run_round(
+        prompt="hi",
+        cwd=tmp_path,
+        role="readonly",
+        model="DeepSeek-Flash",
+        effort="high",
+        resume_session_id=None,
+        round_dir=tmp_path,
+        timeout=30,
+        context_window=400000,
+    )
+    assert res_warn.raw_meta["requested_context_window"] == 400000
+    assert res_warn.raw_meta["verified_context_window"] is None
+    assert any("contextWindow=None" in w for w in res_warn.warnings)

@@ -144,10 +144,12 @@ def _find_transcript(session_id: str, settle_s: float = 2.0) -> Path | None:
         time.sleep(0.2)
 
 
-def _read_transcript_meta(path: Path) -> tuple[str | None, str | None]:
-    """Read last runtime-config (native_model, reasoningEffort) from Qoder's session transcript."""
+def _read_transcript_meta(path: Path) -> tuple[str | None, str | None, bool, int | None]:
+    """Read last runtime-config (native_model, reasoningEffort, has_cw, contextWindow) from transcript."""
     native_model: str | None = None
     effort: str | None = None
+    has_cw = False
+    cw: int | None = None
     try:
         for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
             if not ln.strip():
@@ -156,14 +158,18 @@ def _read_transcript_meta(path: Path) -> tuple[str | None, str | None]:
                 ev = json.loads(ln)
             except ValueError:
                 continue
-            if ev.get("type") == "runtime-config":
+            if isinstance(ev, dict) and ev.get("type") == "runtime-config":
                 if ev.get("model"):
                     native_model = str(ev["model"])
                 if "reasoningEffort" in ev:
                     effort = ev["reasoningEffort"]
+                if "contextWindow" in ev:
+                    has_cw = True
+                    raw_cw = ev.get("contextWindow")
+                    cw = raw_cw if (isinstance(raw_cw, int) and not isinstance(raw_cw, bool)) else None
     except OSError:
         pass
-    return native_model, effort
+    return native_model, effort, has_cw, cw
 
 
 def parse_stream_json(stdout_text: str) -> dict[str, Any]:
@@ -268,9 +274,9 @@ def _round_session(parsed: dict[str, Any], resume_session_id: str | None) -> str
     )
 
 
-def _validate_max_turns(max_turns: int) -> None:
-    if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
-        raise RelayError("invalid_args", f"max_turns must be an int >= 1 (got {max_turns!r})")
+def _validate_positive_int(value: int, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise RelayError("invalid_args", f"{name} must be an int >= 1 (got {value!r})")
 
 
 def _assistant_message_id(event: dict[str, Any]) -> str | None:
@@ -465,7 +471,10 @@ class QoderAdapter(BackendAdapter):
         extra_tools: list[str] | None = None,
         max_output_tokens: int | None = None,
         max_model_request_retries: int | None = None,
+        context_window: int | None = None,
     ) -> list[str]:
+        if context_window is not None:
+            _validate_positive_int(context_window, "context_window")
         if resume_session_id:
             valid_resume = validate_session_id(resume_session_id, pattern=UUID_RE)
             if valid_resume is None:
@@ -510,6 +519,8 @@ class QoderAdapter(BackendAdapter):
             argv += ["--max-output-tokens", str(max_output_tokens)]
         if max_model_request_retries is not None:
             argv += ["--max-model-request-retries", str(max_model_request_retries)]
+        if context_window is not None:
+            argv += ["--context-window", str(context_window)]
         return argv
 
     def run_round(
@@ -528,35 +539,27 @@ class QoderAdapter(BackendAdapter):
         max_output_tokens: int | None = None,
         max_model_request_retries: int | None = None,
         max_turns: int | None = None,
+        context_window: int | None = None,
     ) -> RoundResult:
         if max_turns is not None:
-            _validate_max_turns(max_turns)
+            _validate_positive_int(max_turns, "max_turns")
+        if context_window is not None:
+            _validate_positive_int(context_window, "context_window")
         exe = _resolve_binary(binary)
         argv = self.build_argv(
-            binary=exe,
-            cwd=cwd,
-            role=role,
-            model=model,
-            effort=effort,
-            resume_session_id=resume_session_id,
-            extra_tools=extra_tools,
-            max_output_tokens=max_output_tokens,
-            max_model_request_retries=max_model_request_retries,
+            binary=exe, cwd=cwd, role=role, model=model, effort=effort,
+            resume_session_id=resume_session_id, extra_tools=extra_tools,
+            max_output_tokens=max_output_tokens, max_model_request_retries=max_model_request_retries,
+            context_window=context_window,
         )
         out = run_cli(
-            argv,
-            cwd=cwd,
-            stdin_text=prompt,
-            env=_clean_env(),
-            timeout=timeout,
-            stdout_path=round_dir / "stdout.jsonl",
-            stderr_path=round_dir / "stderr.log",
+            argv, cwd=cwd, stdin_text=prompt, env=_clean_env(), timeout=timeout,
+            stdout_path=round_dir / "stdout.jsonl", stderr_path=round_dir / "stderr.log",
             line_stop_predicate=_turn_limit_predicate(max_turns) if max_turns is not None else None,
         )
         parsed = parse_stream_json(out.stdout)
         _raise_round_error(out, parsed, resume_session_id, timeout, max_turns)
         warnings: list[str] = []
-
         raw_sid = parsed["session_id"]
         valid_sid = validate_session_id(raw_sid, pattern=UUID_RE)
         if resume_session_id and raw_sid not in (None, "") and raw_sid != resume_session_id:
@@ -565,13 +568,10 @@ class QoderAdapter(BackendAdapter):
                 f"Expected resumed session {resume_session_id}, got {raw_sid!r}",
                 details={"native_session_id": None, "resumable": False},
             )
-        if raw_sid and valid_sid is None:
-            warnings.append(f"Unexpected or missing Qoder session_id: {raw_sid!r}")
         sid = valid_sid or resume_session_id
-        if not sid and not (raw_sid and valid_sid is None):
+        if (raw_sid and valid_sid is None) or not sid:
             warnings.append(f"Unexpected or missing Qoder session_id: {raw_sid!r}")
 
-        # Verify tool isolation (no disallowed tools leaked into offered tools)
         _, deny_t = ROLE_TOOLS.get(role, ROLE_TOOLS["readonly"])
         leaked = sorted(set(parsed["offered_tools"]) & set(deny_t))
         if leaked:
@@ -583,58 +583,44 @@ class QoderAdapter(BackendAdapter):
         if deny_t and not parsed["offered_tools"]:
             warnings.append("Qoder init event omitted tools list; could not verify disallowed proxy tools")
 
-        # Cross-check native key & reasoning effort against Qoder's own transcript
         transcript_path: str | None = None
         verified_effort: str | None = None
+        verified_cw_found = False
+        verified_cw: int | None = None
         native_keys = list(parsed["model_usage_keys"])
         if sid and UUID_RE.fullmatch(sid):
             tp = _find_transcript(sid)
             if tp is not None:
                 transcript_path = str(tp)
-                t_model, t_effort = _read_transcript_meta(tp)
-                verified_effort = t_effort
+                t_model, verified_effort, verified_cw_found, verified_cw = _read_transcript_meta(tp)
                 if t_model and t_model not in native_keys:
                     native_keys.append(t_model)
-                if effort and t_effort is None:
-                    warnings.append(
-                        f"Requested reasoning_effort={effort!r}, but Qoder transcript recorded reasoningEffort=null"
-                    )
-                elif effort and t_effort != effort:
-                    warnings.append(
-                        f"Requested reasoning_effort={effort!r}, Qoder transcript recorded {t_effort!r}"
-                    )
+                if effort and verified_effort is None:
+                    warnings.append(f"Requested reasoning_effort={effort!r}, but Qoder transcript recorded reasoningEffort=null")
+                elif effort and verified_effort != effort:
+                    warnings.append(f"Requested reasoning_effort={effort!r}, Qoder transcript recorded {verified_effort!r}")
+                if context_window is not None and verified_cw_found and verified_cw != context_window:
+                    warnings.append(f"Requested context_window={context_window}, but Qoder transcript recorded contextWindow={verified_cw!r}")
 
         expected_key = NATIVE_MODEL_KEYS.get(model)
         if expected_key and native_keys and expected_key not in native_keys:
-            warnings.append(
-                f"Model {model!r} mapped to unexpected native key(s) {native_keys} (expected {expected_key!r})"
-            )
+            warnings.append(f"Model {model!r} mapped to unexpected native key(s) {native_keys} (expected {expected_key!r})")
         if parsed["permission_denials"]:
-            warnings.append(
-                f"qodercli denied {len(parsed['permission_denials'])} tool call(s) under dont_ask permission mode"
-            )
+            warnings.append(f"qodercli denied {len(parsed['permission_denials'])} tool call(s) under dont_ask permission mode")
 
+        raw_meta: dict[str, Any] = {
+            "init_model": parsed["init_model"], "permission_mode": parsed["permission_mode"],
+            "offered_tools": parsed["offered_tools"], "permission_denials": parsed["permission_denials"],
+            "duration_api_ms": parsed["duration_api_ms"],
+        }
+        if context_window is not None:
+            raw_meta["requested_context_window"] = context_window
+            if verified_cw_found:
+                raw_meta["verified_context_window"] = verified_cw
         return RoundResult(
-            backend=self.name,
-            model=model,
-            effort=effort,
-            role=role,
-            native_session_id=sid,
-            response_text=parsed["response_text"],
-            exit_code=out.exit_code,
-            duration_ms=out.duration_ms,
-            credits=parsed["credits"],
-            cost_usd=parsed["cost_usd"],
-            num_turns=parsed["num_turns"],
-            native_model_keys=native_keys,
-            verified_effort=verified_effort,
-            transcript_path=transcript_path,
-            warnings=warnings,
-            raw_meta={
-                "init_model": parsed["init_model"],
-                "permission_mode": parsed["permission_mode"],
-                "offered_tools": parsed["offered_tools"],
-                "permission_denials": parsed["permission_denials"],
-                "duration_api_ms": parsed["duration_api_ms"],
-            },
+            backend=self.name, model=model, effort=effort, role=role, native_session_id=sid,
+            response_text=parsed["response_text"], exit_code=out.exit_code, duration_ms=out.duration_ms,
+            credits=parsed["credits"], cost_usd=parsed["cost_usd"], num_turns=parsed["num_turns"],
+            native_model_keys=native_keys, verified_effort=verified_effort,
+            transcript_path=transcript_path, warnings=warnings, raw_meta=raw_meta,
         )
