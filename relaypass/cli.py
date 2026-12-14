@@ -30,7 +30,8 @@ from .flow_graph import render_flow_graph
 from .flow_spec import load_flow_spec, run_flow_spec
 from .flows_admin import list_flows, prune_flows, show_flow
 from .init_cmd import run_init
-from .mcp_server import RelaypassMcpServer, serve_stdio
+from .mcp_http import run_mcp_command
+from .mcp_server import serve_stdio
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
 from .report import generate_job_report
@@ -570,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "flows":
             return _flows_command(args, store, pretty=pretty)
         if args.command == "mcp":
-            return serve_stdio(RelaypassMcpServer(store))
+            return run_mcp_command(args, store, stdio_fn=serve_stdio)
         if args.command == "report":
             return _report_command(args, store, pretty=pretty)
 

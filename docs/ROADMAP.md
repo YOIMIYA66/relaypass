@@ -1,15 +1,20 @@
 # relaypass Roadmap
 
+relaypass — A local-first control plane for coding agents.
+
+Delegate work across coding CLIs, coordinate decisions, verify changes, and approve results with evidence.
+
 This document tracks the planned architecture and release milestones beyond `v1.7.1`. Milestones represent design intent and sequencing rather than fixed release dates; scope may adjust as upstream engineering priorities evolve.
 
 ## Design Guardrails
 
 Every planned feature must preserve relaypass's core invariants:
 
-- **Zero runtime dependencies:** Python 3.11+ standard library only (`http.server`, `sqlite3`, `hmac`, `secrets`, `tomllib`, etc.).
+- **Zero runtime dependencies:** zero third-party runtime dependencies (`dependencies = []`, Python 3.11+ standard library only — `http.server`, `sqlite3`, `hmac`, `secrets`, `tomllib`, etc.). Dev/test/build-time tooling (linters, type checkers, test harnesses, or offline UI asset verification) is welcome so long as the shipped wheel stays zero-dependency and fully offline.
 - **Vendor and model neutrality:** No hardcoded model catalogs, no preferred cloud provider, and no client-specific lock-in. Remote web clients (such as ChatGPT Web or any Streamable HTTP MCP client) and local CLI/IDE agents (`agy`, `claude`, `codex`, `copilot`, `cursor`, `dsh`, `gemini`, `grok`, `kiro`, `opencode`, `qoder`) interact through the same vendor-neutral protocol.
 - **Official interfaces only:** Use official local CLIs, official MCP specifications (`2025-03-26`), and official private/user-owned tunnels (such as OpenAI Secure MCP Tunnel or user-managed Cloudflare Named Tunnels). No browser DOM automation, no cookie extraction, and no credential proxying.
 - **Fail-closed server-side gates:** Safety invariants (workspace boundaries, allow/deny globs, secret blocking, commit prohibition, worktree isolation, and approval gates) are always enforced mechanically by relaypass, never delegated to prompt instructions.
+- **Focused adapter scope:** Keep the official built-in CLI adapter roster frozen at the current 11 adapters unless a major ecosystem gap arises. Prioritize collaboration reliability, task recovery, rework efficiency, and approval UX over adding more adapters.
 
 ## Current Baseline (`v1.7.1`)
 
@@ -49,8 +54,9 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
    - `--allowed-roots <dir>` (repeatable): strictly restricts every `cwd`, `target_cwd`, and read tool to canonicalized paths inside authorized project roots (blocking symlinks and path traversal).
    - `--allowed-backends <list>`, `--require-worktree`, `--read-only`, and `--disable-verify-cmds` (or explicit verify-command allowlist) so prompt injection or hallucination from a remote web client cannot escape project boundaries or execute arbitrary commands.
 3. **Non-blocking Async Delegation (timeout-proof over remote HTTP)**
-   - `relaypass_dispatch` (or `async: true` on `relaypass_start` / `relaypass_cycle` / `relaypass_review` / `relaypass_flow_run`) launches a tracked background run in `JobStore` and returns `job_id` immediately.
-   - `relaypass_poll` / `relaypass_wait` (`max_wait_seconds`, bounded e.g. `<= 25s`) returns incremental phase events, live status, gate details, and bounded diff/log summaries without tripping remote client timeouts.
+   - `relaypass_dispatch` launches a tracked background run in `JobStore` and returns `task_id`/`job_id` immediately, with optional disk-persisted `idempotency_key` deduplication (replays return the existing `task_id` with `deduplicated: true`; mismatched payloads fail closed with `idempotency_conflict`).
+   - Explicit cancellation (`cancelled`) and dead-runner reconciliation (`aborted`/`cancelled`) semantics, plus restart-safe cursor-paginated events so long runs survive server restarts.
+   - `relaypass_poll` / `relaypass_wait` (`max_wait_seconds`, bounded `<= 25s`) return incremental phase events, live status, `elapsed_ms`, gate details, and bounded diff/log summaries without tripping remote client timeouts — intentionally avoiding misleading heuristic ETAs for high-variance agent runs.
 4. **Bounded Read-Only Repo Context Tools & MCP Parity**
    - Add root-locked, secret-redacted, byte-capped read tools (`relaypass_repo_status`, `relaypass_repo_diff`, `relaypass_repo_read`) so web clients can read project context safely without a full-privilege filesystem/terminal MCP server.
    - Align existing MCP tool schemas in `relaypass/mcp_tools.py` with `v1.6.0`/`v1.7.0` CLI flags (`block_secrets`, `max_files_changed`, `max_diff_lines`, `resume_reviewer`) and expose `relaypass_stats` and `relaypass_validate`.
@@ -58,11 +64,37 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
    - Document standardized setup for **OpenAI Secure MCP Tunnel** (outbound-only private tunnel, recommended) and **Cloudflare Named Tunnel** (fallback with pinned versions, readiness probes, and Bearer auth).
    - Add optional `relaypass doctor` checks for remote MCP policy configuration.
 
+### Definition of Done (`v1.8.0`)
+
+- A 30-minute local job can be tracked across multiple remote HTTP requests and server restarts via incremental cursors.
+- Retried `relaypass_dispatch` calls with the same `idempotency_key` return the original task (`deduplicated: true`) without executing a second model run, while key reuse with different arguments fails closed (`idempotency_conflict`).
+- Unauthorized paths and commands fail closed under the remote caller policy lock.
+
 ---
 
 ## Phase 2 — `v1.9.0`: Shared Multi-Agent Collaboration Hub & External Reviewer Loop
 
 **Goal:** Enable true bidirectional collaboration where a remote web client (architect/reviewer) and local CLI/IDE agents (implementers/testers) share one local-first task, decision, artifact, and review hub on the same `--state-dir`.
+
+### State Model & Authority Matrix
+
+Execution state and collaboration state are split explicitly so each layer has one clear owner:
+
+- **Execution State (`JobStore`):** `queued`, `running`, `verifying`, `reviewing`, `fixing`, `completed`, `failed`, `cancelled` (plus `aborted` on dead-runner reconciliation).
+- **Collaboration State (SQLite):** `open`, `planning`, `needs_context`, `waiting_decision`, `waiting_approval`, `needs_revision`, `approved`, `closed`.
+
+An execution job can be `completed` while its collaboration thread remains in `waiting_approval` or `needs_revision`, so merging the two lifecycles into one state list would lose information and force brittle transitions.
+
+To keep JSON records and SQLite from drifting, each class of data has exactly one source of truth:
+
+| Data | Single Source of Truth |
+| :--- | :--- |
+| Job execution records | `JobStore` (`job.json`) |
+| Raw execution logs | Filesystem (`jobs/<id>/...`) |
+| Patches & diffs | Filesystem (`changes.patch`) |
+| Collaboration threads, agent messages, decision tickets, external review records (linked by `job_id`) | Local SQLite WAL (`hub.db`) |
+
+An early internal read-only workbench prototype will run during `v1.9.0` to validate the SQLite/`JobStore` schemas against real inspection ergonomics before `v2.0.0` GA.
 
 ### Deliverables
 
@@ -70,7 +102,7 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
    - Persist multi-agent collaboration threads, structured messages, artifact references, and advisory file reservations in a local SQLite WAL database under `--state-dir`, linked directly to existing `JobStore` `job_id` records.
    - Safe concurrent access between local stdio MCP sessions (e.g., Antigravity / Claude Code / Codex) and remote Streamable HTTP MCP sessions (e.g., ChatGPT Web).
 2. **Explicit Collaboration State Machine & Mailbox Tools**
-   - Lifecycle states: `OPEN` -> `NEEDS_CONTEXT` -> `PLANNING` -> `EXECUTING` -> `TESTING` -> `REVIEWING` -> `NEEDS_REVISION` -> `APPROVED` (plus `WAITING_DECISION`, `WAITING_APPROVAL`, `FAILED`, and `CANCELLED`).
+   - Collaboration lifecycle states: `open`, `planning`, `needs_context`, `waiting_decision`, `waiting_approval`, `needs_revision`, `approved`, and `closed` (owned by SQLite; execution states stay in `JobStore`).
    - Core MCP tools:
      - `relaypass_thread_create`, `relaypass_thread_list`, `relaypass_thread_get`
      - `relaypass_post_message`, `relaypass_inbox` (role-tagged, idempotency-keyed, bounded payloads)
@@ -80,6 +112,10 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
    - Reuses `v1.7.0` `extract_blocking_findings` and anti-goalpost-shifting rework contracts so local workers can automatically fix only blocking findings from an external web review.
 4. **Human-in-the-Loop Local Approval Gate (`WAITING_APPROVAL`)**
    - High-risk mutations initiated by remote clients (`relaypass_apply`, `relaypass_revert`, non-worktree writes, or unapproved verify commands) pause in `WAITING_APPROVAL` until explicitly approved locally via `relaypass approve <id>` / `relaypass reject <id>` or `relaypass watch`.
+
+### Definition of Done (`v1.9.0`)
+
+- Two distinct clients — e.g., a remote web MCP client and a local CLI/IDE agent — complete a full decision -> execution -> external review -> blocking-only rework -> approval loop over one shared `--state-dir`.
 
 ---
 
@@ -96,15 +132,33 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
 ### Deliverables
 
 1. **Gate-First Approval Workbench (`relaypass ui`) — Four Differentiated Core Views**
-   - **Gate X-Ray Diff Inspector:** Split/unified diff view overlaid directly with mechanical gate evidence—per-file `allow_globs`/`deny_globs` ownership badges, out-of-scope violation locks, `--block-secrets` redacted finding highlights, `.git/config` security-key drift alerts, multi-worktree patch overlap warnings, and one-click `Apply` / `Revert`.
-   - **Web ⇄ Local Decision & Approval Inbox:** Priority inbox pinning `WAITING_DECISION` (awaiting remote architect input) and `WAITING_APPROVAL` (awaiting local human authorization) tickets, showing bounded `<50 KB` context packets, key diff excerpts, one-click local `Approve` / `Reject`, and one-click short handoff prompt copy.
-   - **Cycle & Rework Lineage:** Structured timeline tracing each run from `Worker R1 -> Mechanical Gates -> Blind Review (Blocking vs. Advisory) -> Incremental Fix Diff -> Warm Re-review -> PASS`, surfacing blocking findings and anti-goalpost-shifting contracts without sifting through raw logs.
-   - **Grounded Telemetry:** Visual analytics backed directly by `relaypass stats`—first-pass rate, average rework rounds, gate rejection breakdown, and per-backend latency/cost trends.
+   - **Gate X-Ray Diff Inspector (P0):** Split/unified diff view overlaid directly with mechanical gate evidence—per-file `allow_globs`/`deny_globs` ownership badges, out-of-scope violation locks, `--block-secrets` redacted finding highlights, `.git/config` security-key drift alerts, multi-worktree patch overlap warnings, and one-click `Apply` / `Revert`.
+   - **Web ⇄ Local Decision & Approval Inbox (P0):** Priority inbox pinning `WAITING_DECISION` (awaiting remote architect input) and `WAITING_APPROVAL` (awaiting local human authorization) tickets, showing bounded `<50 KB` context packets, key diff excerpts, one-click local `Approve` / `Reject`, and one-click short handoff prompt copy.
+   - **Cycle & Rework Lineage (P1):** Structured timeline tracing each run from `Worker R1 -> Mechanical Gates -> Blind Review (Blocking vs. Advisory) -> Incremental Fix Diff -> Warm Re-review -> PASS`, surfacing blocking findings and anti-goalpost-shifting contracts without sifting through raw logs.
+   - **Grounded Telemetry (P2):** Visual analytics backed directly by `relaypass stats`—first-pass rate, average rework rounds, gate rejection breakdown, and per-backend latency/cost trends.
 2. **Compliant Half-Automated Wake-Up Flow**
    - When a local agent enters `WAITING_DECISION` or `WAITING_APPROVAL`, optionally emit an OS desktop notification and a one-line handoff prompt (e.g., `Process pending relaypass ticket #t-...`).
    - Pasting that short prompt into the web client triggers one official user-initiated turn; the web client then pulls all context, diffs, and artifacts automatically through MCP and writes back its decision or review.
 3. **Decoupled Local Read/Approve API & Optional Standard MCP Apps (`SEP-1865`) Surface**
    - Expose a clean loopback JSON + SSE API cleanly decoupled from UI presentation so the same responsive views work in a full browser tab, a docked compact browser strip, or—optionally—via the open **MCP Apps (`SEP-1865`, `ui://`)** standard inside any compliant MCP host without touching or patching host client binaries.
+
+### Definition of Done (`v2.0.0`)
+
+- A user can inspect changed files, gate evidence, review findings, rework lineage, and approve or revert a run in the local workbench without reading raw JSON logs.
+
+---
+
+## Client & Transport Compatibility Matrix
+
+Verification tiers are explicit and honest: **Protocol support** (the wiring exists on paper/spec), **Implemented** (code and offline tests exist), **Real-client verified** (exercised end-to-end against a real client), **Experimental** (usable but pending broader validation), and **Not yet available**. Roadmap intent is never treated as real-client compatibility proof.
+
+| Surface | Transport / Protocol | Verification Tier | Notes |
+| :--- | :--- | :--- | :--- |
+| Local CLI/IDE stdio MCP hosts (e.g., Claude Desktop, Cursor, generic stdio clients) | stdio (`2025-03-26` / `2024-11-05`) | `Implemented` / `Real-client verified` | Local trusted-host surface |
+| Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
+| Remote Web MCP clients via private tunnel (e.g., ChatGPT Web over OpenAI Secure MCP Tunnel or Cloudflare Named Tunnel) | Streamable HTTP over user-owned tunnel | `Protocol support` / `Experimental` | Pending real remote client end-to-end verification |
+| Multi-agent shared collaboration hub (`v1.9.0`) | Shared local SQLite WAL + `JobStore` over one `--state-dir` | `Not yet available` | Planned `v1.9.0` |
+| Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned optional surface in `v2.0.0` |
 
 ---
 

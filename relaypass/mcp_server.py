@@ -11,6 +11,8 @@ from typing import Any, BinaryIO
 
 from . import __version__
 from .core import RelayError
+from .mcp_async import AsyncJobManager
+from .mcp_policy import McpPolicy, check_resource_policy, check_tool_policy
 from .mcp_prompts import get_prompt, list_prompt_definitions
 from .mcp_resources import list_job_resources, list_resource_templates, read_job_resource
 from .mcp_tools import dispatch_tool_call, list_tool_definitions
@@ -126,11 +128,15 @@ class RelaypassMcpServer:
         server_name: str = "relaypass",
         server_version: str | None = None,
         notify: Callable[[dict[str, Any]], None] | None = None,
+        policy: McpPolicy | None = None,
+        async_manager: AsyncJobManager | None = None,
     ):
         self.store = store if store is not None else JobStore()
         self.server_name = server_name
         self.server_version = server_version if server_version is not None else __version__
         self.notify = notify
+        self.policy = policy
+        self.async_manager = async_manager if async_manager is not None else AsyncJobManager()
 
     def handle_message(
         self,
@@ -156,7 +162,10 @@ class RelaypassMcpServer:
         if method == "tools/call":
             return self._call_tool(request_id, params or {}, notify if notify is not None else self.notify)
         if method == "resources/list":
-            return _result(request_id, {"resources": list_job_resources(self.store)})
+            resources = list_job_resources(self.store)
+            if self.policy is not None and self.policy.allowed_roots:
+                resources = [r for r in resources if self._resource_allowed(r.get("uri", ""))]
+            return _result(request_id, {"resources": resources})
         if method == "resources/templates/list":
             return _result(request_id, {"resourceTemplates": list_resource_templates()})
         if method == "resources/read":
@@ -197,8 +206,12 @@ class RelaypassMcpServer:
         on_event = _progress_reporter(name, notify, token) if notify is not None and token is not None else None
         # Stray stdout writes from a tool must land on stderr, never on the JSON-RPC transport stream.
         try:
+            if self.policy is not None:
+                check_tool_policy(self.policy, self.store, name, arguments)
             with contextlib.redirect_stdout(sys.stderr):
-                payload = dispatch_tool_call(self.store, name, arguments, on_event=on_event)
+                payload = dispatch_tool_call(
+                    self.store, name, arguments, on_event=on_event, async_manager=self.async_manager
+                )
         except RelayError as exc:
             _notify_progress(notify, token, 100, f"Failed {name}")
             if exc.code == "unknown_tool":
@@ -224,11 +237,22 @@ class RelaypassMcpServer:
         except RelayError as exc:
             return _error(request_id, INVALID_PARAMS, exc.message, exc.to_dict())
 
+    def _resource_allowed(self, uri: str) -> bool:
+        if self.policy is None:
+            return True
+        try:
+            check_resource_policy(self.policy, self.store, uri)
+            return True
+        except RelayError:
+            return False
+
     def _read_resource(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         uri = params.get("uri")
         if not isinstance(uri, str):
             return _error(request_id, INVALID_PARAMS, "Invalid params: 'uri' must be a string")
         try:
+            if self.policy is not None:
+                check_resource_policy(self.policy, self.store, uri)
             return _result(request_id, read_job_resource(self.store, uri))
         except RelayError as exc:
             return _error(request_id, INVALID_PARAMS, exc.message, exc.to_dict())

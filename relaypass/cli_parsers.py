@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 from . import __version__
 from .adapters import list_backends
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+from .mcp_http import add_mcp_subparser
 from .policy_worktree import VALID_WORKTREE_MODES
 
 
@@ -296,8 +297,7 @@ def _add_apply_parser(sub: Any) -> None:
 
 
 def _add_mcp_parser(sub: Any) -> None:
-    p_mcp = sub.add_parser("mcp", help="Serve the built-in MCP server over stdio")
-    _add_common_store_args(p_mcp)
+    add_mcp_subparser(sub, _add_common_store_args)
 
 
 def _add_report_parser(sub: Any) -> None:

@@ -1,9 +1,14 @@
 # relaypass MCP server
 
-`relaypass mcp` serves relaypass as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
+`relaypass mcp` serves relaypass as a [Model Context Protocol](https://modelcontextprotocol.io) server over **stdio**
+(default) or **Streamable HTTP (`2025-03-26`)** via `--transport http`.
 It exposes the same gated job operations as the CLI — probe, doctor, start, reply, review, cycle, status, jobs,
-apply, accept, revert, cancel, prune, report — plus declarative DAG execution as MCP tools, and persisted jobs,
-flow checkpoints, and Markdown audit reports as MCP resources, with no extra dependencies beyond the `relaypass` package.
+apply, accept, revert, cancel, prune, report, stats, validate — plus declarative DAG execution, non-blocking async
+dispatch/poll/wait, and bounded read-only repository context tools, and persisted jobs, flow checkpoints, and Markdown
+audit reports as MCP resources, with no extra dependencies beyond the `relaypass` package.
+
+For hardened remote HTTP transport, Bearer authentication, caller policy locks, and private tunnel setup (OpenAI Secure
+MCP Tunnel / Cloudflare Named Tunnel), see [REMOTE_MCP.md](REMOTE_MCP.md).
 
 The server is a plain JSON-RPC 2.0 loop: it never calls a vendor API directly, it only drives the official
 headless CLIs already installed on the machine, and every job still passes through relaypass mechanical gates.
@@ -90,7 +95,7 @@ non-default slot budget or a named configuration profile.
 | --- | --- |
 | `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, `capabilities.prompts.listChanged = false`, and `serverInfo` with the server name and relaypass version. |
 | `ping` | Returns an empty result. |
-| `tools/list` | Returns the 15 tool definitions with their JSON Schema `inputSchema`. |
+| `tools/list` | Returns the 23 tool definitions with their JSON Schema `inputSchema`. |
 | `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. A valid `params._meta.progressToken` opts into real-time `notifications/progress` messages. |
 | `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` and up to 25 recent flow checkpoints as `relaypass://flow/<flow_id>` resources (`application/json`). |
 | `resources/templates/list` | Advertises the `relaypass://job/{job_id}`, `relaypass://job/{job_id}/report`, and `relaypass://flow/{flow_id}` URI templates. |
@@ -119,7 +124,7 @@ framing; the transport loop keeps running.
 
 ## Tools
 
-`tools/list` returns these 15 tools. Arguments marked **required** must be supplied; every other argument is optional
+`tools/list` returns these 23 tools. Arguments marked **required** must be supplied; every other argument is optional
 and falls back to the listed default. Model overrides are passed straight through to the backend CLI, so use whatever
 model identifier that CLI accepts (written as `<model>` below).
 
@@ -127,10 +132,10 @@ model identifier that CLI accepts (written as `<model>` below).
 | --- | --- | --- | --- |
 | `relaypass_probe` | – | `backends`, `use_cache` (default `true`) | Inspect which official relaypass CLI backends are installed and report availability, versions, and models. |
 | `relaypass_doctor` | – | `cwd`, `backends`, `use_cache` (default `true`) | Run one-shot runtime, Git, state-directory, and backend diagnostics. |
-| `relaypass_start` | `cwd`, `brief`, `backend` | `role` (`worker`/`readonly`, default `worker`), `model` (`<model>`), `effort`, `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `allow_commit` (default `false`), `allow_non_git` (default `false`), `timeout` (default `900`, minimum `1`) | Start one gated relaypass job (a single backend turn protected by mechanical safety gates). |
+| `relaypass_start` | `cwd`, `brief`, `backend` | `role` (`worker`/`readonly`, default `worker`), `model` (`<model>`), `effort`, `job_id`, `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `worktree_mode` (`never`/`auto`/`always`), `protect_default_branch` (default `false`), `max_files_changed`, `max_diff_lines`, `block_secrets` (default `false`), `allow_commit` (default `false`), `allow_non_git` (default `false`), `timeout` (default `900`, minimum `1`) | Start one gated relaypass job (a single backend turn protected by mechanical safety gates). |
 | `relaypass_reply` | `job_id`, `message` | `timeout` (default `900`, minimum `1`) | Resume an existing job in its native backend session with a coordinator message. |
-| `relaypass_review` | `job_id`, `backend` | `model` (`<model>`), `effort`, `verify_cmds`, `timeout` (default `900`, minimum `1`) | Run an independent zero-context read-only review of an existing job. |
-| `relaypass_cycle` | `cwd`, `brief`, `backend` | `model` (`<model>`), `effort`, `reviewer_backend`, `reviewer_model` (`<model>`), `reviewer_effort`, `review` (default `true`), `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `max_fix_rounds` (default `1`, minimum `0`), `max_credits`, `max_cost_usd`, `timeout` (default `900`, minimum `1`) | Run a full gated cycle: worker, verification, optional independent review, and bounded rework rounds. |
+| `relaypass_review` | `job_id`, `backend` | `model` (`<model>`), `effort`, `verify_cmds`, `resume_reviewer`, `timeout` (default `900`, minimum `1`) | Run an independent zero-context read-only review of an existing job. |
+| `relaypass_cycle` | `cwd`, `brief`, `backend` | `model` (`<model>`), `effort`, `reviewer_backend`, `reviewer_model` (`<model>`), `reviewer_effort`, `job_id`, `review` (default `true`), `allow`, `deny`, `verify_cmds`, `enforce_verify` (default `false`), `worktree` (default `false`), `worktree_mode` (`never`/`auto`/`always`), `protect_default_branch` (default `false`), `max_files_changed`, `max_diff_lines`, `block_secrets` (default `false`), `resume_reviewer`, `max_fix_rounds` (default `1`, minimum `0`), `max_credits`, `max_cost_usd`, `timeout` (default `900`, minimum `1`) | Run a full gated cycle: worker, verification, optional independent review, and bounded rework rounds. |
 | `relaypass_status` | `job_id` | – | Inspect one persisted job, including its recorded rounds. |
 | `relaypass_flow_run` | `spec_path`, `cwd` | `flow_id`, `resume_from`, `dry_run` (default `false`), `max_workers` (default `4`, minimum `1`) | Validate and execute a declarative TOML workflow DAG; dry runs return execution layers and Mermaid without backend calls. |
 | `relaypass_jobs` | – | `limit` (default `20`, minimum `1`) | List active slots and the most recently updated jobs. |
@@ -140,6 +145,14 @@ model identifier that CLI accepts (written as `<model>` below).
 | `relaypass_cancel` | `job_id` | `reason`, `keep_worktree` (default `false`) | Cancel a job and optionally keep its isolated worktree. |
 | `relaypass_prune` | – | `keep_last`, `older_than_days`, `dry_run` (default `false`) | Clean up old terminal job directories that are provably idle. |
 | `relaypass_report` | `job_id` | `format` (`markdown`/`html`, default `markdown`), `include_patch` (default `true`), `max_patch_bytes` (default `200000`, minimum `1`) | Render a persisted job as an inline Markdown or offline single-file HTML5 audit report. |
+| `relaypass_dispatch` | `tool`, `arguments` | – | Launch a long-running tool (`relaypass_start`/`reply`/`review`/`cycle`/`flow_run`) asynchronously and return `task_id`/`job_id` immediately. |
+| `relaypass_poll` | `task_id` | `cursor` (default `0`), `max_events` (default `50`), `max_diff_chars` (default `8000`) | Fetch incremental phase events, live status, gate details, and bounded diff summary for a task or job. |
+| `relaypass_wait` | `task_id` | `cursor` (default `0`), `max_wait_seconds` (default `20`, max `25`), `max_events` (default `50`), `max_diff_chars` (default `8000`) | Bounded wait (`<= 25s`) for new incremental events or task completion without tripping remote HTTP timeouts. |
+| `relaypass_repo_status` | `cwd` | `max_entries` (default `200`, max `1000`) | Read bounded git branch, HEAD, and working-tree status for an authorized repository. |
+| `relaypass_repo_diff` | `cwd` | `paths`, `staged` (default `false`), `base_ref`, `max_bytes` (default `32000`, max `256000`), `redact` (default `true`) | Read a root-confined, secret-redacted, byte-capped git diff. |
+| `relaypass_repo_read` | `cwd`, `path` | `start_line` (default `1`), `end_line`, `max_bytes` (default `32000`, max `256000`), `redact` (default `true`) | Read a root-confined, secret-redacted, byte-capped line slice of one UTF-8 text file. |
+| `relaypass_stats` | – | `days`, `backend` | Summarize local job latency, gate pass/rework rates, and spend telemetry from the JobStore. |
+| `relaypass_validate` | `path` | `target` (`auto`/`config`/`flow`/`job`, default `auto`), `strict` (default `false`) | Validate a config, flow, or job file against schema and semantic rules. |
 
 A successful `tools/call` returns `isError: false`, a single `content` item whose `text` is the compact JSON payload,
 and the same payload again in `structuredContent`.

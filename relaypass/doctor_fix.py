@@ -146,12 +146,34 @@ def _remediate_probe_cache(store: JobStore, dry_run: bool, applied: list[Any], s
         skipped.append(_skipped("clear_corrupt_probe_cache", path, "io_error", detail=str(exc)))
 
 
+def _remediate_stale_running(store: JobStore, dry_run: bool, applied: list[Any], skipped: list[Any]) -> None:
+    if not store.jobs_dir.is_dir() or _is_link_or_junction(store.jobs_dir):
+        return
+    try:
+        summary = store.reconcile_stale_jobs(persist=not dry_run)
+    except (OSError, RelayError) as exc:
+        skipped.append(_skipped("reconcile_stale_jobs", store.jobs_dir, "io_error", detail=str(exc)))
+        return
+    if summary["reconciled_count"] == 0:
+        return
+    status = "would_apply" if dry_run else "applied"
+    applied.append(
+        _entry(
+            "reconcile_stale_jobs",
+            store.jobs_dir,
+            status,
+            reconciled_jobs=[item["job_id"] for item in summary["reconciled"]],
+        )
+    )
+
+
 def remediate_state(store: JobStore, *, dry_run: bool = False) -> dict[str, Any]:
     """Apply only provably safe repairs to the state directory and its JSON metadata."""
     applied: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     if _ensure_state_dir(store, dry_run, applied, skipped):
         _remediate_active(store, dry_run, applied, skipped)
+        _remediate_stale_running(store, dry_run, applied, skipped)
         _remediate_probe_cache(store, dry_run, applied, skipped)
     return {
         "dry_run": bool(dry_run),

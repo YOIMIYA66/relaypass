@@ -23,6 +23,7 @@ def site(tmp_path_factory: pytest.TempPathFactory) -> Path:
     assert result["pages"] == [
         "index.html",
         "mcp.html",
+        "remote-mcp.html",
         "flow.html",
         "roadmap.html",
         "publishing.html",
@@ -31,7 +32,7 @@ def site(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "acceptance.html",
         "rollback.html",
     ]
-    assert result["search_entries"] == 9
+    assert result["search_entries"] == 10
     assert result["assets_copied"] >= 1
     return out
 

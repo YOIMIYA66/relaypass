@@ -30,6 +30,14 @@ EXPECTED_TOOLS = {
     "relaypass_prune",
     "relaypass_report",
     "relaypass_flow_run",
+    "relaypass_dispatch",
+    "relaypass_poll",
+    "relaypass_wait",
+    "relaypass_repo_status",
+    "relaypass_repo_diff",
+    "relaypass_repo_read",
+    "relaypass_stats",
+    "relaypass_validate",
 }
 PATCH_MARKER = "V100_PATCH_MARKER"
 
@@ -220,5 +228,5 @@ def test_mcp_subprocess_initialize_and_tools_list_have_clean_jsonrpc_stdout(tmp_
     assert [response["id"] for response in responses] == [1, 2]
     assert responses[0]["result"]["serverInfo"]["name"] == "relaypass"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 15
+    assert len(tools) == 23
     assert {tool["name"] for tool in tools} == EXPECTED_TOOLS

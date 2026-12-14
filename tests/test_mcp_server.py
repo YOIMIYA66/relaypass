@@ -31,6 +31,14 @@ EXPECTED_TOOLS = {
     "relaypass_cancel",
     "relaypass_prune",
     "relaypass_flow_run",
+    "relaypass_dispatch",
+    "relaypass_poll",
+    "relaypass_wait",
+    "relaypass_repo_status",
+    "relaypass_repo_diff",
+    "relaypass_repo_read",
+    "relaypass_stats",
+    "relaypass_validate",
 }
 
 
@@ -203,14 +211,14 @@ def test_unknown_tool_is_a_jsonrpc_invalid_params_error():
 def test_tools_list_declares_all_fifteen_valid_schemas():
     tools = RelaypassMcpServer().handle_message(_request("tools/list"))["result"]["tools"]
     assert {tool["name"] for tool in tools} == EXPECTED_TOOLS
-    assert len(tools) == 15
+    assert len(tools) == 23
     for tool in tools:
         assert isinstance(tool["description"], str) and tool["description"]
         schema = tool["inputSchema"]
         assert schema["type"] == "object"
         assert set(schema["required"]) <= set(schema["properties"])
         for prop in schema["properties"].values():
-            assert prop["type"] in {"string", "boolean", "integer", "number", "array"}
+            assert prop["type"] in {"string", "boolean", "integer", "number", "array", "object"}
             assert prop["description"]
 
 
@@ -372,6 +380,7 @@ def test_start_argument_mapping_and_quiet_runner_calls(tmp_path: Path, monkeypat
         "role": "worker",
         "model": "m",
         "effort": "high",
+        "job_id": None,
         "allow_globs": ["src/**"],
         "deny_globs": ["secrets/**"],
         "verify_cmds": ["pytest -q"],
@@ -379,6 +388,11 @@ def test_start_argument_mapping_and_quiet_runner_calls(tmp_path: Path, monkeypat
         "allow_non_git": True,
         "enforce_verify": True,
         "use_worktree": True,
+        "worktree_mode": None,
+        "protect_default_branch": False,
+        "max_files_changed": None,
+        "max_diff_lines": None,
+        "block_secrets": False,
         "quiet": True,
         "timeout": 30,
     }
@@ -396,6 +410,7 @@ def test_start_argument_mapping_and_quiet_runner_calls(tmp_path: Path, monkeypat
         "reviewer_model": "rm",
         "reviewer_effort": "low",
         "verify_cmds": None,
+        "resume_reviewer": None,
         "quiet": True,
         "timeout": 900,
     }
@@ -566,7 +581,7 @@ def test_serve_stdio_content_length_framing_matches_utf8_byte_counts():
     responses = _parse_frames(raw)
     assert [response.get("id") for response in responses] == ["framed", 2, None]
     assert responses[0]["result"]["serverInfo"]["name"] == "中继-测试"
-    assert len(responses[1]["result"]["tools"]) == 15
+    assert len(responses[1]["result"]["tools"]) == 23
     assert responses[2]["error"]["code"] == -32700
 
 
