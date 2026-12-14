@@ -2309,3 +2309,29 @@ def test_run_cli_line_stop_predicate_stops_early_and_preserves_stdout(tmp_path: 
     assert "chunk-2" in out.stdout
     assert "chunk-199" not in out.stdout
     assert stdout_path.read_text(encoding="utf-8").startswith("chunk-0")
+
+
+def test_qoder_turn_counting_deduplicates_split_assistant_events_by_message_id():
+    split_stream = [
+        json.dumps({"type": "assistant", "message": {"id": "msg-1", "content": [{"type": "thinking", "thinking": "..."}]}}),
+        json.dumps({"type": "assistant", "message": {"id": "msg-1", "content": [{"type": "text", "text": "reading"}]}}),
+        json.dumps({"type": "assistant", "message": {"id": "msg-1", "content": [{"type": "tool_use", "name": "Read"}]}}),
+        json.dumps({"type": "assistant", "message": {"id": "msg-2", "content": [{"type": "thinking", "thinking": "..."}]}}),
+        json.dumps({"type": "assistant", "message": {"id": "msg-2", "content": [{"type": "tool_use", "name": "Edit"}]}}),
+    ]
+    parsed = qoder_mod.parse_stream_json("\n".join(split_stream))
+    assert parsed["assistant_turns"] == 2
+    assert parsed["tool_calls"] == 2
+    assert parsed["last_tool"] == "Edit"
+
+    predicate = qoder_mod._turn_limit_predicate(2)
+    for raw in split_stream:
+        assert predicate(raw.encode("utf-8")) is None
+    assert (
+        predicate(
+            json.dumps({"type": "assistant", "message": {"id": "msg-3", "content": [{"type": "text", "text": "more"}]}}).encode(
+                "utf-8"
+            )
+        )
+        == "qoder_max_turns_exceeded"
+    )

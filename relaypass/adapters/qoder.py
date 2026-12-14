@@ -172,6 +172,7 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
     result_events: list[dict[str, Any]] = []
     assistant_chunks: list[str] = []
     assistant_turns = 0
+    seen_assistant_ids: set[str] = set()
     tool_calls = 0
     last_tool: str | None = None
 
@@ -192,8 +193,13 @@ def parse_stream_json(stdout_text: str) -> dict[str, Any]:
         elif ev_type == "result":
             result_events.append(ev)
         elif ev_type == "assistant":
-            assistant_turns += 1
             msg = ev.get("message")
+            msg_id = _assistant_message_id(ev)
+            if msg_id is None:
+                assistant_turns += 1
+            elif msg_id not in seen_assistant_ids:
+                seen_assistant_ids.add(msg_id)
+                assistant_turns += 1
             if isinstance(msg, dict):
                 content = msg.get("content")
                 if isinstance(content, list):
@@ -267,8 +273,18 @@ def _validate_max_turns(max_turns: int) -> None:
         raise RelayError("invalid_args", f"max_turns must be an int >= 1 (got {max_turns!r})")
 
 
+def _assistant_message_id(event: dict[str, Any]) -> str | None:
+    msg = event.get("message")
+    if isinstance(msg, dict):
+        mid = msg.get("id")
+        if isinstance(mid, str) and mid.strip():
+            return mid.strip()
+    return None
+
+
 def _turn_limit_predicate(max_turns: int) -> Callable[[bytes], str | None]:
     seen = 0
+    seen_ids: set[str] = set()
 
     def predicate(line: bytes) -> str | None:
         nonlocal seen
@@ -279,7 +295,12 @@ def _turn_limit_predicate(max_turns: int) -> Callable[[bytes], str | None]:
         except ValueError:
             return None
         if isinstance(event, dict) and event.get("type") == "assistant":
-            seen += 1
+            msg_id = _assistant_message_id(event)
+            if msg_id is None:
+                seen += 1
+            elif msg_id not in seen_ids:
+                seen_ids.add(msg_id)
+                seen += 1
             if seen > max_turns:
                 return "qoder_max_turns_exceeded"
         return None
