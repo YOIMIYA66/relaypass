@@ -85,6 +85,11 @@ _LEADING_SEVERITY_RE = re.compile(
     rf"^\s*(?:(?:[-*+>]|\d+[.)])\s+)?(?:\*\*|__)?\[?\s*{_SEVERITIES_PAT}(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
+_FINDINGS_HEADING_RE = re.compile(
+    r"^\s{0,3}(#{1,6})\s+(?:(?:review|blocking|advisory|new|remaining|open)\s+)?findings\b",
+    re.IGNORECASE,
+)
+_ANY_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+\S")
 _BLOCKING_SEVERITIES = frozenset({"P0", "P1", "P2", "BLOCKER", "HIGH", "MEDIUM"})
 
 
@@ -193,12 +198,37 @@ def _severity_of(line: str) -> str | None:
     return match.group(1).upper() if match else None
 
 
+def _findings_scope_lines(visible_lines: list[str | None]) -> list[str]:
+    """Return lines inside explicit Findings heading section(s), or all unfenced lines if none exist."""
+    scoped: list[str] = []
+    has_section = False
+    section_level: int | None = None
+    for line in visible_lines:
+        if line is None:
+            continue
+        if section_level is not None:
+            hm = _ANY_HEADING_RE.match(line)
+            if hm and len(hm.group(1)) <= section_level:
+                section_level = None
+        if section_level is None:
+            fm = _FINDINGS_HEADING_RE.match(line)
+            if fm:
+                has_section = True
+                section_level = len(fm.group(1))
+                continue
+        if section_level is not None:
+            scoped.append(line)
+    if has_section:
+        return scoped
+    return [line for line in visible_lines if line is not None]
+
+
 def extract_findings(text: str) -> list[str]:
-    """Return stripped bullet lines carrying a severity label, ignoring fenced code blocks."""
+    """Return stripped bullet lines carrying a severity label, scoped to Findings sections when present."""
     return [
         line.strip()
-        for line in _unfenced_lines(text)
-        if line is not None and _FINDING_LINE_RE.match(line)
+        for line in _findings_scope_lines(_unfenced_lines(text))
+        if _FINDING_LINE_RE.match(line)
     ]
 
 
