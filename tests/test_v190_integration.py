@@ -158,6 +158,42 @@ def test_v190_dod_two_client_http_and_stdio_full_collaboration_loop(tmp_path: Pa
         t_view = _tool_payload(t_resp)
         assert t_view["state"] == "waiting_decision"
         assert t_view["exec_state"] == "awaiting_review"
+        assert t_view["pending_decisions"] == 1
+        assert [item["decision_id"] for item in t_view["decisions"]] == [dec["decision_id"]]
+        assert t_view["decisions"][0]["question"] == "Should auth tokens use constant-time comparison?"
+        assert t_view["decisions"][0]["options"] == ["hmac.compare_digest", "plain =="]
+        assert t_view["decisions"][0]["context_packet"]
+        assert t_view["decisions"][0]["status"] == "pending"
+
+        d_resp, sid = _http_mcp_call(
+            http_server.url,
+            token,
+            "tools/call",
+            {"name": "relaypass_decisions", "arguments": {"decision_id": dec["decision_id"]}},
+            session_id=sid,
+            request_id=20,
+        )
+        d_view = _tool_payload(d_resp)
+        assert d_view["decision"]["decision_id"] == dec["decision_id"]
+        assert d_view["decision"]["status"] == "pending"
+        assert d_view["decision"]["question"] == "Should auth tokens use constant-time comparison?"
+        assert d_view["decision"]["context_packet"]
+        assert d_view["decision"]["diff_excerpt"]
+
+        pending_resp, sid = _http_mcp_call(
+            http_server.url,
+            token,
+            "tools/call",
+            {
+                "name": "relaypass_decisions",
+                "arguments": {"thread_id": thread_id, "status": "pending"},
+            },
+            session_id=sid,
+            request_id=21,
+        )
+        pending_view = _tool_payload(pending_resp)
+        assert pending_view["count"] == 1
+        assert pending_view["decisions"][0]["decision_id"] == dec["decision_id"]
 
         s_resp, sid = _http_mcp_call(
             http_server.url,

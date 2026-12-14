@@ -4,6 +4,15 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2026-12-14 — Read-Only Decision Inspection (`relaypass_decisions`) & Enriched Thread Details
+
+### Added
+- **Read-only `relaypass_decisions` MCP tool (`relaypass/mcp_hub_tools.py`, `relaypass/mcp_policy.py`)**: allows local and remote MCP callers (including `read_only=True` sessions) to fetch a single decision ticket by `decision_id` or list/filter decision tickets by `thread_id` and `status` (`pending`/`resolved`), returning full `question`, `options`, `context_packet`, `diff_excerpt`, and `must_preserve` fields; brings the MCP server surface to 36 tools.
+- **Decision & review details on `relaypass_thread_get` (`relaypass/mcp_hub_tools.py`)**: `relaypass_thread_get(include_details=True)` now returns bounded `decisions` and `reviews` lists alongside existing summary counts and `exec_state` so remote clients can inspect pending decision tickets in a single call, while `include_details=False` preserves the compact response shape.
+
+### Fixed
+- **Collaboration Hub documentation parity (`docs/HUB.md`, `docs/MCP.md`, `README.md`)**: documented `relaypass_decisions` and `relaypass_approvals`, updated the MCP tool count to 36, and removed the stale `relaypass_release_reservation` table entry.
+
 ## [1.9.0] - 2026-12-14 — Shared Multi-Agent Collaboration Hub, External Reviewer Loop, Local Approval Gate & Read-Only Workbench Prototype
 
 ### Added

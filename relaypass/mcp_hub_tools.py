@@ -16,6 +16,7 @@ from .hub_review import (
 from .hub_store import (
     APPROVAL_STATES,
     COLLAB_STATES,
+    DECISION_STATES,
     MESSAGE_KINDS,
     MESSAGE_ROLES,
     HubStore,
@@ -31,6 +32,7 @@ HUB_READ_ONLY_TOOLS = frozenset({
     "relaypass_thread_get",
     "relaypass_inbox",
     "relaypass_approvals",
+    "relaypass_decisions",
 })
 HUB_TOOL_NAMES: frozenset[str] = frozenset({
     "relaypass_thread_create",
@@ -40,6 +42,7 @@ HUB_TOOL_NAMES: frozenset[str] = frozenset({
     "relaypass_inbox",
     "relaypass_request_decision",
     "relaypass_submit_decision",
+    "relaypass_decisions",
     "relaypass_submit_review",
     "relaypass_request_revision",
     "relaypass_approve",
@@ -53,6 +56,7 @@ _COLLAB_STATE_ENUM = sorted(COLLAB_STATES)
 _MESSAGE_ROLE_ENUM = sorted(MESSAGE_ROLES)
 _MESSAGE_KIND_ENUM = sorted(MESSAGE_KINDS)
 _APPROVAL_STATE_ENUM = sorted(APPROVAL_STATES)
+_DECISION_STATE_ENUM = sorted(DECISION_STATES)
 _STRINGS_ARRAY = {"items": {"type": "string"}}
 
 
@@ -89,9 +93,11 @@ def _thread_list(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _thread_get(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
-    thread = _hub(store).get_thread(
+    hub = _hub(store)
+    include_details = _arg(args, "include_details", True)
+    thread = hub.get_thread(
         args["thread_id"],
-        include_details=_arg(args, "include_details", True),
+        include_details=include_details,
     )
     exec_state: Any = None
     job_id = thread.get("job_id")
@@ -104,6 +110,10 @@ def _thread_get(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         else:
             exec_state = job.get("state")
     thread["exec_state"] = exec_state
+    if include_details:
+        thread_id = args["thread_id"]
+        thread["decisions"] = hub.list_decisions(thread_id=thread_id, limit=20)
+        thread["reviews"] = hub.list_external_reviews(thread_id=thread_id, limit=20)
     return thread
 
 
@@ -298,6 +308,19 @@ def _approvals(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     return {"approvals": items, "count": len(items)}
 
 
+def _decisions(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+    hub = _hub(store)
+    decision_id = args.get("decision_id")
+    if decision_id:
+        return {"decision": hub.get_decision(decision_id)}
+    items = hub.list_decisions(
+        thread_id=args.get("thread_id"),
+        status=args.get("status"),
+        limit=_arg(args, "limit", 50),
+    )
+    return {"decisions": items, "count": len(items)}
+
+
 def _reserve_files(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     hub = _hub(store)
     release_id = args.get("release_reservation_id")
@@ -356,10 +379,14 @@ def _thread_tool_specs() -> tuple[ToolSpec, ...]:
         ),
         (
             "relaypass_thread_get",
-            "Get one collaboration thread with details and linked execution state.",
+            "Get one collaboration thread with linked execution state and decision/review details.",
             {
                 "thread_id": ("string", "Identifier of the thread to inspect."),
-                "include_details": ("boolean", "Include message/ticket counts.", {"default": True}),
+                "include_details": (
+                    "boolean",
+                    "Include message/ticket counts plus decision and review details.",
+                    {"default": True},
+                ),
             },
             ("thread_id",),
             _thread_get,
@@ -437,6 +464,22 @@ def _decision_tool_specs() -> tuple[ToolSpec, ...]:
             },
             ("decision_id", "decision"),
             _submit_decision,
+        ),
+        (
+            "relaypass_decisions",
+            "Inspect one decision ticket or list decision tickets filtered by thread or status.",
+            {
+                "decision_id": ("string", "Optional decision identifier to fetch directly."),
+                "thread_id": ("string", "Optional thread identifier filter."),
+                "status": (
+                    "string",
+                    "Optional decision status filter.",
+                    {"enum": _DECISION_STATE_ENUM},
+                ),
+                "limit": ("integer", "Maximum decisions to return.", {"default": 50, "minimum": 1, "maximum": 200}),
+            },
+            (),
+            _decisions,
         ),
     )
 

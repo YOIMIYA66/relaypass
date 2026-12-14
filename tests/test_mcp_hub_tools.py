@@ -20,6 +20,7 @@ from relaypass.mcp_hub_tools import (
     HUB_TOOL_NAMES,
     build_hub_tool_specs,
 )
+from relaypass.mcp_policy import McpPolicy, check_tool_policy
 from relaypass.store import JobStore
 
 # Synthetic key assembled at runtime so static secret scanners never flag this file.
@@ -89,16 +90,17 @@ def _patch_path(store: JobStore, job_id: str) -> Path:
 
 def test_build_hub_tool_specs_structure_and_exports() -> None:
     specs = build_hub_tool_specs()
-    assert len(specs) == 12
+    assert len(specs) == 13
     names = [spec[0] for spec in specs]
-    assert len(set(names)) == 12
+    assert len(set(names)) == 13
     assert set(names) == HUB_TOOL_NAMES
-    assert len(HUB_TOOL_NAMES) == 12
+    assert len(HUB_TOOL_NAMES) == 13
     assert HUB_READ_ONLY_TOOLS == frozenset({
         "relaypass_thread_list",
         "relaypass_thread_get",
         "relaypass_inbox",
         "relaypass_approvals",
+        "relaypass_decisions",
     })
     assert HUB_READ_ONLY_TOOLS <= HUB_TOOL_NAMES
 
@@ -131,6 +133,9 @@ def test_build_hub_tool_specs_structure_and_exports() -> None:
     assert review_props["verdict"][2]["enum"] == ["PASS", "CHANGES_REQUESTED"]
     approvals_props = spec_map["relaypass_approvals"][2]
     assert approvals_props["status"][2]["enum"] == sorted(APPROVAL_STATES)
+    decisions_props = spec_map["relaypass_decisions"][2]
+    assert decisions_props["status"][2]["enum"] == ["cancelled", "pending", "resolved"]
+    assert decisions_props["limit"][2] == {"default": 50, "minimum": 1, "maximum": 200}
     reserve_props = spec_map["relaypass_reserve_files"][2]
     assert reserve_props["ttl_seconds"][2] == {"default": 1800, "minimum": 1, "maximum": 86400}
 
@@ -355,6 +360,108 @@ def test_request_decision_auto_context_and_submit_decision_invariants(tmp_path: 
             "decision": "Again",
         })
     assert exc.value.code == "decision_not_pending"
+
+
+def test_decisions_fetch_list_filter_fail_closed_and_read_only_policy(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    thread_a = _call(store, "relaypass_thread_create", {"title": "Decision A"})["thread_id"]
+    thread_b = _call(store, "relaypass_thread_create", {"title": "Decision B"})["thread_id"]
+
+    pending = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_a,
+        "question": "Keep legacy flag?",
+        "options": ["Keep", "Remove"],
+        "context_packet": "legacy flag controls API",
+        "diff_excerpt": "diff --git a/x.py b/x.py",
+        "auto_context": False,
+    })
+    resolved = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_a,
+        "question": "Rename helper?",
+        "auto_context": False,
+    })
+    _call(store, "relaypass_submit_decision", {
+        "decision_id": resolved["decision_id"],
+        "decision": "Rename",
+    })
+    _call(store, "relaypass_request_decision", {
+        "thread_id": thread_b,
+        "question": "Other thread?",
+        "auto_context": False,
+    })
+
+    fetched = _call(store, "relaypass_decisions", {"decision_id": pending["decision_id"]})
+    assert fetched == {"decision": _hub(store).get_decision(pending["decision_id"])}
+    assert fetched["decision"]["question"] == "Keep legacy flag?"
+    assert fetched["decision"]["options"] == ["Keep", "Remove"]
+    assert fetched["decision"]["context_packet"] == "legacy flag controls API"
+    assert fetched["decision"]["diff_excerpt"] == "diff --git a/x.py b/x.py"
+    assert fetched["decision"]["status"] == "pending"
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_decisions", {"decision_id": "dec-missing"})
+    assert exc.value.code == "decision_not_found"
+
+    thread_items = _call(store, "relaypass_decisions", {"thread_id": thread_a})
+    assert thread_items["count"] == 2
+    assert {item["decision_id"] for item in thread_items["decisions"]} == {
+        pending["decision_id"],
+        resolved["decision_id"],
+    }
+    pending_only = _call(store, "relaypass_decisions", {"thread_id": thread_a, "status": "pending"})
+    assert [item["decision_id"] for item in pending_only["decisions"]] == [pending["decision_id"]]
+    limited = _call(store, "relaypass_decisions", {"limit": 1})
+    assert limited["count"] == 1
+    assert _call(store, "relaypass_decisions", {"status": "cancelled"}) == {"decisions": [], "count": 0}
+
+    check_tool_policy(
+        McpPolicy(read_only=True),
+        store,
+        "relaypass_decisions",
+        {"thread_id": thread_a, "status": "pending"},
+    )
+
+
+def test_thread_get_include_details_attaches_decisions_and_reviews(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    job_id = _create_job(store, job_id="job-thread-details", state="awaiting_review")
+    thread_id = _call(store, "relaypass_thread_create", {
+        "title": "Details",
+        "job_id": job_id,
+    })["thread_id"]
+
+    decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship this change?",
+        "options": ["Ship", "Hold"],
+        "context_packet": "context for reviewer",
+        "auto_context": False,
+    })
+    _call(store, "relaypass_request_revision", {
+        "job_id": job_id,
+        "thread_id": thread_id,
+        "reviewer": "ext",
+        "summary": "Fix bug",
+        "findings": ["P1: null deref"],
+    })
+
+    detail = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert detail["pending_decisions"] == 1
+    assert detail["external_reviews"] == 1
+    assert len(detail["decisions"]) == 1
+    assert detail["decisions"][0]["decision_id"] == decision["decision_id"]
+    assert detail["decisions"][0]["question"] == "Ship this change?"
+    assert detail["decisions"][0]["options"] == ["Ship", "Hold"]
+    assert detail["decisions"][0]["context_packet"] == "context for reviewer"
+    assert len(detail["reviews"]) == 1
+    assert detail["reviews"][0]["summary"] == "Fix bug"
+
+    compact = _call(store, "relaypass_thread_get", {"thread_id": thread_id, "include_details": False})
+    assert "decisions" not in compact
+    assert "reviews" not in compact
+    assert "messages_count" not in compact
+    assert "pending_decisions" not in compact
+    assert compact["exec_state"] == "changes_requested"
 
 
 # ---------------------------------------------------------------------------

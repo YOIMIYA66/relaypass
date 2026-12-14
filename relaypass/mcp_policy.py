@@ -35,6 +35,7 @@ _READ_ONLY_TOOLS = frozenset({
     "relaypass_thread_get",
     "relaypass_inbox",
     "relaypass_approvals",
+    "relaypass_decisions",
 })
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
