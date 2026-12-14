@@ -24,13 +24,14 @@ def site(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "index.html",
         "mcp.html",
         "flow.html",
+        "roadmap.html",
         "publishing.html",
         "compatibility.html",
         "changelog.html",
         "acceptance.html",
         "rollback.html",
     ]
-    assert result["search_entries"] == 8
+    assert result["search_entries"] == 9
     assert result["assets_copied"] >= 1
     return out
 

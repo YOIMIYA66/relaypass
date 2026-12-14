@@ -17,7 +17,7 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
   <a href="LICENSE"><img src="docs/assets/badges/license-mit.svg" alt="MIT License"></a>
 </p>
 
-**English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Acceptance Benchmarks](ACCEPTANCE.md) · [Agent Skill](skills/relaypass/SKILL.md) · [Rollback](ROLLBACK.md)
+**English** · [简体中文](README.zh-CN.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Acceptance Benchmarks](ACCEPTANCE.md) · [Agent Skill](skills/relaypass/SKILL.md) · [Rollback](ROLLBACK.md)
 
 </div>
 
