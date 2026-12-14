@@ -354,11 +354,14 @@ def _poll_communicate_streaming(
         stop_event.set()
 
     def read_stdout() -> None:
+        stdout = proc.stdout
+        if stdout is None:
+            return
         buffer = b""
         stopping = False
         # read1 returns as soon as any bytes are available so the predicate can fire mid-stream.
-        read_chunk = getattr(proc.stdout, "read1", None) or proc.stdout.read
-        with proc.stdout:
+        read_chunk = getattr(stdout, "read1", None) or stdout.read
+        with stdout:
             while True:
                 chunk = read_chunk(65536)
                 if not chunk:
