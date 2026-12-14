@@ -106,6 +106,61 @@ def test_extract_blocking_findings_no_false_positive_on_bare_prose():
     assert extract_blocking_findings("The module has a P10 constant.\nP1 is discussed inline.") == []
 
 
+def test_extract_findings_scopes_to_explicit_findings_section():
+    text = (
+        "All files inspected. Verification summary:\n\n"
+        "- **P0 commit ordering**: verified exact match.\n"
+        "- **P1 user-DNS preservation**: verified.\n"
+        "- **P1 pending-record retention**: verified.\n\n"
+        "## Findings\n"
+        "- **P3 — Minor note**: src/app.py:42 advisory only.\n\n"
+        "REVIEW_VERDICT: PASS\n"
+    )
+    assert extract_findings(text) == ["- **P3 — Minor note**: src/app.py:42 advisory only."]
+    assert extract_blocking_findings(text) == []
+
+
+def test_extract_findings_empty_findings_section_ignores_summary_checklist():
+    text = (
+        "## Verification Summary\n"
+        "- **P0 fix**: confirmed.\n"
+        "- **P1 regression test**: confirmed.\n\n"
+        "## Findings\n"
+        "- None\n"
+    )
+    assert extract_findings(text) == []
+    assert extract_blocking_findings(text) == []
+
+
+def test_extract_findings_keeps_subsections_and_stops_at_sibling_heading():
+    text = (
+        "## Review Findings\n"
+        "### Blocking Findings\n"
+        "- **P1 — Unchecked error**: src/app.py:10\n"
+        "### Advisory Notes\n"
+        "- **P3 — Style nit**: src/app.py:20\n"
+        "## Verification\n"
+        "- **P0 original bug**: verified fixed.\n"
+    )
+    assert extract_findings(text) == [
+        "- **P1 — Unchecked error**: src/app.py:10",
+        "- **P3 — Style nit**: src/app.py:20",
+    ]
+    assert extract_blocking_findings(text) == ["- **P1 — Unchecked error**: src/app.py:10"]
+
+
+def test_extract_findings_ignores_fenced_findings_heading():
+    text = (
+        "```markdown\n"
+        "## Findings\n"
+        "- None\n"
+        "```\n"
+        "- **P1 — Real defect**: src/app.py:7\n"
+    )
+    assert extract_findings(text) == ["- **P1 — Real defect**: src/app.py:7"]
+    assert extract_blocking_findings(text) == ["- **P1 — Real defect**: src/app.py:7"]
+
+
 def test_build_prior_review_block_embeds_checklist_diff_and_contract():
     block = build_prior_review_block(
         ["- P1 broken guard", "* **P2** flaky test"],
