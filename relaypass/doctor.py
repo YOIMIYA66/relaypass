@@ -17,6 +17,7 @@ from typing import Any
 from . import __version__
 from .core import RelayError, utc_now
 from .doctor_fix import remediate_state, slot_is_live
+from .mcp_policy import McpPolicy, audit_mcp_policy
 from .probe_cache import probe_backends_cached
 from .process import file_lock
 from .process import pid_alive as pid_alive
@@ -135,6 +136,9 @@ def _inspect_state(store: JobStore) -> dict[str, Any]:
     lock_healthy, lock_error = _lock_status(store.lock_path)
     active_valid, active_count, stale_count, active_error = _active_summary(store.active_path)
     job_count, total_bytes = _disk_usage(store.jobs_dir)
+    stale_running = (
+        store.reconcile_stale_jobs(persist=False)["reconciled_count"] if store.jobs_dir.is_dir() else 0
+    )
     return {
         "state_dir": str(store.root),
         "exists": store.root.is_dir(),
@@ -145,6 +149,7 @@ def _inspect_state(store: JobStore) -> dict[str, Any]:
         "active_error": active_error,
         "active_count": active_count,
         "stale_slot_count": stale_count,
+        "stale_running_count": stale_running,
         "job_count": job_count,
         "total_bytes": total_bytes,
     }
@@ -212,6 +217,12 @@ def _build_checks(
         add("active_slots", "warn", f"Found {state['stale_slot_count']} stale active slot(s).")
     else:
         add("active_slots", "pass", f"Found {state['active_count']} live active slot(s).")
+    if state.get("stale_running_count"):
+        add(
+            "stale_running_jobs",
+            "warn",
+            f"Found {state['stale_running_count']} stale running/cancelling job record(s) with no live runner.",
+        )
     disk_warn = state["job_count"] > stale_job_threshold or state["total_bytes"] > large_state_mb * 1024 * 1024
     mib = state["total_bytes"] / (1024 * 1024)
     add(
@@ -234,6 +245,8 @@ _RECOMMENDATIONS = {
     "state_dir_writable": "Choose a writable directory with `--state-dir PATH`.",
     "state_lock": "Wait for active relaypass operations to finish, then rerun `relaypass doctor`.",
     "active_slots": "Inspect active.json and use `relaypass jobs` and `relaypass cancel JOB_ID` for confirmed stale jobs.",
+    "stale_running_jobs": "Run `relaypass doctor --fix` to reconcile stale running job records whose runner processes exited.",
+    "remote_mcp_policy": "Harden remote MCP flags (--allowed-root, --disable-verify-cmds, Bearer auth on loopback).",
     "state_disk_usage": "Review cleanup with `relaypass prune --dry-run` before pruning old jobs.",
     "backends": "Install and authenticate a supported backend CLI, then verify it with `relaypass probe`.",
 }
@@ -250,6 +263,10 @@ def run_doctor(
     use_cache: bool = True,
     fix: bool = False,
     fix_dry_run: bool = False,
+    mcp_policy: McpPolicy | None = None,
+    mcp_transport: str = "http",
+    mcp_host: str = "127.0.0.1",
+    mcp_allow_no_auth: bool = False,
 ) -> dict[str, Any]:
     package_dir = Path(__file__).resolve().parent
     runtime = {
@@ -270,6 +287,22 @@ def run_doctor(
         use_cache=use_cache,
     )
     checks = _build_checks(runtime, git, state, backend_summary, stale_job_threshold, large_state_mb)
+    mcp_audit = (
+        audit_mcp_policy(
+            mcp_policy,
+            transport=mcp_transport,
+            host=mcp_host,
+            allow_no_auth=mcp_allow_no_auth,
+        )
+        if mcp_policy is not None
+        else None
+    )
+    if mcp_audit is not None:
+        checks.append({
+            "name": "remote_mcp_policy",
+            "status": mcp_audit["status"],
+            "detail": f"Remote MCP policy audit status: {mcp_audit['status']}.",
+        })
     statuses = {check["status"] for check in checks}
     status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok"
     recommendations = [_RECOMMENDATIONS[check["name"]] for check in checks if check["status"] != "pass"]
@@ -283,6 +316,8 @@ def run_doctor(
         "checks": checks,
         "recommendations": recommendations,
     }
+    if mcp_audit is not None:
+        report["mcp_policy_audit"] = mcp_audit
     if remediation is not None:
         report["remediation"] = remediation
     return report

@@ -4,6 +4,19 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-14 — Remote Streamable HTTP MCP, Caller Policy Locks, Async Delegation & Bounded Repo Context
+
+### Added
+- **Zero-dependency Streamable HTTP MCP transport (`relaypass/mcp_http.py`, `relaypass mcp --transport http`)**: pure-stdlib `ThreadingHTTPServer` implementing MCP `2025-03-26` (`POST /mcp`, SSE `notifications/progress` streaming, `Mcp-Session-Id` lifecycle + `DELETE`, `GET /health` readiness probe), mandatory constant-time Bearer token auth (`--token` / `--token-env` / auto-generated 32-byte token, `--allow-no-auth` restricted to loopback), and `Origin` DNS-rebinding protection (`--allowed-origin`).
+- **Fail-closed MCP caller policy locks (`relaypass/mcp_policy.py`)**: server-side `--allowed-root` / `--allowed-roots` (canonical path & symlink/junction escape blocking across tool args, persisted jobs, and `relaypass://job/*` resources), `--allowed-backend`, `--require-worktree`, `--read-only`, `--disable-verify-cmds`, `--verify-cmd-allow`, and `audit_mcp_policy()` diagnostics wired into `run_doctor()`.
+- **Non-blocking async MCP delegation & stale-running reconciliation (`relaypass/mcp_async.py`, `relaypass/store.py`)**: `relaypass_dispatch` returns `task_id`/`job_id` immediately; `relaypass_poll` and bounded `relaypass_wait` (`<= 25s`) return incremental cursor-paginated phase events, gate details, and bounded diff excerpts without hitting remote HTTP timeouts; `JobStore.reconcile_job()` / `reconcile_stale_jobs()` and `relaypass doctor --fix` safely transition externally killed `running`/`cancelling` job records to `aborted`/`cancelled`.
+- **Bounded read-only repository context tools & MCP parity (`relaypass/mcp_repo_tools.py`, `relaypass/mcp_remote_tools.py`, `docs/REMOTE_MCP.md`)**: added `relaypass_repo_status`, `relaypass_repo_diff`, `relaypass_repo_read` (root-confined, UTF-8 byte-capped, reusing `_SECRET_RULES` secret redaction, option-injection and binary/size guards), `relaypass_stats`, and `relaypass_validate`; aligned `relaypass_start`/`cycle`/`review` schemas with `worktree_mode`, `protect_default_branch`, `block_secrets`, `max_files_changed`, `max_diff_lines`, `resume_reviewer`, and `job_id`; documented OpenAI Secure MCP Tunnel and Cloudflare Named Tunnel workflows.
+- **Smart `worktree_mode` & default-branch protection (`relaypass/policy_worktree.py`, PR #45)**: added `--worktree-mode {never,auto,always}` and `--protect-default-branch` across CLI, `.relaypass.toml`, and JSON Schemas.
+- **Qoder `context_window` flag & transcript verification (`relaypass/adapters/qoder.py`, PR #47)**: optional integer `context_window` forwarded via `--context-window` with native transcript `contextWindow` verification.
+
+### Fixed
+- **Explicit `## Findings` review parsing (`relaypass/core.py`, PR #48)**: scoped `extract_findings()` to explicit `## Findings` sections so summary/context bullets never trigger false-positive contradictory-`PASS` verdicts.
+
 ## [1.7.1] - 2026-12-14 — Qoder Partial Timeout Telemetry, Streaming Turn Brake & Start/Reply Rework Stats
 
 ### Added

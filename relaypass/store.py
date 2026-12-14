@@ -9,6 +9,7 @@ import re
 import secrets
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 
@@ -18,8 +19,25 @@ from .process import file_lock, get_process_born, pid_alive, same_born
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ADMIN_ROLE = "admin"  # short-lived accept/cancel/revert claim; never counts toward max_concurrent
+ACTIVE_JOB_STATES = frozenset({"running", "cancelling"})
 
 _T = TypeVar("_T")
+
+
+def _seconds_since(timestamp: Any) -> float | None:
+    """Return the age in seconds of an ISO-8601 UTC timestamp, or None if unparseable."""
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        return None
+    text = timestamp.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - parsed).total_seconds()
 
 
 def default_state_dir() -> Path:
@@ -149,6 +167,110 @@ class JobStore:
                     continue
         out.sort(key=lambda j: j.get("updated_at") or j.get("created_at") or "", reverse=True)
         return out[:limit]
+
+    # ---- Stale-running reconciliation (explicit, never implicit in load/list) ----
+
+    def is_job_stale_running(
+        self,
+        job: dict[str, Any],
+        *,
+        active_slots: dict[str, dict[str, Any]] | None = None,
+        grace_seconds: float = 0.0,
+    ) -> bool:
+        """True only when an active-state job has no live slot and no live runner process."""
+        if job.get("state") not in ACTIVE_JOB_STATES:
+            return False
+        job_id = job.get("job_id")
+        if not isinstance(job_id, str) or not job_id:
+            return False
+        if active_slots is None:
+            slot = self.get_active_slot(job_id)
+        else:
+            slot = active_slots.get(job_id)
+        if slot is not None:
+            return False
+        runner_pid = job.get("runner_pid")
+        if isinstance(runner_pid, int) and not isinstance(runner_pid, bool) and runner_pid > 0:
+            if not pid_alive(runner_pid):
+                return True
+            runner_born = job.get("runner_born")
+            current_born = get_process_born(runner_pid)
+            if runner_born is None or current_born is None or same_born(runner_born, current_born):
+                return False
+            return True
+        if grace_seconds > 0:
+            age = _seconds_since(job.get("updated_at") or job.get("created_at"))
+            if age is not None and age < grace_seconds:
+                return False
+        return True
+
+    def reconcile_job(
+        self, job_id: str, *, persist: bool = True, grace_seconds: float = 0.0
+    ) -> dict[str, Any]:
+        """Transition a stuck active-state job to aborted/cancelled when its slot and runner are gone.
+
+        Reads `active.json` and reloads `job.json` under the store lock so it can never race a
+        worker that released its slot right after persisting a terminal state.
+        """
+        job_id = self.validate_job_id(job_id)
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            job = self.load_job(job_id)
+            if not self.is_job_stale_running(job, active_slots=active, grace_seconds=grace_seconds):
+                return {
+                    "job_id": job_id,
+                    "reconciled": False,
+                    "previous_state": job.get("state"),
+                    "state": job.get("state"),
+                    "job": job,
+                }
+            previous_state = job["state"]
+            job["state"] = "cancelled" if previous_state == "cancelling" else "aborted"
+            job["reconciled"] = {
+                "reconciled_at": utc_now(),
+                "previous_state": previous_state,
+                "reason": "stale_running_no_active_slot",
+            }
+            if persist:
+                self.save_job(job)
+            return {
+                "job_id": job_id,
+                "reconciled": True,
+                "previous_state": previous_state,
+                "state": job["state"],
+                "job": job,
+            }
+
+    def reconcile_stale_jobs(
+        self, *, persist: bool = True, limit: int = 200, grace_seconds: float = 0.0
+    ) -> dict[str, Any]:
+        """Scan recent jobs and reconcile every active-state job that has lost its runner."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise RelayError("invalid_args", "limit must be an integer >= 1")
+        checked = 0
+        reconciled: list[dict[str, Any]] = []
+        for job in self.list_jobs(limit=limit):
+            if job.get("state") not in ACTIVE_JOB_STATES:
+                continue
+            job_id = job.get("job_id")
+            if not isinstance(job_id, str) or not job_id:
+                continue
+            checked += 1
+            result = self.reconcile_job(job_id, persist=persist, grace_seconds=grace_seconds)
+            if result["reconciled"]:
+                reconciled.append(
+                    {
+                        "job_id": result["job_id"],
+                        "previous_state": result["previous_state"],
+                        "state": result["state"],
+                    }
+                )
+        return {
+            "checked": checked,
+            "reconciled_count": len(reconciled),
+            "dry_run": not persist,
+            "reconciled": reconciled,
+        }
 
     # ---- Bounded multi-open concurrency & write-overlap slots ----
 

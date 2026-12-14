@@ -12,6 +12,8 @@ from .apply import apply_job_patch, check_patch_overlaps
 from .core import DEFAULT_TIMEOUT_SECONDS, RelayError
 from .doctor import run_doctor
 from .flow_spec import load_flow_spec, run_flow_spec
+from .mcp_async import AsyncJobManager
+from .mcp_remote_tools import build_remote_tool_specs
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
 from .report import generate_job_report
@@ -38,6 +40,7 @@ _SPECS: dict[str, tuple[dict[str, Property], tuple[str, ...]]] = {}
 _STREAMING_TOOLS = frozenset({
     "relaypass_start", "relaypass_reply", "relaypass_review", "relaypass_cycle", "relaypass_flow_run",
 })
+_ASYNC_TOOLS = frozenset({"relaypass_dispatch", "relaypass_poll", "relaypass_wait"})
 
 
 def _event_kwargs(on_event: Callable[[dict[str, Any]], None] | None) -> dict[str, Any]:
@@ -79,6 +82,7 @@ def _start(
         role=args["role"],
         model=args["model"],
         effort=args["effort"],
+        job_id=args["job_id"],
         allow_globs=args["allow"],
         deny_globs=args["deny"],
         verify_cmds=args["verify_cmds"],
@@ -86,6 +90,11 @@ def _start(
         allow_non_git=args["allow_non_git"],
         enforce_verify=args["enforce_verify"],
         use_worktree=args["worktree"],
+        worktree_mode=args["worktree_mode"],
+        protect_default_branch=args["protect_default_branch"],
+        max_files_changed=args["max_files_changed"],
+        max_diff_lines=args["max_diff_lines"],
+        block_secrets=args["block_secrets"],
         quiet=True,
         timeout=args["timeout"],
         **_event_kwargs(on_event),
@@ -115,6 +124,7 @@ def _review(
         reviewer_model=args["model"],
         reviewer_effort=args["effort"],
         verify_cmds=args["verify_cmds"],
+        resume_reviewer=args["resume_reviewer"],
         quiet=True,
         timeout=args["timeout"],
         **_event_kwargs(on_event),
@@ -134,12 +144,19 @@ def _cycle(
         reviewer_backend=args["reviewer_backend"],
         reviewer_model=args["reviewer_model"],
         reviewer_effort=args["reviewer_effort"],
+        job_id=args["job_id"],
         review=args["review"],
         allow_globs=args["allow"],
         deny_globs=args["deny"],
         verify_cmds=args["verify_cmds"],
         enforce_verify=True if args["enforce_verify"] else None,
         use_worktree=args["worktree"],
+        worktree_mode=args["worktree_mode"],
+        protect_default_branch=args["protect_default_branch"],
+        max_files_changed=args["max_files_changed"],
+        max_diff_lines=args["max_diff_lines"],
+        block_secrets=args["block_secrets"],
+        resume_reviewer=args["resume_reviewer"],
         quiet=True,
         max_fix_rounds=args["max_fix_rounds"],
         max_credits=args["max_credits"],
@@ -271,11 +288,17 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
             "role": ("string", "Job role; readonly jobs cannot modify files.", {"enum": ["worker", "readonly"], "default": "worker"}),
             "model": ("string", "Optional model override for the backend."),
             "effort": ("string", "Optional reasoning-effort override."),
+            "job_id": ("string", "Optional explicit job identifier override."),
             "allow": ("array", "Globs restricting which files the job may modify.", {"items": {"type": "string"}}),
             "deny": ("array", "Globs the job must never read or modify.", {"items": {"type": "string"}}),
             "verify_cmds": ("array", "Commands that must pass before the job can be accepted.", {"items": {"type": "string"}}),
             "enforce_verify": ("boolean", "Fail the gate when a verification command fails.", {"default": False}),
             "worktree": ("boolean", "Run the job in an isolated git worktree.", {"default": False}),
+            "worktree_mode": ("string", "Worktree policy: never, auto, or always.", {"enum": ["never", "auto", "always"]}),
+            "protect_default_branch": ("boolean", "Fail closed when editing directly on the default branch.", {"default": False}),
+            "max_files_changed": ("integer", "Maximum files the job may modify.", {"minimum": 1}),
+            "max_diff_lines": ("integer", "Maximum added/deleted diff lines allowed.", {"minimum": 1}),
+            "block_secrets": ("boolean", "Fail the gate when added lines match known secret patterns.", {"default": False}),
             "allow_commit": ("boolean", "Permit the backend to create git commits.", {"default": False}),
             "allow_non_git": ("boolean", "Permit running in a directory that is not a git work tree.", {"default": False}),
             "timeout": ("integer", "Backend turn timeout in seconds.", {"default": DEFAULT_TIMEOUT_SECONDS, "minimum": 1}),
@@ -303,6 +326,7 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
             "model": ("string", "Optional reviewer model override."),
             "effort": ("string", "Optional reviewer reasoning-effort override."),
             "verify_cmds": ("array", "Verification commands the reviewer must check.", {"items": {"type": "string"}}),
+            "resume_reviewer": ("boolean", "Warm-resume the prior reviewer session when supported by the adapter."),
             "timeout": ("integer", "Reviewer turn timeout in seconds.", {"default": DEFAULT_TIMEOUT_SECONDS, "minimum": 1}),
         },
         ("job_id", "backend"),
@@ -320,12 +344,19 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
             "reviewer_backend": ("string", "Optional reviewer backend name; defaults to the worker backend."),
             "reviewer_model": ("string", "Optional reviewer model override."),
             "reviewer_effort": ("string", "Optional reviewer reasoning-effort override."),
+            "job_id": ("string", "Optional explicit job identifier override."),
             "review": ("boolean", "Run the independent review step.", {"default": True}),
             "allow": ("array", "Globs restricting which files the worker may modify.", {"items": {"type": "string"}}),
             "deny": ("array", "Globs the worker must never read or modify.", {"items": {"type": "string"}}),
             "verify_cmds": ("array", "Commands that must pass before the cycle can be accepted.", {"items": {"type": "string"}}),
             "enforce_verify": ("boolean", "Fail the gate when a verification command fails.", {"default": False}),
             "worktree": ("boolean", "Run the worker in an isolated git worktree.", {"default": False}),
+            "worktree_mode": ("string", "Worktree policy: never, auto, or always.", {"enum": ["never", "auto", "always"]}),
+            "protect_default_branch": ("boolean", "Fail closed when editing directly on the default branch.", {"default": False}),
+            "max_files_changed": ("integer", "Maximum files the worker may modify.", {"minimum": 1}),
+            "max_diff_lines": ("integer", "Maximum added/deleted diff lines allowed.", {"minimum": 1}),
+            "block_secrets": ("boolean", "Fail the gate when added lines match known secret patterns.", {"default": False}),
+            "resume_reviewer": ("boolean", "Warm-resume the prior reviewer session on re-review when supported."),
             "max_fix_rounds": ("integer", "Maximum number of bounded rework rounds.", {"default": 1, "minimum": 0}),
             "max_credits": ("number", "Optional credit budget guard.", {"minimum": 0}),
             "max_cost_usd": ("number", "Optional spend guard in USD.", {"minimum": 0}),
@@ -447,11 +478,14 @@ def _check_value(tool: str, key: str, value: Any, kind: str, extra: dict[str, An
         "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
         "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v),
         "array": lambda v: isinstance(v, list) and all(isinstance(item, str) for item in v),
+        "object": lambda v: isinstance(v, dict),
     }[kind](value)
     if "enum" in extra:
         valid = valid and value in extra["enum"]
     if "minimum" in extra:
         valid = valid and value >= extra["minimum"]
+    if "maximum" in extra:
+        valid = valid and value <= extra["maximum"]
     if not valid:
         raise RelayError("invalid_args", f"{tool}: argument {key!r} must be {kind}{_expectation(kind, extra)} (got {value!r})")
 
@@ -459,8 +493,12 @@ def _check_value(tool: str, key: str, value: Any, kind: str, extra: dict[str, An
 def _expectation(kind: str, extra: dict[str, Any]) -> str:
     if "enum" in extra:
         return f" one of {extra['enum']}"
+    if "minimum" in extra and "maximum" in extra:
+        return f" between {extra['minimum']} and {extra['maximum']}"
     if "minimum" in extra:
         return f" >= {extra['minimum']}"
+    if "maximum" in extra:
+        return f" <= {extra['maximum']}"
     return " of strings" if kind == "array" else ""
 
 
@@ -494,6 +532,7 @@ def dispatch_tool_call(
     arguments: dict[str, Any] | None,
     *,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    async_manager: AsyncJobManager | None = None,
 ) -> dict[str, Any]:
     """Execute one MCP tool call and return its JSON-serializable payload.
 
@@ -503,6 +542,13 @@ def dispatch_tool_call(
     if handler is None:
         raise RelayError("unknown_tool", f"Unknown tool {name!r}; call tools/list for the available tools")
     validated = validate_arguments(name, arguments)
+    if name in _ASYNC_TOOLS:
+        return handler(store, validated, async_manager=async_manager)
     if on_event is not None and name in _STREAMING_TOOLS:
         return handler(store, validated, on_event=on_event)
     return handler(store, validated)
+
+
+MCP_TOOLS = MCP_TOOLS + tuple(
+    _define(*spec) for spec in build_remote_tool_specs(dispatch_tool_call, validate_arguments)
+)
