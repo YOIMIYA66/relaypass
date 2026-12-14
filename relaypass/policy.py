@@ -34,7 +34,7 @@ from .policy_verify import (
     run_verify_commands as _run_verify_commands,
 )
 from .policy_worktree import (
-    _empty_tree_hash as _empty_tree_hash, _force_rm_readonly as _force_rm_readonly, _git_index_entries as _git_index_entries, _in_git_head as _in_git_head, _normalize_new_file_header as _normalize_new_file_header, _parent_within_cwd as _parent_within_cwd, _restore_index_entries as _restore_index_entries, _restore_pre_dirty_index as _restore_pre_dirty_index, backup_pre_dirty_files as backup_pre_dirty_files, create_worktree as create_worktree, remove_worktree as remove_worktree, revert_touched_files as revert_touched_files,
+    VALID_WORKTREE_MODES as VALID_WORKTREE_MODES, _empty_tree_hash as _empty_tree_hash, _force_rm_readonly as _force_rm_readonly, _git_index_entries as _git_index_entries, _in_git_head as _in_git_head, _normalize_new_file_header as _normalize_new_file_header, _parent_within_cwd as _parent_within_cwd, _restore_index_entries as _restore_index_entries, _restore_pre_dirty_index as _restore_pre_dirty_index, backup_pre_dirty_files as backup_pre_dirty_files, create_worktree as create_worktree, detect_git_worktree_context as detect_git_worktree_context, remove_worktree as remove_worktree, resolve_worktree_decision as resolve_worktree_decision, revert_touched_files as revert_touched_files,
 )
 from .process import _WinJobObject, terminate_tree
 

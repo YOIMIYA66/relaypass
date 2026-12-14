@@ -137,6 +137,11 @@
           "type": "string",
           "description": "String value for model."
         },
+        "protect_default_branch": {
+          "type": "boolean",
+          "description": "Boolean value for protect_default_branch.",
+          "default": false
+        },
         "quiet": {
           "type": "boolean",
           "description": "Boolean value for quiet.",
@@ -188,6 +193,15 @@
           "type": "boolean",
           "description": "Boolean value for worktree.",
           "default": false
+        },
+        "worktree_mode": {
+          "type": "string",
+          "enum": [
+            "never",
+            "auto",
+            "always"
+          ],
+          "description": "Worktree isolation mode for worktree_mode (never, auto, or always)."
         },
         "allow_commit": {
           "type": "boolean",

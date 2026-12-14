@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+from .policy_worktree import VALID_WORKTREE_MODES
 
 SCALAR_KEYS = frozenset({
     "backend",
@@ -30,6 +31,8 @@ SCALAR_KEYS = frozenset({
     "enforce_verify",
     "review",
     "worktree",
+    "worktree_mode",
+    "protect_default_branch",
     "quiet",
     "max_fix_rounds",
     "max_concurrent",
@@ -51,9 +54,11 @@ BOOL_KEYS = frozenset({
     "enforce_verify",
     "review",
     "worktree",
+    "protect_default_branch",
     "quiet",
     "block_secrets",
 })
+WORKTREE_MODE_KEYS = frozenset({"worktree_mode"})
 INT_KEYS = frozenset({
     "max_fix_rounds",
     "max_concurrent",
@@ -89,6 +94,8 @@ BUILTIN_DEFAULTS: dict[str, Any] = {
     "enforce_verify": False,
     "review": True,
     "worktree": False,
+    "worktree_mode": None,
+    "protect_default_branch": False,
     "quiet": False,
     "max_fix_rounds": 1,
     "max_concurrent": DEFAULT_MAX_CONCURRENT,
@@ -156,6 +163,12 @@ def _normalize_section(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
             elif key in STR_KEYS:
                 if not isinstance(v, str):
                     raise RelayError("config_invalid_type", f"Config key {k!r} in {source} must be a string")
+            elif key in WORKTREE_MODE_KEYS:
+                if not isinstance(v, str) or v not in VALID_WORKTREE_MODES:
+                    raise RelayError(
+                        "config_invalid_type",
+                        f"Config key {k!r} in {source} must be one of {', '.join(VALID_WORKTREE_MODES)}",
+                    )
             out[key] = v
         elif key in LIST_KEYS:
             if isinstance(v, str):

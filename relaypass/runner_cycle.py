@@ -74,6 +74,8 @@ def _begin_cycle(
     enforce_verify: bool | None,
     review: bool | None,
     use_worktree: bool,
+    worktree_mode: str | None,
+    protect_default_branch: bool,
     quiet: bool,
     max_fixes: int,
     timeout: int,
@@ -106,6 +108,8 @@ def _begin_cycle(
         extra_kwargs.update(
             max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets
         )
+    if worktree_mode is not None or protect_default_branch:
+        extra_kwargs.update(worktree_mode=worktree_mode, protect_default_branch=protect_default_branch)
     step = start_job(
         store,
         cwd=cwd,
@@ -352,7 +356,7 @@ def run_cycle(
     allow_non_git: bool = False,
     enforce_verify: bool | None = None,
     review: bool | None = None,
-    use_worktree: bool = False,
+    use_worktree: bool = False, worktree_mode: str | None = None, protect_default_branch: bool = False,
     quiet: bool = False,
     max_fix_rounds: int | None = None,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
@@ -400,7 +404,7 @@ def run_cycle(
         allow_non_git=allow_non_git,
         enforce_verify=enforce_verify,
         review=review,
-        use_worktree=use_worktree,
+        use_worktree=use_worktree, worktree_mode=worktree_mode, protect_default_branch=protect_default_branch,
         quiet=quiet,
         max_fixes=max_fixes,
         timeout=timeout,

@@ -12,7 +12,12 @@ import pytest
 from relaypass.cli import main as cli_main
 from relaypass.config import merge_cli_overrides, resolve_config
 from relaypass.core import RelayError
+from relaypass.policy_worktree import detect_git_worktree_context, resolve_worktree_decision
+from relaypass.runner_worker import start_job as worker_start_job
+from relaypass.store import JobStore
 from relaypass import policy as policy_mod
+import relaypass.runner as runner_mod
+import relaypass.runner_cycle as cycle_mod
 
 
 def _init_repo(repo: Path) -> None:
@@ -433,3 +438,203 @@ def test_check_limits_gate_passes():
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _init_repo_on_branch(repo: Path, branch: str) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test User"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "symbolic-ref", "HEAD", f"refs/heads/{branch}"], check=True, capture_output=True
+    )
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+
+def test_detect_git_worktree_context_reports_branch_and_default(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo_on_branch(repo, "main")
+
+    ctx = detect_git_worktree_context(repo)
+    assert ctx["is_git_repo"] is True
+    assert ctx["branch"] == "main"
+    assert ctx["default_branch"] == "main"
+    assert ctx["is_default_branch"] is True
+    assert ctx["is_linked_worktree"] is False
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feature"], check=True, capture_output=True)
+    ctx_feature = detect_git_worktree_context(repo)
+    assert ctx_feature["branch"] == "feature"
+    assert ctx_feature["default_branch"] == "main"
+    assert ctx_feature["is_default_branch"] is False
+
+
+def test_detect_git_worktree_context_handles_non_git_and_linked_worktree(tmp_path: Path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert detect_git_worktree_context(plain) == {
+        "is_git_repo": False,
+        "branch": None,
+        "default_branch": None,
+        "is_default_branch": False,
+        "is_linked_worktree": False,
+    }
+
+    repo = tmp_path / "repo"
+    _init_repo_on_branch(repo, "main")
+    linked = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-b", "linked-task", str(linked)],
+        check=True,
+        capture_output=True,
+    )
+    ctx_linked = detect_git_worktree_context(linked)
+    assert ctx_linked["is_git_repo"] is True
+    assert ctx_linked["branch"] == "linked-task"
+    assert ctx_linked["is_linked_worktree"] is True
+    assert ctx_linked["is_default_branch"] is False
+    # auto never double-nests inside an existing linked task worktree.
+    assert resolve_worktree_decision(linked, worktree_mode="auto") == (False, None)
+    assert resolve_worktree_decision(linked, worktree_mode="auto", has_peer_writer=True) == (
+        True,
+        "auto_peer_conflict",
+    )
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "--detach"], check=True, capture_output=True)
+    ctx_detached = detect_git_worktree_context(repo)
+    assert ctx_detached["branch"] is None
+    assert ctx_detached["default_branch"] == "main"
+    assert ctx_detached["is_default_branch"] is False
+
+
+def test_resolve_worktree_decision_modes_guards_and_protection(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo_on_branch(repo, "main")
+
+    # Read-only roles never isolate regardless of requested mode.
+    assert resolve_worktree_decision(repo, role="readonly", worktree_mode="always") == (False, None)
+    assert resolve_worktree_decision(repo, role="reviewer", use_worktree=True) == (False, None)
+
+    with pytest.raises(RelayError) as exc_invalid:
+        resolve_worktree_decision(repo, worktree_mode="sometimes")
+    assert exc_invalid.value.code == "invalid_args"
+
+    with pytest.raises(RelayError) as exc_conflict:
+        resolve_worktree_decision(repo, use_worktree=True, worktree_mode="never")
+    assert exc_conflict.value.code == "conflicting_args"
+
+    assert resolve_worktree_decision(repo, worktree_mode="always") == (True, "explicit")
+    assert resolve_worktree_decision(repo, use_worktree=True) == (True, "explicit")
+
+    # auto isolates on the default branch, stays put on a task branch, and never double-nests.
+    assert resolve_worktree_decision(repo, worktree_mode="auto") == (True, "auto_default_branch")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feature"], check=True, capture_output=True)
+    assert resolve_worktree_decision(repo, worktree_mode="auto") == (False, None)
+    assert resolve_worktree_decision(repo, worktree_mode="auto", has_peer_writer=True) == (
+        True,
+        "auto_peer_conflict",
+    )
+
+    # never + protect_default_branch fails loud only on the default branch.
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    with pytest.raises(RelayError) as exc_protected:
+        resolve_worktree_decision(repo, worktree_mode="never", protect_default_branch=True)
+    assert exc_protected.value.code == "default_branch_protected"
+    subprocess.run(["git", "-C", str(repo), "checkout", "feature"], check=True, capture_output=True)
+    assert resolve_worktree_decision(repo, worktree_mode="never", protect_default_branch=True) == (False, None)
+
+
+def test_resolve_worktree_decision_auto_skips_non_git(tmp_path: Path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert resolve_worktree_decision(plain, worktree_mode="auto") == (False, None)
+
+
+def test_start_job_auto_worktree_and_default_branch_protection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo_on_branch(repo, "main")
+    script = tmp_path / "auto.json"
+    script.write_text(
+        json.dumps([
+            {"writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "Done.\nRELAY_STATUS: DONE"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    store = JobStore(state)
+
+    with pytest.raises(RelayError) as exc_protected:
+        worker_start_job(
+            store,
+            cwd=repo,
+            brief="Fix add()",
+            backend="fake",
+            role="worker",
+            worktree_mode="never",
+            protect_default_branch=True,
+            quiet=True,
+        )
+    assert exc_protected.value.code == "default_branch_protected"
+
+    res = worker_start_job(
+        store,
+        cwd=repo,
+        brief="Fix add()",
+        backend="fake",
+        role="worker",
+        worktree_mode="auto",
+        allow_globs=["src/calc.py"],
+        quiet=True,
+    )
+    assert res["state"] == "awaiting_review"
+    wt_path = Path(res["worktree_path"])
+    assert wt_path.is_dir()
+    assert "return a + b" in (wt_path / "src" / "calc.py").read_text(encoding="utf-8")
+    # The main repo stayed untouched because auto mode isolated off the default branch.
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+
+
+def test_cli_cycle_worktree_mode_flags_thread_through_cycle_seam(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo_on_branch(repo, "main")
+    script = tmp_path / "cycle.json"
+    script.write_text(
+        json.dumps([
+            {"writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "Done.\nRELAY_STATUS: DONE"},
+            {"response": "Verified.\nREVIEW_VERDICT: PASS\nREVIEW_SUMMARY: clean"},
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    # A prior facade run leaves the cycle module bound to the facade start_job, which lacks the new kwargs.
+    monkeypatch.setattr(cycle_mod, "start_job", runner_mod.start_job)
+
+    rc, res = _run_cli(
+        [
+            "cycle", "--quiet", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake",
+            "--worktree-mode", "never", "--protect-default-branch", "--allow", "src/calc.py", "--brief", "Fix add()",
+        ],
+        capsys,
+    )
+    assert rc == 1
+    assert res["error"]["code"] == "default_branch_protected"
+
+    rc_ok, res_ok = _run_cli(
+        [
+            "cycle", "--quiet", "--state-dir", str(state), "--cwd", str(repo), "--backend", "fake",
+            "--worktree-mode", "auto", "--protect-default-branch", "--allow", "src/calc.py", "--brief", "Fix add()",
+        ],
+        capsys,
+    )
+    assert rc_ok == 0
+    assert Path(res_ok["worktree_path"]).is_dir()
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")

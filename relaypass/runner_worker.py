@@ -19,6 +19,7 @@ from .policy import (
     evaluate_gate,
     filter_peer_delta,
     remove_worktree,
+    resolve_worktree_decision,
 )
 from .policy_content import validate_content_gate_args
 from .runner_common import (
@@ -264,6 +265,34 @@ def _run_start_round(
     return payload
 
 
+def _prepare_worktree(
+    store: JobStore,
+    jid: str,
+    source_cwd: Path,
+    *,
+    use_worktree: bool,
+    worktree_mode: str | None,
+    protect_default_branch: bool,
+    role: str,
+    quiet: bool,
+) -> tuple[dict[str, str] | None, Path, bool]:
+    has_peer_writer = bool(store.peer_worker_allow_globs(jid, cwd=source_cwd))
+    effective, reason = resolve_worktree_decision(
+        source_cwd,
+        use_worktree=use_worktree,
+        worktree_mode=worktree_mode,
+        protect_default_branch=protect_default_branch,
+        has_peer_writer=has_peer_writer,
+        role=role,
+    )
+    if not effective:
+        return None, source_cwd, False
+    info = create_worktree(source_cwd, store.root / "worktrees" / jid)
+    exec_cwd = Path(info["worktree_path"])
+    _progress(quiet, f"created isolated worktree at {exec_cwd} ({reason})")
+    return info, exec_cwd, True
+
+
 def start_job(
     store: JobStore,
     *,
@@ -283,7 +312,7 @@ def start_job(
     allow_non_git: bool = False,
     enforce_verify: bool = False,
     review: bool | None = None,
-    use_worktree: bool = False,
+    use_worktree: bool = False, worktree_mode: str | None = None, protect_default_branch: bool = False,
     quiet: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
@@ -323,12 +352,10 @@ def start_job(
         raise RelayError("job_exists", f"Job {jid!r} already exists in {store.jobs_dir}")
     with contextlib.suppress(OSError):
         store.cancel_marker_path(jid).unlink(missing_ok=True)
-    worktree_info: dict[str, str] | None = None
-    exec_cwd = source_cwd
-    if use_worktree:
-        worktree_info = create_worktree(source_cwd, store.root / "worktrees" / jid)
-        exec_cwd = Path(worktree_info["worktree_path"])
-        _progress(quiet, f"created isolated worktree at {exec_cwd}")
+    worktree_info, exec_cwd, effective_use_worktree = _prepare_worktree(
+        store, jid, source_cwd, use_worktree=use_worktree, worktree_mode=worktree_mode,
+        protect_default_branch=protect_default_branch, role=role, quiet=quiet,
+    )
     try:
         store.acquire_slot(jid, cwd=exec_cwd, role=role, allow_globs=allow_list)
     except Exception:
@@ -340,7 +367,7 @@ def start_job(
         peer_before = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
         before = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
         backup_dir = store.job_dir(jid) / "pre_dirty_backups"
-        if not use_worktree and before.files:
+        if not effective_use_worktree and before.files:
             backup_pre_dirty_files(exec_cwd, before, backup_dir)
         job = _new_job(
             jid,

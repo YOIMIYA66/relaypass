@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 from . import __version__
 from .adapters import list_backends
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
+from .policy_worktree import VALID_WORKTREE_MODES
 
 
 class _RelayArgumentParser(argparse.ArgumentParser):
@@ -92,6 +93,18 @@ def _add_policy_args(p: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Run worker + gates + reviewer inside an isolated git worktree and export changes.patch",
+    )
+    p.add_argument(
+        "--worktree-mode",
+        choices=VALID_WORKTREE_MODES,
+        default=None,
+        help="Worktree isolation strategy: never, auto (isolate on default branch or peer conflict), or always",
+    )
+    p.add_argument(
+        "--protect-default-branch",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Fail fast instead of editing directly on the default branch (default: off)",
     )
     p.add_argument(
         "--timeout",

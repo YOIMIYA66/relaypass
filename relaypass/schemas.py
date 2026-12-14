@@ -8,8 +8,17 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .config import BOOL_KEYS, BUILTIN_DEFAULTS, INT_KEYS, KEY_ALIASES, LIST_KEYS, STR_KEYS
+from .config import (
+    BOOL_KEYS,
+    BUILTIN_DEFAULTS,
+    INT_KEYS,
+    KEY_ALIASES,
+    LIST_KEYS,
+    STR_KEYS,
+    WORKTREE_MODE_KEYS,
+)
 from .core import RelayError
+from .policy_worktree import VALID_WORKTREE_MODES
 from .store import JOB_ID_RE
 
 SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
@@ -34,7 +43,13 @@ def _schema_header(target: str, title: str, description: str) -> dict[str, Any]:
 
 def _profile_value_schema(key: str) -> dict[str, Any]:
     schema: dict[str, Any]
-    if key in BOOL_KEYS:
+    if key in WORKTREE_MODE_KEYS:
+        schema = {
+            "type": "string",
+            "enum": list(VALID_WORKTREE_MODES),
+            "description": f"Worktree isolation mode for {key} (never, auto, or always).",
+        }
+    elif key in BOOL_KEYS:
         schema = {"type": "boolean", "description": f"Boolean value for {key}."}
     elif key in INT_KEYS:
         minimum = 0 if key in ("max_fix_rounds", "max_model_request_retries") else 1
@@ -64,7 +79,7 @@ def _profile_value_schema(key: str) -> dict[str, Any]:
 def build_config_schema() -> dict[str, Any]:
     properties = {
         key: _profile_value_schema(key)
-        for key in sorted(BOOL_KEYS | INT_KEYS | STR_KEYS | LIST_KEYS)
+        for key in sorted(BOOL_KEYS | INT_KEYS | STR_KEYS | LIST_KEYS | WORKTREE_MODE_KEYS)
     }
     properties["allow_commit"] = {
         "type": "boolean",
