@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .core import RelayError
 
@@ -256,6 +256,7 @@ class RunOutput:
     duration_ms: int
     timed_out: bool = False
     canceled: bool = False
+    stopped_reason: str | None = None
 
 
 def _terminate_spawned(proc: subprocess.Popen, job: _WinJobObject | None) -> None:
@@ -324,6 +325,99 @@ def _poll_communicate(
     return b"".join(out_chunks), b"".join(err_chunks), timed_out, canceled
 
 
+def _poll_communicate_streaming(
+    proc: subprocess.Popen,
+    payload: bytes | None,
+    marker: Path | None,
+    deadline: float | None,
+    job: _WinJobObject | None,
+    line_stop_predicate: Callable[[bytes], str | None],
+) -> tuple[bytes, bytes, bool, bool, str | None]:
+    """Like `_poll_communicate`, but evaluates complete stdout lines and stops on a non-empty reason."""
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    stop_event = threading.Event()
+    reason_guard = threading.Lock()
+    reason_holder: dict[str, str | None] = {"reason": None}
+
+    def evaluate(line: bytes) -> None:
+        try:
+            reason = line_stop_predicate(line)
+        except Exception:
+            return
+        if not isinstance(reason, str) or not reason:
+            return
+        with reason_guard:
+            if reason_holder["reason"] is not None:
+                return
+            reason_holder["reason"] = reason
+        stop_event.set()
+
+    def read_stdout() -> None:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        buffer = b""
+        stopping = False
+        # read1 returns as soon as any bytes are available so the predicate can fire mid-stream.
+        read_chunk = getattr(stdout, "read1", None) or stdout.read
+        with stdout:
+            while True:
+                chunk = read_chunk(65536)
+                if not chunk:
+                    break
+                out_chunks.append(chunk)
+                if stopping:
+                    continue
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    evaluate(line.rstrip(b"\r"))
+                    if stop_event.is_set():
+                        stopping = True
+                        break
+        if not stopping and buffer:
+            evaluate(buffer.rstrip(b"\r"))
+
+    threads = [
+        threading.Thread(target=read_stdout, daemon=True),
+        threading.Thread(target=_drain_pipe, args=(proc.stderr, err_chunks), daemon=True),
+    ]
+    if payload is not None:
+        threads.append(threading.Thread(target=_write_stdin, args=(proc, payload), daemon=True))
+    for thread in threads:
+        thread.start()
+    timed_out = canceled = False
+    try:
+        while True:
+            if marker is not None and marker.exists():
+                canceled = True
+                break
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                timed_out = True
+                break
+            if stop_event.is_set():
+                break
+            try:
+                proc.wait(timeout=0.1 if remaining is None else min(0.1, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        with reason_guard:
+            stopped_reason = reason_holder["reason"]
+        if stopped_reason is not None or timed_out or canceled:
+            _terminate_spawned(proc, job)
+    finally:
+        for thread in threads:
+            thread.join(timeout=2)
+    with reason_guard:
+        final_reason = reason_holder["reason"]
+    if final_reason is not None:
+        timed_out = canceled = False
+    return b"".join(out_chunks), b"".join(err_chunks), timed_out, canceled, final_reason
+
+
 def run_cli(
     argv: list[str],
     *,
@@ -334,6 +428,7 @@ def run_cli(
     stdout_path: Path | None = None,
     stderr_path: Path | None = None,
     cancel_file: Path | None = None,
+    line_stop_predicate: Callable[[bytes], str | None] | None = None,
 ) -> RunOutput:
     """Execute a CLI command with stdin piping, UTF-8 capture, timeout, and tree cleanup."""
     kwargs: dict = {
@@ -362,12 +457,17 @@ def run_cli(
 
     timed_out = False
     canceled = False
+    stopped_reason: str | None = None
     marker = cancel_file if cancel_file is not None else active_cancel_file()
     deadline = time.monotonic() + timeout if timeout is not None else None
     payload = stdin_text.encode("utf-8") if stdin_text is not None else None
     try:
         try:
-            if marker is not None:
+            if line_stop_predicate is not None:
+                out_b, err_b, timed_out, canceled, stopped_reason = _poll_communicate_streaming(
+                    proc, payload, marker, deadline, job, line_stop_predicate
+                )
+            elif marker is not None:
                 out_b, err_b, timed_out, canceled = _poll_communicate(proc, payload, marker, deadline, job)
             else:
                 try:
@@ -405,6 +505,7 @@ def run_cli(
         duration_ms=duration_ms,
         timed_out=timed_out,
         canceled=canceled,
+        stopped_reason=stopped_reason,
     )
 
 
