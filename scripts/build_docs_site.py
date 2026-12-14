@@ -13,6 +13,7 @@ PAGES = (
     ("README.md", "index.html", "Overview"),
     ("docs/MCP.md", "mcp.html", "MCP Server"),
     ("docs/FLOW.md", "flow.html", "Workflows"),
+    ("docs/ROADMAP.md", "roadmap.html", "Roadmap"),
     ("docs/PUBLISHING.md", "publishing.html", "Publishing"),
     ("docs/COMPATIBILITY.md", "compatibility.html", "Compatibility"),
     ("CHANGELOG.md", "changelog.html", "Changelog"),

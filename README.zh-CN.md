@@ -17,7 +17,7 @@
   <a href="LICENSE"><img src="docs/assets/badges/license-mit.svg" alt="MIT License"></a>
 </p>
 
-[English](README.md) · **简体中文** · [更新日志](CHANGELOG.md) · [实测验收报告](ACCEPTANCE.md) · [Agent Skill](skills/relaypass/SKILL.md) · [卸载回滚](ROLLBACK.md)
+[English](README.md) · **简体中文** · [开发路线图](docs/ROADMAP.md) · [更新日志](CHANGELOG.md) · [实测验收报告](ACCEPTANCE.md) · [Agent Skill](skills/relaypass/SKILL.md) · [卸载回滚](ROLLBACK.md)
 
 </div>
 
