@@ -615,7 +615,6 @@ def test_cli_cycle_worktree_mode_flags_thread_through_cycle_seam(
         encoding="utf-8",
     )
     monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
-    # A prior facade run leaves the cycle module bound to the facade start_job, which lacks the new kwargs.
     monkeypatch.setattr(cycle_mod, "start_job", runner_mod.start_job)
 
     rc, res = _run_cli(
@@ -637,4 +636,40 @@ def test_cli_cycle_worktree_mode_flags_thread_through_cycle_seam(
     )
     assert rc_ok == 0
     assert Path(res_ok["worktree_path"]).is_dir()
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+
+
+def test_start_job_auto_worktree_isolates_when_unrestricted_peer_worker_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    state = tmp_path / "state"
+    _init_repo_on_branch(repo, "feat/peer-test")
+    script = tmp_path / "peer.json"
+    script.write_text(
+        json.dumps([{"writes": {"src/calc.py": "def add(a, b):\n    return a + b\n"}, "response": "Done.\nRELAY_STATUS: DONE"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RELAYPASS_FAKE_SCRIPT", str(script))
+    store = JobStore(state)
+    # Register an active peer worker with NO --allow globs (unrestricted writer).
+    store.acquire_slot("peer-unrestricted", cwd=repo, role="worker", allow_globs=[])
+    try:
+        assert store.has_peer_worker("new-job", cwd=repo) is True
+        res = runner_mod.start_job(
+            store,
+            cwd=repo,
+            brief="Fix add()",
+            backend="fake",
+            role="worker",
+            job_id="new-job",
+            worktree_mode="auto",
+            allow_globs=["src/calc.py"],
+            quiet=True,
+        )
+    finally:
+        store.release_slot("peer-unrestricted")
+    assert res["state"] == "awaiting_review"
+    assert res["worktree_path"] is not None
+    assert Path(res["worktree_path"]).is_dir()
     assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")

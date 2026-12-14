@@ -276,7 +276,7 @@ def _prepare_worktree(
     role: str,
     quiet: bool,
 ) -> tuple[dict[str, str] | None, Path, bool]:
-    has_peer_writer = bool(store.peer_worker_allow_globs(jid, cwd=source_cwd))
+    has_peer_writer = store.has_peer_worker(jid, cwd=source_cwd)
     effective, reason = resolve_worktree_decision(
         source_cwd,
         use_worktree=use_worktree,

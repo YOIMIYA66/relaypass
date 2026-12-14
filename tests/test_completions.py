@@ -374,7 +374,7 @@ def test_powershell_completion_behavior(powershell_runner: Callable[[list[str]],
     assert outputs[2] == "show"
     assert outputs[3].split() == ["markdown", "md", "html", "sarif"]
     assert set(outputs[4].split()) == {name for name in list_backends() if name.startswith("co")}
-    assert outputs[5].split() == ["--worktree"]
+    assert outputs[5].split() == ["--worktree", "--worktree-mode"]
     assert outputs[6] == "--worker-binary"
     assert outputs[7] == "--state-dir"
     assert outputs[8].split() == ["table", "json"]

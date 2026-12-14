@@ -232,6 +232,16 @@ class JobStore:
         with file_lock(self.lock_path):
             return self._read_active_unlocked().get(job_id)
 
+    def has_peer_worker(self, job_id: str, *, cwd: Path) -> bool:
+        """True if another live worker slot is currently writing to the same resolved cwd."""
+        norm_cwd = _cwd_key(cwd)
+        with file_lock(self.lock_path):
+            active = self._read_active_unlocked()
+            return any(
+                other_id != job_id and slot.get("role") == "worker" and slot.get("cwd_key") == norm_cwd
+                for other_id, slot in active.items()
+            )
+
     def peer_worker_allow_globs(self, job_id: str, *, cwd: Path) -> list[str]:
         """Allow-globs of other live worker slots sharing the same resolved cwd (disjoint parallel writers)."""
         norm_cwd = _cwd_key(cwd)
