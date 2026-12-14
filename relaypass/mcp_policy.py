@@ -31,6 +31,10 @@ _READ_ONLY_TOOLS = frozenset({
     "relaypass_repo_status",
     "relaypass_repo_diff",
     "relaypass_repo_read",
+    "relaypass_thread_list",
+    "relaypass_thread_get",
+    "relaypass_inbox",
+    "relaypass_approvals",
 })
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -50,6 +54,7 @@ class McpPolicy:
     read_only: bool = False
     disable_verify_cmds: bool = False
     verify_cmd_allowlist: tuple[str, ...] = ()
+    require_approval: bool = False
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -59,6 +64,7 @@ class McpPolicy:
             "read_only": self.read_only,
             "disable_verify_cmds": self.disable_verify_cmds,
             "verify_cmd_allowlist": list(self.verify_cmd_allowlist),
+            "require_approval": self.require_approval,
         }
 
 
@@ -77,6 +83,7 @@ def build_mcp_policy(
     read_only: bool = False,
     disable_verify_cmds: bool = False,
     verify_cmd_allowlist: Iterable[str] | str | None = None,
+    require_approval: bool = False,
 ) -> McpPolicy:
     """Validate inputs and normalize a policy; non-existent/file roots are rejected."""
     roots: list[Path] = []
@@ -98,6 +105,7 @@ def build_mcp_policy(
         read_only=read_only,
         disable_verify_cmds=disable_verify_cmds,
         verify_cmd_allowlist=allowlist,
+        require_approval=require_approval,
     )
 
 
@@ -308,6 +316,41 @@ def _check_verify(policy: McpPolicy, name: str, args: dict[str, Any]) -> None:
     for command in commands:
         if not _command_allowed(command, policy.verify_cmd_allowlist):
             raise RelayError("policy_denied", f"{name}: verify command {command!r} is not in the allowlist")
+
+
+def approval_required_action(
+    policy: McpPolicy,
+    name: str,
+    arguments: dict[str, Any] | None,
+    *,
+    _depth: int = 0,
+) -> tuple[str, str] | None:
+    """Return `(action, summary)` when `policy.require_approval` pauses a high-risk mutation."""
+    if not policy.require_approval or _depth > _MAX_DISPATCH_DEPTH:
+        return None
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "relaypass_dispatch":
+        target = args.get("tool")
+        inner = args.get("arguments")
+        if isinstance(target, str) and target.strip():
+            return approval_required_action(
+                policy, target, inner if isinstance(inner, dict) else {}, _depth=_depth + 1
+            )
+        return None
+    if name == "relaypass_apply" and not (args.get("check_overlaps") is True or args.get("check") is True):
+        return ("relaypass_apply", f"Apply patch from job {args.get('job_id') or args.get('job_ids')!r}")
+    if name == "relaypass_revert":
+        return ("relaypass_revert", f"Revert workspace changes from job {args.get('job_id')!r}")
+    role = args.get("role")
+    is_worker = (name == "relaypass_start" and (role is None or role == "worker")) or name == "relaypass_cycle"
+    if is_worker and not (args.get("worktree") is True or args.get("worktree_mode") == "always"):
+        return ("non_worktree_write", f"{name} requested non-worktree write in {args.get('cwd')!r}")
+    raw_cmds = args.get("verify_cmds")
+    if isinstance(raw_cmds, list):
+        cmds = [cmd for cmd in raw_cmds if isinstance(cmd, str) and cmd.strip()]
+        if cmds and not policy.verify_cmd_allowlist:
+            return ("unapproved_verify_cmds", f"{name} requested {len(cmds)} unapproved verify command(s)")
+    return None
 
 
 def check_tool_policy(

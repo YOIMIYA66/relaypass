@@ -13,6 +13,7 @@ from .core import DEFAULT_TIMEOUT_SECONDS, RelayError
 from .doctor import run_doctor
 from .flow_spec import load_flow_spec, run_flow_spec
 from .mcp_async import AsyncJobManager
+from .mcp_hub_tools import build_hub_tool_specs
 from .mcp_remote_tools import build_remote_tool_specs
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
@@ -549,6 +550,8 @@ def dispatch_tool_call(
     return handler(store, validated)
 
 
-MCP_TOOLS = MCP_TOOLS + tuple(
-    _define(*spec) for spec in build_remote_tool_specs(dispatch_tool_call, validate_arguments)
+MCP_TOOLS = (
+    MCP_TOOLS
+    + tuple(_define(*spec) for spec in build_remote_tool_specs(dispatch_tool_call, validate_arguments))
+    + tuple(_define(*spec) for spec in build_hub_tool_specs())
 )

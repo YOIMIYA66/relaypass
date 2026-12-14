@@ -157,7 +157,7 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | Local CLI/IDE stdio MCP hosts (e.g., Claude Desktop, Cursor, generic stdio clients) | stdio (`2025-03-26` / `2024-11-05`) | `Implemented` / `Real-client verified` | Local trusted-host surface |
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
 | Remote Web MCP clients via private tunnel (e.g., ChatGPT Web over OpenAI Secure MCP Tunnel or Cloudflare Named Tunnel) | Streamable HTTP over user-owned tunnel | `Protocol support` / `Experimental` | Pending real remote client end-to-end verification |
-| Multi-agent shared collaboration hub (`v1.9.0`) | Shared local SQLite WAL + `JobStore` over one `--state-dir` | `Not yet available` | Planned `v1.9.0` |
+| Multi-agent shared collaboration hub (`v1.9.0`) | Shared local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` | Covered by offline and two-client HTTP+stdio integration tests (see [Collaboration Hub](HUB.md)) |
 | Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned optional surface in `v2.0.0` |
 
 ---

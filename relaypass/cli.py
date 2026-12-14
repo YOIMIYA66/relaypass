@@ -29,6 +29,7 @@ from .doctor import run_doctor
 from .flow_graph import render_flow_graph
 from .flow_spec import load_flow_spec, run_flow_spec
 from .flows_admin import list_flows, prune_flows, show_flow
+from .hub_cli import run_hub_command
 from .init_cmd import run_init
 from .mcp_http import run_mcp_command
 from .mcp_server import serve_stdio
@@ -572,6 +573,10 @@ def main(argv: list[str] | None = None) -> int:
             return _flows_command(args, store, pretty=pretty)
         if args.command == "mcp":
             return run_mcp_command(args, store, stdio_fn=serve_stdio)
+        if args.command in ("approve", "reject", "hub"):
+            rc, payload = run_hub_command(args, store)
+            print(payload) if isinstance(payload, str) else _emit(payload, pretty=pretty)
+            return rc
         if args.command == "report":
             return _report_command(args, store, pretty=pretty)
 
