@@ -62,6 +62,106 @@ def _git_head(cwd: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+VALID_WORKTREE_MODES = ("never", "auto", "always")
+
+
+def _rev_parse_abs(cwd: Path, flag: str) -> Path | None:
+    r = _git(cwd, "rev-parse", flag)
+    if r.returncode != 0:
+        return None
+    raw = r.stdout.strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute():
+        path = cwd / path
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
+def _detect_default_branch(cwd: Path) -> str | None:
+    r = _git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if r.returncode == 0:
+        ref = r.stdout.strip()
+        if ref:
+            return ref[len("origin/"):] if ref.startswith("origin/") else ref
+    for candidate in ("main", "master"):
+        rr = _git(cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{candidate}")
+        if rr.returncode == 0 and rr.stdout.strip():
+            return candidate
+    return None
+
+
+def detect_git_worktree_context(cwd: Path) -> dict[str, Any]:
+    """Pure read-only probe of current git branch/worktree topology for isolation decisions."""
+    if not _is_git_repo(cwd):
+        return {
+            "is_git_repo": False,
+            "branch": None,
+            "default_branch": None,
+            "is_default_branch": False,
+            "is_linked_worktree": False,
+        }
+    branch_r = _git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = branch_r.stdout.strip() if branch_r.returncode == 0 else None
+    if branch == "HEAD":
+        branch = None
+    default_branch = _detect_default_branch(cwd)
+    git_dir = _rev_parse_abs(cwd, "--git-dir")
+    common_dir = _rev_parse_abs(cwd, "--git-common-dir")
+    return {
+        "is_git_repo": True,
+        "branch": branch,
+        "default_branch": default_branch,
+        "is_default_branch": bool(branch and default_branch and branch == default_branch),
+        "is_linked_worktree": bool(git_dir is not None and common_dir is not None and git_dir != common_dir),
+    }
+
+
+def resolve_worktree_decision(
+    cwd: Path,
+    *,
+    use_worktree: bool = False,
+    worktree_mode: str | None = None,
+    protect_default_branch: bool = False,
+    has_peer_writer: bool = False,
+    role: str = "worker",
+) -> tuple[bool, str | None]:
+    """Decide whether to isolate a worker in a fresh git worktree; returns (create, reason)."""
+    if worktree_mode is not None and worktree_mode not in VALID_WORKTREE_MODES:
+        raise RelayError(
+            "invalid_args",
+            f"worktree_mode must be one of {', '.join(VALID_WORKTREE_MODES)} (got {worktree_mode!r})",
+        )
+    if role != "worker":
+        return (False, None)
+    if use_worktree and worktree_mode == "never":
+        raise RelayError("conflicting_args", "--worktree conflicts with --worktree-mode never")
+    mode = worktree_mode if worktree_mode is not None else ("always" if use_worktree else "never")
+    if mode == "always":
+        return (True, "explicit")
+    if mode == "auto":
+        ctx = detect_git_worktree_context(cwd)
+        if not ctx["is_git_repo"]:
+            return (False, None)
+        if has_peer_writer:
+            return (True, "auto_peer_conflict")
+        if ctx["is_default_branch"]:
+            return (True, "auto_default_branch")
+        return (False, None)
+    if protect_default_branch:
+        ctx = detect_git_worktree_context(cwd)
+        if ctx["is_default_branch"]:
+            raise RelayError(
+                "default_branch_protected",
+                f"Refusing to edit directly on default branch '{ctx['branch']}'; "
+                "pass --worktree / --worktree-mode auto or switch to a task branch/worktree.",
+            )
+    return (False, None)
+
+
 def _force_rm_readonly(func: Any, path: str, exc_info: Any) -> None:
     try:
         os.chmod(path, stat.S_IWRITE)

@@ -96,6 +96,37 @@ def test_invalid_config_is_rejected(source: str) -> None:
     assert errors
 
 
+def test_config_schema_supports_worktree_mode_and_protect_default_branch() -> None:
+    data = tomllib.loads("""
+[defaults]
+worktree_mode = "auto"
+protect_default_branch = true
+""")
+    assert validate_against_schema(data, build_config_schema()) == []
+
+    invalid_mode = tomllib.loads("""
+[defaults]
+worktree_mode = "sometimes"
+""")
+    assert validate_against_schema(invalid_mode, build_config_schema())
+
+
+def test_resolved_config_accepts_and_rejects_worktree_mode(tmp_path: Path) -> None:
+    good = tmp_path / "good-worktree.toml"
+    good.write_text(
+        '[defaults]\nworktree_mode = "always"\nprotect_default_branch = true\n', encoding="utf-8"
+    )
+    resolved = config.resolve_config(config_path=good)["resolved"]
+    assert resolved["worktree_mode"] == "always"
+    assert resolved["protect_default_branch"] is True
+
+    bad = tmp_path / "bad-worktree.toml"
+    bad.write_text('[defaults]\nworktree_mode = "sometimes"\n', encoding="utf-8")
+    with pytest.raises(RelayError) as exc:
+        config.resolve_config(config_path=bad)
+    assert exc.value.code == "config_invalid_type"
+
+
 def test_example_flow_toml_validates() -> None:
     source = (ROOT / "examples" / "flow_pipeline.toml").read_text(encoding="utf-8")
     assert validate_against_schema(tomllib.loads(source), build_flow_schema()) == []
