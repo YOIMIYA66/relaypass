@@ -1,6 +1,6 @@
 # relaypass Roadmap
 
-This document tracks the planned architecture and release milestones beyond `v1.7.0`. Milestones represent design intent and sequencing rather than fixed release dates; scope may adjust as upstream engineering priorities evolve.
+This document tracks the planned architecture and release milestones beyond `v1.7.1`. Milestones represent design intent and sequencing rather than fixed release dates; scope may adjust as upstream engineering priorities evolve.
 
 ## Design Guardrails
 
@@ -11,13 +11,13 @@ Every planned feature must preserve relaypass's core invariants:
 - **Official interfaces only:** Use official local CLIs, official MCP specifications (`2025-03-26`), and official private/user-owned tunnels (such as OpenAI Secure MCP Tunnel or user-managed Cloudflare Named Tunnels). No browser DOM automation, no cookie extraction, and no credential proxying.
 - **Fail-closed server-side gates:** Safety invariants (workspace boundaries, allow/deny globs, secret blocking, commit prohibition, worktree isolation, and approval gates) are always enforced mechanically by relaypass, never delegated to prompt instructions.
 
-## Current Baseline (`v1.7.0`)
+## Current Baseline (`v1.7.1`)
 
 relaypass already provides the local execution, safety-gate, and stdio MCP foundation:
 
 - 11 official local CLI adapters (including sandboxed headless `agy`, `claude`, `codex`, `opencode`, `qoder`, etc.) plus plugin entry points.
-- Mechanical safety gates (`allow`/`deny` globs, `forbid_commit`, `--worktree` isolation, `--block-secrets`, `--max-files-changed`, `--max-diff-lines`, security-key `.git/config` drift checks, `--audit-log-unchanged`, and one-click `revert`).
-- Composable rework and warm re-review loops (`extract_blocking_findings`, incremental fix diffs, anti-goalpost-shifting contracts, and 1-turn trailer clarification).
+- Mechanical safety gates (`allow`/`deny` globs, `forbid_commit`, `--worktree` / smart `worktree_mode` and default-branch protection, `--block-secrets`, `--max-files-changed`, `--max-diff-lines`, security-key `.git/config` drift checks, `--audit-log-unchanged`, and one-click `revert`).
+- Composable rework and warm re-review loops (`extract_blocking_findings`, incremental fix diffs, anti-goalpost-shifting contracts, streaming `max_turns` brake, and 1-turn trailer clarification).
 - Zero-dependency stdio MCP server (`relaypass mcp`) with 15 tools, resources, prompts, and `notifications/progress` streaming (see [MCP Server](MCP.md)).
 
 ### Gaps for Remote Web ↔ Local Agent Collaboration
@@ -32,7 +32,7 @@ Three concrete architectural gaps remain before a remote web MCP client (for exa
 
 ## Sequencing Note
 
-Before starting **Phase 1 (`v1.8.0`)**, relaypass may ship small `v1.7.x` upstream reliability or efficiency improvements backported from real-world multi-agent usage. Once those upstream refinements settle, the remote MCP and collaboration-hub roadmap proceeds in three incremental milestones below.
+With `v1.7.1` and follow-up worktree/default-branch protection refinements landed on `main`, the remote MCP, shared collaboration hub, and local workbench roadmap proceeds in three incremental milestones below.
 
 ---
 
@@ -83,33 +83,46 @@ Before starting **Phase 1 (`v1.8.0`)**, relaypass may ship small `v1.7.x` upstre
 
 ---
 
-## Phase 3 — `v2.0.0`: Local Workbench & Compliant Human-in-the-Loop Wake-Up
+## Phase 3 — `v2.0.0`: Gate-First Local Workbench & Compliant Human-in-the-Loop Wake-Up
 
-**Goal:** Make daily multi-agent web-plus-local workflows effortless to observe and steer while staying 100% compliant with platform terms and zero-dependency packaging.
+**Goal:** Deliver a genuinely high-craft, host-neutral **Gate-First Control Plane & Evidence-Driven Approval Workbench** (`relaypass ui`) that makes daily multi-agent web-plus-local workflows effortless to inspect, decide, and approve—while keeping zero runtime dependencies and 100% platform-terms compliance.
+
+### Positioning & Craft Principles
+
+- **Differentiated by relaypass's core moat (not another chat wrapper or generic Kanban board):** Rather than duplicating terminal chat shells or general task launchers, `relaypass ui` focuses on what only relaypass enforces mechanically—safety-gate evidence, cross-agent blind-review rework lineage, and Web ⇄ Local decision/approval handoffs.
+- **Zero runtime dependencies != barebones UI:** The backend uses pure Python stdlib (`http.server` + SSE) bound strictly to `127.0.0.1`; the frontend ships as self-contained offline assets packaged in the wheel using modern native CSS (custom properties, light/dark themes, container queries, precision typography), modular vanilla ES, crisp SVG visualizations, and keyboard-first navigation (`Cmd/Ctrl+K`, `J`/`K`, `A`/`R`)—zero runtime Node/npm/pip/CDN dependencies.
+- **100% host-neutral delivery:** The primary surface is the standalone local web workbench (`relaypass ui`) with responsive wide and compact (`?mode=compact`) layouts that work identically across every OS, browser, and CLI/IDE host without host-specific glue in relaypass core.
 
 ### Deliverables
 
-1. **Local-Only Read/Approve Workbench (`relaypass ui`)**
-   - Lightweight pure-stdlib HTTP UI bound strictly to `127.0.0.1` (reusing relaypass's offline HTML audit report assets) to inspect active threads, pending `WAITING_DECISION` / `WAITING_APPROVAL` tickets, live phase progress, diffs, and cost/latency stats.
+1. **Gate-First Approval Workbench (`relaypass ui`) — Four Differentiated Core Views**
+   - **Gate X-Ray Diff Inspector:** Split/unified diff view overlaid directly with mechanical gate evidence—per-file `allow_globs`/`deny_globs` ownership badges, out-of-scope violation locks, `--block-secrets` redacted finding highlights, `.git/config` security-key drift alerts, multi-worktree patch overlap warnings, and one-click `Apply` / `Revert`.
+   - **Web ⇄ Local Decision & Approval Inbox:** Priority inbox pinning `WAITING_DECISION` (awaiting remote architect input) and `WAITING_APPROVAL` (awaiting local human authorization) tickets, showing bounded `<50 KB` context packets, key diff excerpts, one-click local `Approve` / `Reject`, and one-click short handoff prompt copy.
+   - **Cycle & Rework Lineage:** Structured timeline tracing each run from `Worker R1 -> Mechanical Gates -> Blind Review (Blocking vs. Advisory) -> Incremental Fix Diff -> Warm Re-review -> PASS`, surfacing blocking findings and anti-goalpost-shifting contracts without sifting through raw logs.
+   - **Grounded Telemetry:** Visual analytics backed directly by `relaypass stats`—first-pass rate, average rework rounds, gate rejection breakdown, and per-backend latency/cost trends.
 2. **Compliant Half-Automated Wake-Up Flow**
    - When a local agent enters `WAITING_DECISION` or `WAITING_APPROVAL`, optionally emit an OS desktop notification and a one-line handoff prompt (e.g., `Process pending relaypass ticket #t-...`).
    - Pasting that short prompt into the web client triggers one official user-initiated turn; the web client then pulls all context, diffs, and artifacts automatically through MCP and writes back its decision or review.
+3. **Decoupled Local Read/Approve API & Optional Standard MCP Apps (`SEP-1865`) Surface**
+   - Expose a clean loopback JSON + SSE API cleanly decoupled from UI presentation so the same responsive views work in a full browser tab, a docked compact browser strip, or—optionally—via the open **MCP Apps (`SEP-1865`, `ui://`)** standard inside any compliant MCP host without touching or patching host client binaries.
 
 ---
 
 ## Explicit Non-Goals (Out of `relaypass` Core)
 
-To keep relaypass reliable, auditable, and compliant, the following remain permanently outside `relaypass` core:
+To keep relaypass reliable, auditable, host-neutral, and compliant, the following remain permanently outside `relaypass` core:
 
 - **Unattended web UI scraping or browser DOM injection:** Automating clicks/typing inside third-party web apps or scraping web cookies to emulate an inference API is fragile and may conflict with provider terms of service.
+- **Host client patching or unauthorized UI injection:** relaypass never modifies IDE/client binaries, injects unofficial runtime patches into third-party desktop apps, or couples core logic to a single host's proprietary extension internals.
 - **Third-party relay servers:** relaypass never hosts or routes user code, diffs, or credentials through an external SaaS backend.
-- **Heavy desktop GUI frameworks:** Native desktop clients or optional browser notification badges belong in separate community projects consuming relaypass's local MCP or read-only status APIs.
+- **Heavy desktop GUI frameworks:** Native desktop wrappers (Electron/Tauri/Swift) belong in separate community projects consuming relaypass's local MCP or loopback read/approve APIs.
 
 ---
 
 ## Prior Art & Protocol References
 
-Architecture choices in this roadmap build on official specifications and lessons from open-source multi-agent MCP projects:
+Architecture choices in this roadmap build on official specifications and lessons from open-source multi-agent MCP and local-workbench projects:
 
-- **Protocol & Private Tunnels:** [Model Context Protocol Specification](https://modelcontextprotocol.io) (Streamable HTTP `2025-03-26`) and OpenAI's official Custom MCP Server / Secure MCP Tunnel documentation.
+- **Protocol & Private Tunnels:** [Model Context Protocol Specification](https://modelcontextprotocol.io) (Streamable HTTP `2025-03-26`), [MCP Apps (`SEP-1865`)](https://github.com/modelcontextprotocol/ext-apps), and OpenAI's official Custom MCP Server / Secure MCP Tunnel documentation.
 - **Multi-Agent MCP Coordination Patterns:** `Dicklesworthstone/mcp_agent_mail` and `Dicklesworthstone/mcp_agent_mail_rust` (persistent agent mailbox, thread state, and file reservations); `Fanch-hui/codex-bridge` (web-to-local multi-agent approvals and session control); `rullerzhou-afk/codex-chatgpt-bridge` (strict directional separation and private tunnel security boundary); `PyModel/antigravity-mcp` (live CLI inventory discovery).
+- **Local Workbench & Zero-Dependency UI Craft:** `ZiChuanLan/agent-purge` (zero-runtime-dependency native HTML/CSS/JS local console with pre-write diff previews, reversible snapshots, and honest capability boundaries); `keli-wen/cospan` (zero-runtime-dependency compact live task & flow views); `agentrq/agentrq` (lane-grouped tool-call trajectories and blocked-to-allow approval interactions).
