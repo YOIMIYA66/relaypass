@@ -120,7 +120,7 @@ def build_workbench_snapshot(
             {
                 **thread,
                 "collab_state": thread.get("state"),
-                "exec_state": linked.get("state") if linked is not None else None,
+                "exec_state": linked.get("state") if linked is not None else _linked_exec_state(store, linked_job_id),
                 "messages_count": details.get("messages_count", 0),
             }
         )

@@ -4,6 +4,14 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.2] - 2026-12-15 — Audit Hardening for Async MCP, IPv6 HTTP Binding, Repo Diff/Read Safety & Hub Consistency
+
+### Fixed
+- **Async MCP handle leak & multi-round idempotency isolation (`relaypass/mcp_async.py`)**: moved startup `running` status and `task_started` persistence inside `try...finally` so disk failures never leak live handles (`task_already_running` deadlock); verified the target task record still matches `idempotency_key` and `tool` so replaying an older key after a newer round overwrote `task.json` fails closed with `idempotency_conflict`; switched JSONL event loading/counting from `.splitlines()` to `.split("\n")` so Unicode line/paragraph separators (`U+2028`/`U+2029`) inside JSON payloads cannot split records.
+- **External review job locking, cumulative invariants & approval state transitions (`relaypass/mcp_hub_tools.py`, `relaypass/hub_store.py`)**: serialized external reviews per job via `JobStore.hold_job(..., op="external review")` and prechecked corrupt non-list `external_reviews` fields before writing SQLite; merged thread-level cumulative `must_preserve` invariants into `external_reviews`, `job.last_review`, and `rework_prompt`; fixed multi-ticket `decide_approval()` so rejecting any pending ticket immediately transitions a `waiting_approval` thread to `needs_revision` regardless of approval order.
+- **Remote HTTP IPv6 binding & read-only repo hardening (`relaypass/mcp_http.py`, `relaypass/mcp_repo_tools.py`)**: added `_McpIPv6HTTPServer` (`AF_INET6`) so literal IPv6 hosts such as `::1` bind cleanly alongside IPv4; replaced unbounded `target.read_bytes()` with bounded `stream.read(MAX_READ_FILE_BYTES + 1)` to close the stat-to-read TOCTOU window; passed `--no-ext-diff --no-textconv` on read-only `repo_diff` to prevent local external diff/textconv helpers from running.
+- **Workbench review deduplication & cross-page job lookup (`relaypass/hub_workbench.py`, `relaypass/hub_cli.py`)**: excluded `blocking_findings` from the Advisory findings list on review cards so blocking items are not displayed twice; resolved thread `exec_state` via `_linked_exec_state()` when a linked older job falls outside the top-`limit` jobs page.
+
 ## [1.9.1] - 2026-12-14 — Read-Only Decision Inspection (`relaypass_decisions`) & Enriched Thread Details
 
 ### Added

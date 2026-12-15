@@ -145,7 +145,7 @@ class AsyncJobManager:
 
     def _count_events(self, path: Path) -> int:
         try:
-            return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+            return sum(1 for line in path.read_text(encoding="utf-8").split("\n") if line.strip())
         except OSError:
             return 0
 
@@ -175,7 +175,7 @@ class AsyncJobManager:
         except OSError:
             return []
         events: list[dict[str, Any]] = []
-        for index, line in enumerate(raw.splitlines(), start=1):
+        for index, line in enumerate(raw.split("\n"), start=1):
             line = line.strip()
             if not line:
                 continue
@@ -257,6 +257,8 @@ class AsyncJobManager:
                                 "idempotency_conflict",
                                 f"idempotency_key {idempotency_key!r} was already used with different arguments",
                             )
+                        if existing_record.get("idempotency_key") != idempotency_key or existing_record.get("tool") != tool:
+                            raise RelayError("idempotency_conflict", "The original task record has been superseded")
                         existing_record = self._reconcile_dead_task(store, valid_id, existing_record)
                         return {
                             "task_id": existing_record["task_id"],
@@ -346,9 +348,9 @@ class AsyncJobManager:
             if isinstance(event, dict):
                 self._write_event(store, task_id, event)
 
-        self._update_record(store, task_id, status="running")
-        self._write_event(store, task_id, {"event": "task_started"})
         try:
+            self._update_record(store, task_id, status="running")
+            self._write_event(store, task_id, {"event": "task_started"})
             result = execute(exec_args, on_event)
         except RelayError as exc:
             if exc.code == "job_cancelled":
