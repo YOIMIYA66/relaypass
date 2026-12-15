@@ -52,6 +52,7 @@ from .runner_common import make_stderr_event_callback
 from .schemas import export_schemas, get_schema
 from .stats import collect_stats, format_stats_output
 from .store import JobStore, default_state_dir
+from .ui_server import run_ui_command
 from .validate import render_validation_text, validate_file
 from .watch import watch_loop
 
@@ -573,6 +574,8 @@ def main(argv: list[str] | None = None) -> int:
             return _flows_command(args, store, pretty=pretty)
         if args.command == "mcp":
             return run_mcp_command(args, store, stdio_fn=serve_stdio)
+        if args.command == "ui":
+            return run_ui_command(args, store)
         if args.command in ("approve", "reject", "hub"):
             rc, payload = run_hub_command(args, store)
             print(payload) if isinstance(payload, str) else _emit(payload, pretty=pretty)

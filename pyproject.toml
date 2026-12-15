@@ -41,7 +41,7 @@ relaypass = "relaypass.cli:main"
 version = {attr = "relaypass.__version__"}
 
 [tool.setuptools.package-data]
-relaypass = ["py.typed"]
+relaypass = ["py.typed", "ui_assets/*"]
 
 [tool.setuptools.packages.find]
 include = ["relaypass*"]

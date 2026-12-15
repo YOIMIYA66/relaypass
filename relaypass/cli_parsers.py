@@ -12,6 +12,7 @@ from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
 from .hub_cli import add_hub_subparsers
 from .mcp_http import add_mcp_subparser
 from .policy_worktree import VALID_WORKTREE_MODES
+from .ui_server import add_ui_subparser
 
 
 class _RelayArgumentParser(argparse.ArgumentParser):
@@ -591,5 +592,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_schema_parser(sub)
     _add_validate_parser(sub)
     add_hub_subparsers(sub, _add_common_store_args)
+    add_ui_subparser(sub, _add_common_store_args)
 
     return parser
