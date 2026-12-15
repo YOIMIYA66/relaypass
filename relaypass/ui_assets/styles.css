@@ -175,3 +175,60 @@ dialog p { margin:16px 0 24px; white-space:pre-line }
   #stamp { margin:0 }
 }
 @media (prefers-reduced-motion:reduce) { button { transition:none } }
+
+/* Cycle evidence and measured data use the same palette as Gate X-Ray. */
+#jobs { flex:1 1 230px; max-width:min(100%,800px) }
+#backend { max-width:min(100%,340px) }
+.timeline { position:relative; list-style:none; margin:0; padding:0 0 0 28px }
+.timeline::before {
+  content:""; position:absolute; left:8px; top:23px; bottom:24px; width:2px; background:var(--edge);
+}
+.stage { position:relative; gap:10px }
+.stage::before {
+  content:""; position:absolute; width:10px; height:10px; left:-27px; top:18px;
+  border-radius:50%; background:var(--card); border:2px solid var(--accent); box-shadow:0 0 0 4px var(--paper);
+}
+.stage:last-child::before { background:var(--accent) }
+.stageText,.eventNotes { white-space:pre-wrap }
+.contract {
+  position:sticky; top:8px; z-index:1; color:var(--accent); background:var(--wash);
+  border-color:var(--edge); box-shadow:var(--shadow);
+}
+.eventNotes { margin:0 14px 12px; padding-left:20px; max-height:min(21dvh,180px); color:var(--ink) }
+.eventNotes li+li { margin-top:4px }
+.kpis,.breakdown,.bucket,.backendRow { display:grid; gap:12px }
+.kpis { grid-template-columns:repeat(6,minmax(0,1fr)) }
+.metric { display:block; margin-top:6px; font:600 20px/1.4 var(--mono); letter-spacing:-.035em }
+.breakdown { grid-template-columns:1.6fr 1fr }
+.bucket { grid-template-columns:1fr auto 1fr; align-items:center }
+.meter { font-variant-numeric:tabular-nums; gap:6px }
+.meter progress { flex:1; width:100%; height:9px; accent-color:var(--accent) }
+.bucket progress { accent-color:var(--warn) }
+.backendRow {
+  grid-template-columns:1.4fr .55fr .55fr 1.2fr 1fr .75fr .75fr;
+  padding:12px 0 2px; align-items:start; border-top:1px solid var(--line);
+}
+.backendRow .stack { gap:4px }
+.provider details { margin-top:5px; font-size:12px }
+.provider summary { padding:4px 8px; font:12px/1.5 var(--mono) }
+.provider p { padding:4px 8px }
+@container (max-width:1130px) {
+  .kpis { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .backendRow { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .provider { grid-column:1/-1 }
+}
+@container (max-width:860px) {
+  nav.row { width:100% }
+  nav button { flex:auto }
+  .search { flex:auto }
+  .breakdown { grid-template-columns:1fr }
+}
+@container (max-width:630px) {
+  nav.row,.backendRow,.kpis { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .metric { font-size:16px }
+  .bucket { grid-template-columns:1fr auto; gap:4px }
+  .bucket .meter { grid-column:1/-1 }
+  #openXray { width:100% }
+  #statistics .eyebrow { letter-spacing:.05em }
+  .contract { top:4px }
+}

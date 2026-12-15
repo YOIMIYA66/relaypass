@@ -14,6 +14,7 @@ PAGES = (
     ("docs/MCP.md", "mcp.html", "MCP Server"),
     ("docs/REMOTE_MCP.md", "remote-mcp.html", "Remote MCP"),
     ("docs/HUB.md", "hub.html", "Collaboration Hub"),
+    ("docs/WORKBENCH.md", "workbench.html", "Local Workbench"),
     ("docs/FLOW.md", "flow.html", "Workflows"),
     ("docs/ROADMAP.md", "roadmap.html", "Roadmap"),
     ("docs/PUBLISHING.md", "publishing.html", "Publishing"),
