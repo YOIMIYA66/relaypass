@@ -458,6 +458,8 @@ class HubStore:
         now = utc_now()
         with self._connect(write=True) as conn:
             trow = self._require_thread(conn, thread_id) if thread_id is not None else None
+            if trow is not None:
+                preserve = _merge_unique(_list_field(trow, "must_preserve_json"), preserve)
             try:
                 _insert(conn, "external_reviews", {
                     "review_id": rid, "thread_id": thread_id, "job_id": job_id, "verdict": verdict, "reviewer": reviewer,
@@ -466,14 +468,13 @@ class HubStore:
             except sqlite3.IntegrityError as exc:
                 raise RelayError("review_exists", f"Review {rid!r} already exists") from exc
             if trow is not None:
-                merged = _merge_unique(_list_field(trow, "must_preserve_json"), preserve)
                 state = trow["state"]
                 if verdict == "CHANGES_REQUESTED":
                     state = "needs_revision"
                 elif state not in ("approved", "closed"):
                     state = "waiting_approval"
                 _update(conn, "threads", "thread_id", str(thread_id),
-                        {"state": state, "must_preserve_json": _dumps(merged), "updated_at": now})
+                        {"state": state, "must_preserve_json": _dumps(preserve), "updated_at": now})
             row = conn.execute("SELECT * FROM external_reviews WHERE review_id=?", (rid,)).fetchone()
         return _review_dict(row)
 
@@ -535,7 +536,7 @@ class HubStore:
                 if trow is not None and trow["state"] == "waiting_approval":
                     remaining = _scalar(
                         conn, "SELECT COUNT(*) FROM approvals WHERE thread_id=? AND status='pending'", (thread_id,))
-                    if remaining == 0:
+                    if not approve or remaining == 0:
                         _update(conn, "threads", "thread_id", thread_id,
                                 {"state": "approved" if approve else "needs_revision", "updated_at": now})
         return self.get_approval(approval_id)

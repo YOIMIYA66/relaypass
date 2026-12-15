@@ -225,7 +225,7 @@ def repo_diff(
     root = _require_git_repo(cwd)
     safe_paths = _safe_paths(root, paths) if paths is not None else []
 
-    args = ["diff"]
+    args = ["diff", "--no-ext-diff", "--no-textconv"]
     if staged:
         args.append("--cached")
     if base_ref:
@@ -280,7 +280,13 @@ def repo_read(
                 "file_too_large",
                 f"File exceeds {MAX_READ_FILE_BYTES} bytes limit: {rel}",
             )
-        data = target.read_bytes()
+        with target.open("rb") as stream:
+            data = stream.read(MAX_READ_FILE_BYTES + 1)
+        if len(data) > MAX_READ_FILE_BYTES:
+            raise RelayError(
+                "file_too_large",
+                f"File exceeds {MAX_READ_FILE_BYTES} bytes limit: {rel}",
+            )
     except OSError as exc:
         raise RelayError("file_not_found", f"File is not readable: {rel}: {exc}") from exc
     if b"\x00" in data[:_BINARY_PROBE_BYTES]:

@@ -192,11 +192,20 @@ def _precheck_review_target(store: JobStore, hub: HubStore, job_id: str, thread_
         raise RelayError("job_terminal", f"Cannot record external review for terminal job state {state!r}")
     if state == "running":
         raise RelayError("job_running", "Cannot record external review while job is still running")
+    reviews = job.get("external_reviews")
+    if reviews is not None and not isinstance(reviews, list):
+        raise RelayError("invalid_args", "job external_reviews field is corrupt")
     if thread_id is not None:
         hub.get_thread(thread_id, include_details=False)
 
 
 def _run_review(store: JobStore, args: dict[str, Any], *, verdict: str) -> dict[str, Any]:
+    job_id = store.validate_job_id(args["job_id"])
+    with store.hold_job(job_id, op="external review"):
+        return _run_review_locked(store, args, verdict=verdict)
+
+
+def _run_review_locked(store: JobStore, args: dict[str, Any], *, verdict: str) -> dict[str, Any]:
     hub = _hub(store)
     job_id = args["job_id"]
     reviewer = _arg(args, "reviewer", "external")
@@ -221,6 +230,7 @@ def _run_review(store: JobStore, args: dict[str, Any], *, verdict: str) -> dict[
         body=normalized["body"],
         review_id=args.get("review_id"),
     )
+    normalized["must_preserve"] = record["must_preserve"]
     applied = apply_external_review_to_job(
         store,
         job_id=job_id,

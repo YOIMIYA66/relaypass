@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import sys
 import threading
 from collections.abc import Callable
@@ -99,6 +100,10 @@ class _McpThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     app: McpHttpServer
+
+
+class _McpIPv6HTTPServer(_McpThreadingHTTPServer):
+    address_family = socket.AF_INET6
 
 
 class _McpHttpHandler(BaseHTTPRequestHandler):
@@ -418,7 +423,8 @@ def create_mcp_http_server(
     if token is None and not cfg.allow_no_auth:
         token = secrets.token_urlsafe(32)
         token_generated = True
-    httpd = _McpThreadingHTTPServer((cfg.host, cfg.port), _McpHttpHandler)
+    server_cls = _McpIPv6HTTPServer if ":" in cfg.host else _McpThreadingHTTPServer
+    httpd = server_cls((cfg.host, cfg.port), _McpHttpHandler)
     server = McpHttpServer(mcp_server, cfg, httpd, token, token_generated)
     httpd.app = server
     return server

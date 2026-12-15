@@ -374,7 +374,8 @@ def _finding_block(title: str, entries: list[str], extra_class: str = "") -> str
 def _render_review_card(review: dict[str, Any], job: dict[str, Any] | None) -> str:
     verdict = _text(review.get("verdict")) or "PENDING"
     blocking = _string_list(review.get("blocking_findings"))
-    advisory = _string_list(review.get("findings"))
+    blocked = set(blocking)
+    advisory = [item for item in _string_list(review.get("findings")) if item not in blocked]
     meta = _meta_bits([
         ("thread", _text(review.get("thread_id"))), ("job", _text(review.get("job_id"))),
         ("reviewer", _text(review.get("reviewer"))), ("", _text(review.get("created_at"))),
