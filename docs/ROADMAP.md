@@ -123,7 +123,7 @@ An early internal read-only workbench prototype will run during `v1.9.0` to vali
 
 **Goal:** Deliver a genuinely high-craft, host-neutral **Gate-First Control Plane & Evidence-Driven Approval Workbench** (`relaypass ui`) that makes daily multi-agent web-plus-local workflows effortless to inspect, decide, and approve—while keeping zero runtime dependencies and 100% platform-terms compliance.
 
-Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and was exercised in a local browser. Phase 2 (Lineage and Telemetry) is the proposed completion of the four views; release verification remains separate from the Phase 1 evidence. See the [Workbench guide](WORKBENCH.md).
+Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemetry) completes the four views in `v2.0.0`. All four were exercised in a local browser. See the [Workbench guide](WORKBENCH.md).
 
 ### Positioning & Craft Principles
 
@@ -160,8 +160,8 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
 | Remote Web MCP over OpenAI Secure MCP Tunnel | Streamable HTTP over a private tunnel | `Real-client verified` | Repository status, bidirectional mailbox, and decision read/submit were exercised. This does not verify other tunnel providers or all remote mutation routes. |
 | Shared Collaboration Hub (`v1.9+`) | Local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` / `Real-client verified` | Mailbox and decision exchange exercised across local and Web MCP clients; see [Collaboration Hub](HUB.md). |
-| Local Workbench (target `v2.0.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally for Phase 1 | Inbox and Gate X-Ray exercised locally; Phase 2 Lineage/Telemetry release verification is separate. |
-| Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release proposal. |
+| Local Workbench (`v2.0.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | All four views exercised in a local browser; single-operator loopback use only. |
+| Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release. |
 
 ---
 

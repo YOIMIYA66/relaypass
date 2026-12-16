@@ -66,6 +66,6 @@ Send JSON objects to the POST routes; errors use `{"error":{"code":"…","messag
 
 ## Verification scope
 
-Phase 1's Inbox and Gate X-Ray were exercised in a real local browser for PR #53. Phase 2 adds the two read-only views and independent tests; its browser and full CI verification remain release acceptance checks. This does not assert that the proposed `2.0.0` package has been published.
+All four views were exercised in a real local browser against seeded state: Inbox and Gate X-Ray (PR #53), then Lineage and Telemetry, including secret redaction, filters, and the compact layout. Cross-platform CI (Ubuntu and Windows, Python 3.11 to 3.13) and the full local test suite passed for the release. This is local single-operator verification, not a multi-user or remote-exposure test.
 
 See the [Collaboration Hub](HUB.md) for the persisted state model and local approval lifecycle.
