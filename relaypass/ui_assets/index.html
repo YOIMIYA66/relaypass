@@ -24,6 +24,8 @@
       <nav class="row" aria-label="Workspace">
         <button id="inbox" aria-pressed="true">Inbox <span id="queueCount" class="count">0</span></button>
         <button id="xray" aria-pressed="false">Gate X-Ray <span id="jobCount" class="count">0</span></button>
+        <button id="lineage" aria-pressed="false">Lineage</button>
+        <button id="telemetry" aria-pressed="false">Telemetry</button>
       </nav>
       <div class="search row">
         <input id="filter" type="search" placeholder="Filter inbox" aria-label="Filter current view"
@@ -41,12 +43,26 @@
         </aside>
         <article id="detail" class="stack scroll" aria-label="Ticket details">Loading inbox…</article>
       </section>
-      <section id="inspector" aria-label="Gate X-Ray" hidden>
+      <section id="inspector" aria-label="Job inspector" hidden>
         <div class="row jobBar">
           <label for="jobs" class="eyebrow">Job</label>
           <select id="jobs"></select>
+          <button id="openXray" hidden>Open in Gate X-Ray</button>
         </div>
         <div id="report" class="stack"></div>
+        <section id="history" class="stack" aria-label="Cycle and rework lineage" hidden></section>
+      </section>
+      <section id="statistics" class="stack" aria-label="Grounded telemetry" hidden>
+        <div class="row">
+          <div class="row modes" id="windowDays" role="group" aria-label="Time window">
+            <button data-days="7" aria-pressed="false">7d</button>
+            <button data-days="30" aria-pressed="true">30d</button>
+            <button data-days="90" aria-pressed="false">90d</button>
+            <button data-days="all" aria-pressed="false">All</button>
+          </div>
+          <select id="backend" aria-label="Backend"><option value="">All backends</option></select>
+        </div>
+        <div id="metrics" class="stack"></div>
       </section>
     </main>
     <footer class="row muted">

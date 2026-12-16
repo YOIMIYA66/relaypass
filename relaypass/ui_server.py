@@ -17,6 +17,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from typing import Any, cast
+from urllib.parse import parse_qsl
 
 from .core import RelayError
 from .hub_store import HubStore
@@ -32,6 +33,7 @@ from .ui_api import (
     build_ui_thread,
     compute_state_revision,
 )
+from .ui_telemetry import build_job_lineage, build_ui_telemetry
 
 _LOOPBACK = {"127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1", "::1": "::1"}
 _TOKEN_CHARS = re.compile(r"[A-Za-z0-9._~-]{24,128}")
@@ -45,6 +47,7 @@ _HUB_ID = r"[A-Za-z0-9_.-]{1,120}"
 _JOB_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
 _THREAD_ROUTE = re.compile(rf"/api/threads/({_HUB_ID})")
 _XRAY_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/xray")
+_LINEAGE_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/lineage")
 _ACTION_ROUTE = re.compile(
     rf"/api/(approvals|decisions|jobs)/({_HUB_ID})/(approve|reject|resolve|apply|revert)"
 )
@@ -53,6 +56,8 @@ _ASSETS = {
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/assets/xray.js": ("xray.js", "text/javascript; charset=utf-8"),
+    "/assets/lineage.js": ("lineage.js", "text/javascript; charset=utf-8"),
+    "/assets/telemetry.js": ("telemetry.js", "text/javascript; charset=utf-8"),
 }
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -72,6 +77,23 @@ class _RequestError(Exception):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+def _telemetry_filters(query: str) -> tuple[int | None, str | None]:
+    windows: dict[str, int | None] = {"7": 7, "30": 30, "90": 90, "all": None}
+    if len(query) > 512:
+        raise _RequestError(400, "invalid_args", "Telemetry query is too long.")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=2)
+    except ValueError as exc:
+        raise _RequestError(400, "invalid_args", "Invalid telemetry query.") from exc
+    params = dict(pairs)
+    if len(params) != len(pairs) or params.keys() - {"days", "backend"}:
+        raise _RequestError(400, "invalid_args", "Unknown or repeated telemetry filter.")
+    days = params.get("days", "30")
+    if days not in windows:
+        raise _RequestError(400, "invalid_args", "days must be 7, 30, 90 or all.")
+    return windows[days], params.get("backend")
 
 
 def _string(data: dict[str, Any], key: str, *, required: bool = False) -> str:
@@ -273,7 +295,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
 
     def _serve_get(self) -> None:
         self._check_origin(mutation=False)
-        path = self.path.partition("?")[0]
+        path, _, query = self.path.partition("?")
         if path in _ASSETS:
             self._serve_asset(_ASSETS[path])
         elif path == "/api/health":
@@ -291,6 +313,13 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._json(200, build_ui_thread(self.app.store, self.app.hub, thread[1]))
         elif (job := _XRAY_ROUTE.fullmatch(path)) is not None:
             self._json(200, build_job_xray(self.app.store, self.app.hub, job[1]))
+        elif (lineage := _LINEAGE_ROUTE.fullmatch(path)) is not None:
+            if query:
+                raise _RequestError(400, "invalid_args", "Lineage does not accept filters.")
+            self._json(200, build_job_lineage(self.app.store, self.app.hub, lineage[1]))
+        elif path == "/api/telemetry":
+            days, backend = _telemetry_filters(query)
+            self._json(200, build_ui_telemetry(self.app.store, days=days, backend=backend))
         else:
             raise _RequestError(404, "not_found", "Unknown workbench route.")
 

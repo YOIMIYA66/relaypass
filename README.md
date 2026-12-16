@@ -302,6 +302,18 @@ Without `--once`, `relaypass watch` refreshes every second; tune `--interval`, `
 
 ---
 
+## Local Workbench
+
+Use a build that contains the workbench, and select the same state directory as your jobs and Hub session:
+
+```bash
+relaypass ui --state-dir ./state --open
+```
+
+The loopback UI shows the Decision & Approval Inbox, Gate X-Ray, Cycle & Rework Lineage, and Grounded Telemetry. It does not launch agents or expose the workbench to remote clients. Append `?mode=compact` for the narrow layout. See the [Workbench guide](docs/WORKBENCH.md) for setup, security, and API details.
+
+---
+
 ## MCP Server & Audit Reports
 
 Run the zero-dependency stdio MCP server to expose all 15 relaypass tools, including `relaypass_flow_run`, plus flow checkpoints at `relaypass://flow/<flow_id>`, `resources/list` / `resources/read` / `resources/templates/list`, three built-in prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:

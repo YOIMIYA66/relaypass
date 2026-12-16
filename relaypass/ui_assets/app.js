@@ -1,4 +1,6 @@
 import {el, button, clip, fold, list, renderXray} from "./xray.js";
+import {renderLineage} from "./lineage.js";
+import {makeTelemetry} from "./telemetry.js";
 
 const $ = id => document.getElementById(id);
 const media = matchMedia("(prefers-color-scheme: dark)");
@@ -23,6 +25,9 @@ applyTheme();
 let view = "inbox", selection = "", jobId = "", token = "", busy = false;
 let items = [], jobs = [], filtered = [], threads = new Map();
 let snapshotSeq = 0, reportSeq = 0, ticketStamp = "", xrayStamp = "", toastTimer;
+let lineageStamp = "", optionsStamp = "";
+const stats = makeTelemetry(api);
+const tabs = ["inbox", "xray", "lineage", "telemetry"];
 let pendingAction = null, fresh = false;
 const drafts = new Map();
 const diffView = {path: "", split: false};
@@ -266,65 +271,86 @@ function renderQueue() {
 
 async function showJob(id) {
   const seq = ++reportSeq;
-  const root = $("report");
+  const tab = view;
+  const history = tab === "lineage";
+  const root = $(history ? "history" : "report");
+  $("openXray").disabled = !id;
+  if (id !== jobId) diffView.path = xrayStamp = lineageStamp = "";
   if (!id) {
     jobId = xrayStamp = "";
     root.replaceChildren(el("p", "box empty", jobs.length ? "No matching jobs." : "No jobs recorded."));
     return;
   }
-  if (id !== jobId || !xrayStamp) {
-    diffView.path = xrayStamp = "";
-    root.replaceChildren(el("p", "box empty", "Loading gate evidence…"));
+  if (!(history ? lineageStamp : xrayStamp)) {
+    root.replaceChildren(el("p", "box empty", history ? "Loading job history…" : "Loading gate evidence…"));
   }
   jobId = $("jobs").value = id;
   try {
-    const job = await api(jobRoute(id) + "/xray");
-    if (seq !== reportSeq || view !== "xray") return;
+    const job = await api(jobRoute(id) + "/" + tab);
+    if (seq !== reportSeq || view !== tab) return;
     if (job.job_id !== id) throw new Error("Mismatched job response.");
     const stamp = JSON.stringify(job);
-    if (stamp !== xrayStamp) {
+    if (history) {
+      if (stamp !== lineageStamp) renderLineage(root, job);
+      lineageStamp = stamp;
+    } else if (stamp !== xrayStamp) {
       if ($("confirm").open) $("confirm").close();
       renderXray(root, job, diffView, confirmJob);
       xrayStamp = stamp;
     }
   } catch (error) {
-    if (seq !== reportSeq) return;
-    xrayStamp = "";
+    if (seq !== reportSeq || tab !== view) return;
+    if (history) lineageStamp = "";
+    else xrayStamp = "";
     if ($("confirm").open) $("confirm").close();
     root.replaceChildren(el("p", "banner bad", error.message));
   }
 }
 
-function render() {
+function render(localFilter = false) {
   const q = $("filter").value.trim().toLowerCase();
   const matches = values => !q || values.join(" ").toLowerCase().includes(q);
   if (view === "inbox") {
     filtered = items.filter(t => matches([t.id, t.title, t.kind, t.action, t.thread_id, t.job_id, t.requested_by]));
     renderQueue();
+  } else if (view === "telemetry") {
+    if (localFilter) stats.filter(q);
+    else stats.refresh();
   } else {
     filtered = jobs.filter(j => matches([j.job_id, j.state, j.backend]));
     const select = $("jobs");
-    select.replaceChildren();
-    for (const job of filtered) select.add(new Option(job.job_id + " · " + job.state, job.job_id));
+    const options = JSON.stringify(filtered.map(job => [job.job_id, job.state]));
+    if (options !== optionsStamp) {
+      optionsStamp = options;
+      select.replaceChildren();
+      for (const job of filtered) select.add(new Option(job.job_id + " · " + job.state, job.job_id));
+    }
     select.disabled = !filtered.length;
     const id = filtered.find(j => j.job_id === jobId)?.job_id || filtered[0]?.job_id;
     if (id !== jobId && $("confirm").open) $("confirm").close();
-    showJob(id);
+    if (localFilter && id === jobId) select.value = id;
+    else showJob(id);
   }
 }
 
 function switchView(next, requestedJob = "") {
   if (busy) return;
+  ++reportSeq;
+  stats.pause();
   view = next;
   if (requestedJob) {
+    if (jobId !== requestedJob) diffView.path = lineageStamp = "";
     jobId = requestedJob;
     xrayStamp = "";
   }
   $("filter").value = "";
-  $("filter").placeholder = view === "inbox" ? "Filter inbox" : "Filter jobs";
+  $("filter").placeholder = view === "inbox" ? "Filter inbox" : view === "telemetry" ? "Filter backend rows" : "Filter jobs";
   $("queue").hidden = view !== "inbox";
-  $("inspector").hidden = view !== "xray";
-  for (const id of ["inbox", "xray"]) $(id).setAttribute("aria-pressed", String(id === view));
+  $("inspector").hidden = view !== "xray" && view !== "lineage";
+  $("history").hidden = $("openXray").hidden = view !== "lineage";
+  $("report").hidden = view !== "xray";
+  $("statistics").hidden = view !== "telemetry";
+  for (const id of tabs) $(id).setAttribute("aria-pressed", String(id === view));
   render();
 }
 
@@ -360,10 +386,11 @@ async function refresh() {
 }
 
 function navigate(step) {
+  if (view === "telemetry") return stats.move(step);
   if (!filtered.length) return;
   const current = filtered.findIndex(t => view === "inbox" ? selected(t) : t.job_id === jobId);
   const index = Math.max(0, Math.min(filtered.length - 1, current + step));
-  if (view === "xray") showJob(filtered[index].job_id);
+  if (view === "xray" || view === "lineage") showJob(filtered[index].job_id);
   else {
     const card = $("tickets").children[index];
     card.click();
@@ -391,14 +418,14 @@ document.addEventListener("keydown", event => {
     $(k === "a" ? "approve" : "reject")?.focus();
   }
 });
-$("filter").oninput = render;
+$("filter").oninput = () => render(true);
 $("filter").onkeydown = event => {
   if (event.key === "Enter") $("filter").blur();
 };
 $("jobs").onchange = () => showJob($("jobs").value);
 $("refresh").onclick = refresh;
-$("inbox").onclick = () => switchView("inbox");
-$("xray").onclick = () => switchView("xray");
+for (const tab of tabs) $(tab).addEventListener("click", () => switchView(tab));
+$("openXray").addEventListener("click", () => switchView("xray"));
 
 let refreshTimer;
 function scheduleSync() {

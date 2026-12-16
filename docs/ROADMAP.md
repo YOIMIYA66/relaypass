@@ -16,9 +16,9 @@ Every planned feature must preserve relaypass's core invariants:
 - **Fail-closed server-side gates:** Safety invariants (workspace boundaries, allow/deny globs, secret blocking, commit prohibition, worktree isolation, and approval gates) are always enforced mechanically by relaypass, never delegated to prompt instructions.
 - **Focused adapter scope:** Keep the official built-in CLI adapter roster frozen at the current 11 adapters unless a major ecosystem gap arises. Prioritize collaboration reliability, task recovery, rework efficiency, and approval UX over adding more adapters.
 
-## Current Baseline (`v1.7.1`)
+## Historical Baseline (`v1.7.1`)
 
-relaypass already provides the local execution, safety-gate, and stdio MCP foundation:
+At this milestone, relaypass provided the local execution, safety-gate, and stdio MCP foundation:
 
 - 11 official local CLI adapters (including sandboxed headless `agy`, `claude`, `codex`, `opencode`, `qoder`, etc.) plus plugin entry points.
 - Mechanical safety gates (`allow`/`deny` globs, `forbid_commit`, `--worktree` / smart `worktree_mode` and default-branch protection, `--block-secrets`, `--max-files-changed`, `--max-diff-lines`, security-key `.git/config` drift checks, `--audit-log-unchanged`, and one-click `revert`).
@@ -27,11 +27,11 @@ relaypass already provides the local execution, safety-gate, and stdio MCP found
 
 ### Gaps for Remote Web ↔ Local Agent Collaboration
 
-Three concrete architectural gaps remain before a remote web MCP client (for example, ChatGPT Web acting as architect/reviewer) and local agents (for example, Antigravity `agy` or Codex acting as implementer/tester) can collaborate smoothly end to end:
+Three gaps motivated the subsequent `v1.8` and `v1.9` milestones before a remote web MCP client (for example, ChatGPT Web acting as architect/reviewer) and local agents (for example, Antigravity `agy` or Codex acting as implementer/tester) can collaborate smoothly end to end:
 
-1. **Remote MCP transport and caller isolation:** `relaypass mcp` is currently `stdio`-only and assumes a trusted local host, allowing arbitrary `cwd` and `verify_cmds`. Remote web callers require Streamable HTTP transport, constant-time Bearer authentication, and strict server-side workspace/capability locks.
-2. **Remote HTTP call timeouts:** `relaypass_start` and `relaypass_cycle` currently block synchronously for the full duration of a worker/review cycle (often 2–10 minutes), which exceeds typical remote web MCP tool-call timeouts (30–120 seconds).
-3. **Shared bidirectional collaboration hub:** relaypass is currently one-way (`Coordinator -> Worker`). Bidirectional collaboration needs a shared local state hub where remote web clients and local stdio/HTTP agents exchange threads, bounded context packets, architecture decision tickets, artifacts, and external review verdicts.
+1. **Remote MCP transport and caller isolation:** `relaypass mcp` was `stdio`-only and assumes a trusted local host, allowing arbitrary `cwd` and `verify_cmds`. Remote web callers require Streamable HTTP transport, constant-time Bearer authentication, and strict server-side workspace/capability locks.
+2. **Remote HTTP call timeouts:** `relaypass_start` and `relaypass_cycle` originally blocked synchronously for the full duration of a worker/review cycle (often 2–10 minutes), which exceeds typical remote web MCP tool-call timeouts (30–120 seconds).
+3. **Shared bidirectional collaboration hub:** The workflow was initially one-way (`Coordinator -> Worker`). Bidirectional collaboration needs a shared local state hub where remote web clients and local stdio/HTTP agents exchange threads, bounded context packets, architecture decision tickets, artifacts, and external review verdicts.
 
 ---
 
@@ -123,24 +123,26 @@ An early internal read-only workbench prototype will run during `v1.9.0` to vali
 
 **Goal:** Deliver a genuinely high-craft, host-neutral **Gate-First Control Plane & Evidence-Driven Approval Workbench** (`relaypass ui`) that makes daily multi-agent web-plus-local workflows effortless to inspect, decide, and approve—while keeping zero runtime dependencies and 100% platform-terms compliance.
 
+Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemetry) completes the four views in `v2.0.0`. All four were exercised in a local browser. See the [Workbench guide](WORKBENCH.md).
+
 ### Positioning & Craft Principles
 
 - **Differentiated by relaypass's core moat (not another chat wrapper or generic Kanban board):** Rather than duplicating terminal chat shells or general task launchers, `relaypass ui` focuses on what only relaypass enforces mechanically—safety-gate evidence, cross-agent blind-review rework lineage, and Web ⇄ Local decision/approval handoffs.
-- **Zero runtime dependencies != barebones UI:** The backend uses pure Python stdlib (`http.server` + SSE) bound strictly to `127.0.0.1`; the frontend ships as self-contained offline assets packaged in the wheel using modern native CSS (custom properties, light/dark themes, container queries, precision typography), modular vanilla ES, crisp SVG visualizations, and keyboard-first navigation (`Cmd/Ctrl+K`, `J`/`K`, `A`/`R`)—zero runtime Node/npm/pip/CDN dependencies.
-- **100% host-neutral delivery:** The primary surface is the standalone local web workbench (`relaypass ui`) with responsive wide and compact (`?mode=compact`) layouts that work identically across every OS, browser, and CLI/IDE host without host-specific glue in relaypass core.
+- **Zero runtime dependencies != barebones UI:** The backend uses pure Python stdlib (`http.server` + SSE) bound strictly to loopback (`127.0.0.1` by default, or `::1`); the frontend ships as self-contained offline assets packaged in the wheel using modern native CSS (custom properties, light/dark themes, container queries, precision typography), modular vanilla ES, crisp SVG visualizations, and keyboard-first navigation (`Cmd/Ctrl+K`, `J`/`K`, `A`/`R`)—zero runtime Node/npm/pip/CDN dependencies.
+- **100% host-neutral delivery:** The primary surface is the standalone local web workbench (`relaypass ui`) with responsive wide and compact (`?mode=compact`) layouts that use the same local HTTP interface without host-specific glue in relaypass core.
 
 ### Deliverables
 
 1. **Gate-First Approval Workbench (`relaypass ui`) — Four Differentiated Core Views**
-   - **Gate X-Ray Diff Inspector (P0):** Split/unified diff view overlaid directly with mechanical gate evidence—per-file `allow_globs`/`deny_globs` ownership badges, out-of-scope violation locks, `--block-secrets` redacted finding highlights, `.git/config` security-key drift alerts, multi-worktree patch overlap warnings, and one-click `Apply` / `Revert`.
+   - **Gate X-Ray Diff Inspector (P0):** Split/unified diff view overlaid directly with mechanical gate evidence—per-file `allow_globs`/`deny_globs` ownership badges, out-of-scope violation locks, `--block-secrets` redacted finding highlights, `.git/config` security-key drift alerts, multi-worktree patch overlap warnings, and explicit confirmation for `Apply` / `Revert`.
    - **Web ⇄ Local Decision & Approval Inbox (P0):** Priority inbox pinning `WAITING_DECISION` (awaiting remote architect input) and `WAITING_APPROVAL` (awaiting local human authorization) tickets, showing bounded `<50 KB` context packets, key diff excerpts, one-click local `Approve` / `Reject`, and one-click short handoff prompt copy.
    - **Cycle & Rework Lineage (P1):** Structured timeline tracing each run from `Worker R1 -> Mechanical Gates -> Blind Review (Blocking vs. Advisory) -> Incremental Fix Diff -> Warm Re-review -> PASS`, surfacing blocking findings and anti-goalpost-shifting contracts without sifting through raw logs.
-   - **Grounded Telemetry (P2):** Visual analytics backed directly by `relaypass stats`—first-pass rate, average rework rounds, gate rejection breakdown, and per-backend latency/cost trends.
+   - **Grounded Telemetry (P2):** Visual analytics backed directly by `relaypass stats`: gate-pass and rework rates, top recorded violations, and per-backend latency and cost aggregates. The first-pass rate is unavailable when the upstream data does not provide it.
 2. **Compliant Half-Automated Wake-Up Flow**
    - When a local agent enters `WAITING_DECISION` or `WAITING_APPROVAL`, optionally emit an OS desktop notification and a one-line handoff prompt (e.g., `Process pending relaypass ticket #t-...`).
    - Pasting that short prompt into the web client triggers one official user-initiated turn; the web client then pulls all context, diffs, and artifacts automatically through MCP and writes back its decision or review.
-3. **Decoupled Local Read/Approve API & Optional Standard MCP Apps (`SEP-1865`) Surface**
-   - Expose a clean loopback JSON + SSE API cleanly decoupled from UI presentation so the same responsive views work in a full browser tab, a docked compact browser strip, or—optionally—via the open **MCP Apps (`SEP-1865`, `ui://`)** standard inside any compliant MCP host without touching or patching host client binaries.
+3. **Decoupled Local Read/Approve API**
+   - Expose a loopback JSON + SSE API independently of the wide and compact presentations. Embedded MCP Apps (`SEP-1865`, `ui://`) are not yet available; that is a separate follow-up.
 
 ### Definition of Done (`v2.0.0`)
 
@@ -156,9 +158,10 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | :--- | :--- | :--- | :--- |
 | Local CLI/IDE stdio MCP hosts (e.g., Claude Desktop, Cursor, generic stdio clients) | stdio (`2025-03-26` / `2024-11-05`) | `Implemented` / `Real-client verified` | Local trusted-host surface |
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
-| Remote Web MCP clients via private tunnel (e.g., ChatGPT Web over OpenAI Secure MCP Tunnel or Cloudflare Named Tunnel) | Streamable HTTP over user-owned tunnel | `Protocol support` / `Experimental` | Pending real remote client end-to-end verification |
-| Multi-agent shared collaboration hub (`v1.9.0`) | Shared local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` | Covered by offline and two-client HTTP+stdio integration tests (see [Collaboration Hub](HUB.md)) |
-| Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned optional surface in `v2.0.0` |
+| Remote Web MCP over OpenAI Secure MCP Tunnel | Streamable HTTP over a private tunnel | `Real-client verified` | Repository status, bidirectional mailbox, and decision read/submit were exercised. This does not verify other tunnel providers or all remote mutation routes. |
+| Shared Collaboration Hub (`v1.9+`) | Local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` / `Real-client verified` | Mailbox and decision exchange exercised across local and Web MCP clients; see [Collaboration Hub](HUB.md). |
+| Local Workbench (`v2.0.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | All four views exercised in a local browser; single-operator loopback use only. |
+| Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release. |
 
 ---
 

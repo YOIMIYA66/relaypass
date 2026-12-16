@@ -4,6 +4,14 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-16 — Gate-First Local Workbench
+
+### Added
+
+- **Gate-First Local Workbench (Phase 1):** `relaypass ui` serves the offline Decision & Approval Inbox and Gate X-Ray Diff Inspector. The workbench preserves JobStore and HubStore ownership, requires explicit confirmation for Apply/Revert, and keeps its JSON/SSE interface on loopback.
+- **Cycle & Rework Lineage and Grounded Telemetry (Phase 2):** See recorded rounds, warm re-reviews, blocking/advisory findings, and cumulative `must_preserve` constraints. Telemetry uses `collect_stats` with date-window and backend filters; unrecorded values remain unavailable.
+- **Workbench guide and regression coverage:** Documents local startup, security, and the read-only Lineage and Telemetry routes; adds synthetic state and HTTP coverage. Embedded MCP Apps remain out of scope.
+
 ## [1.9.2] - 2026-12-15 — Audit Hardening for Async MCP, IPv6 HTTP Binding, Repo Diff/Read Safety & Hub Consistency
 
 ### Fixed
