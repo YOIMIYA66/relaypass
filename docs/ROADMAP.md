@@ -4,7 +4,7 @@ relaypass — A local-first control plane for coding agents.
 
 Delegate work across coding CLIs, coordinate decisions, verify changes, and approve results with evidence.
 
-This document tracks the planned architecture and release milestones beyond `v1.7.1`. Milestones represent design intent and sequencing rather than fixed release dates; scope may adjust as upstream engineering priorities evolve.
+This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0` and `v2.2.0` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
 
 ## Design Guardrails
 
@@ -41,7 +41,7 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
 
 ---
 
-## Phase 1 — `v1.8.0`: Remote MCP Transport, Caller Safety Locks & Async Dispatch
+## Phase 1 — `v1.8.0` (Shipped): Remote MCP Transport, Caller Safety Locks & Async Dispatch
 
 **Goal:** Let any MCP-capable remote web client safely inspect authorized local projects and delegate long-running gated jobs to local agents (`agy`, `codex`, `claude`, etc.) without exposing a full-privilege shell or hitting HTTP timeouts.
 
@@ -72,7 +72,7 @@ With `v1.7.1` and follow-up worktree/default-branch protection refinements lande
 
 ---
 
-## Phase 2 — `v1.9.0`: Shared Multi-Agent Collaboration Hub & External Reviewer Loop
+## Phase 2 — `v1.9.0` (Shipped): Shared Multi-Agent Collaboration Hub & External Reviewer Loop
 
 **Goal:** Enable true bidirectional collaboration where a remote web client (architect/reviewer) and local CLI/IDE agents (implementers/testers) share one local-first task, decision, artifact, and review hub on the same `--state-dir`.
 
@@ -119,7 +119,7 @@ An early internal read-only workbench prototype will run during `v1.9.0` to vali
 
 ---
 
-## Phase 3 — `v2.0.0`: Gate-First Local Workbench & Compliant Human-in-the-Loop Wake-Up
+## Phase 3 — `v2.0.0` (Shipped): Gate-First Local Workbench & Compliant Human-in-the-Loop Wake-Up
 
 **Goal:** Deliver a genuinely high-craft, host-neutral **Gate-First Control Plane & Evidence-Driven Approval Workbench** (`relaypass ui`) that makes daily multi-agent web-plus-local workflows effortless to inspect, decide, and approve—while keeping zero runtime dependencies and 100% platform-terms compliance.
 
@@ -150,6 +150,22 @@ Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemet
 
 ---
 
+## Follow-Up Releases (`v2.1.0`–`v2.2.0`, Shipped)
+
+- **`v2.1.0` (Shipped):** Native `relaypass tunnel` management (`init`, `supervise`, `status`, `restart`, `roots`, `add-root`, `remove-root`) with Windows DPAPI credential storage, `--allowed-roots-file`, and dynamic-root MCP startup, plus `v1.9.x` audit hardening.
+- **`v2.2.0` (Shipped):** Immutable SHA-256 Hub artifacts (`relaypass_artifact_put/get/list`), thread lifecycle/search (`relaypass_thread_update`, `--query`, `--include-archived`), `relaypass tunnel doctor` & `--apply-restart`, authenticated Workbench Hub APIs, and the componentized bilingual (`中文 / EN`) **Frosted Acrylic Dock** WebUI under `web/` compiled offline into `relaypass/ui_assets/` with strict `style-src 'self'` CSP compliance (zero runtime dependencies, zero CDN assets).
+
+## Next Priorities (Post-`v2.2.0`, Candidate Scope)
+
+With the remote MCP, shared collaboration hub, and local workbench foundation shipped, the focus shifts to real-world reliability and high-leverage differentiation rather than broad surface expansion:
+
+- **Operational hardening & dogfooding:** Exercise native `relaypass tunnel` + Workbench + Web ⇄ Local collaboration workflows end to end on real tasks, closing edge cases uncovered in daily use before adding new subsystems.
+- **Inline diff annotations for rework (`Gate X-Ray`):** Allow clicking diff lines in the Workbench to attach targeted review notes and feed them directly back into a blocking-only rework cycle.
+- **Embedded MCP Apps (`SEP-1865`, `ui://`):** Re-evaluate once host client support stabilizes.
+- **Keep adapter roster disciplined:** Remain focused on collaboration quality, recovery, and approval UX; treat additional official headless CLIs as optional/community-driven adapters rather than core churn.
+
+---
+
 ## Client & Transport Compatibility Matrix
 
 Verification tiers are explicit and honest: **Protocol support** (the wiring exists on paper/spec), **Implemented** (code and offline tests exist), **Real-client verified** (exercised end-to-end against a real client), **Experimental** (usable but pending broader validation), and **Not yet available**. Roadmap intent is never treated as real-client compatibility proof.
@@ -160,7 +176,7 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
 | Remote Web MCP over OpenAI Secure MCP Tunnel | Streamable HTTP over a private tunnel | `Real-client verified` | Repository status, bidirectional mailbox, and decision read/submit were exercised. This does not verify other tunnel providers or all remote mutation routes. |
 | Shared Collaboration Hub (`v1.9+`) | Local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` / `Real-client verified` | Mailbox and decision exchange exercised across local and Web MCP clients; see [Collaboration Hub](HUB.md). |
-| Local Workbench (`v2.0.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | All four views exercised in a local browser; single-operator loopback use only. |
+| Local Workbench (`v2.0.0`–`v2.2.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts, Inbox, Gate X-Ray, Lineage, Telemetry), bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
 | Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release. |
 
 ---
