@@ -488,6 +488,8 @@ def _check_value(tool: str, key: str, value: Any, kind: str, extra: dict[str, An
     if "maximum" in extra:
         valid = valid and value <= extra["maximum"]
     if not valid:
+        if tool.startswith("relaypass_artifact_"):
+            raise RelayError("invalid_args", f"{tool}: invalid {key}")
         raise RelayError("invalid_args", f"{tool}: argument {key!r} must be {kind}{_expectation(kind, extra)} (got {value!r})")
 
 
@@ -513,6 +515,8 @@ def validate_arguments(name: str, arguments: dict[str, Any] | None) -> dict[str,
     out: dict[str, Any] = {}
     for key, value in arguments.items():
         if key not in properties:
+            if name.startswith("relaypass_artifact_"):
+                raise RelayError("invalid_args", "Unknown artifact argument")
             raise RelayError("invalid_args", f"{name}: unknown argument {key!r}; expected one of {sorted(properties)}")
         kind, _text, extra = _split(properties[key])
         if value is None:

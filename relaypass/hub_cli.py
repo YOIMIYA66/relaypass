@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import RelayError, utc_now
+from .hub_artifacts import write_verified
 from .hub_store import APPROVAL_STATES, COLLAB_STATES, DECISION_STATES, HubStore
 from .hub_workbench import normalize_workbench_snapshot, render_workbench_html
 from .store import JobStore
@@ -166,6 +167,20 @@ def add_hub_subparsers(
 
     p_threads = hub_sub.add_parser("threads", help="List collaboration threads with linked execution state")
     _attach(p_threads)
+    p_threads.add_argument("--query")
+    p_threads.add_argument("--cwd", dest="thread_cwd")
+    p_threads.add_argument("--include-archived", action="store_true")
+    for action in ("thread-close", "thread-archive", "artifacts", "artifact-get"):
+        reader = hub_sub.add_parser(action)
+        _attach(reader)
+        reader.add_argument("artifact_id" if action == "artifact-get" else "thread_id")
+        if action == "thread-archive":
+            reader.add_argument("--unarchive", action="store_true")
+        if action == "artifact-get":
+            reader.add_argument("--out", type=Path)
+        if action == "artifacts":
+            reader.add_argument("--limit", type=int, default=100)
+            reader.add_argument("--offset", type=int, default=0)
     p_threads.add_argument("--state", choices=tuple(sorted(COLLAB_STATES)), default=None)
     p_threads.add_argument("--job-id", dest="job_id", default=None)
     p_threads.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
@@ -260,8 +275,23 @@ def run_hub_command(args: argparse.Namespace, store: JobStore) -> tuple[int, dic
     hub_cmd = getattr(args, "hub_cmd", None)
     if hub_cmd == "status":
         return 0, {"ok": True, **hub.summary()}
+    if hub_cmd == "thread-close":
+        return 0, hub.update_thread(args.thread_id, state="closed")
+    if hub_cmd == "thread-archive":
+        return 0, hub.update_thread(args.thread_id, archived=not args.unarchive)
+    if hub_cmd == "artifacts":
+        rows = hub.list_artifacts(args.thread_id, limit=args.limit, offset=args.offset)
+        return 0, {"artifacts": rows, "count": len(rows)}
+    if hub_cmd == "artifact-get":
+        if args.out is None:
+            return 0, hub.get_artifact(args.artifact_id)
+        metadata, data = hub.read_artifact(args.artifact_id)
+        write_verified(args.out.expanduser(), data, metadata["sha256"])
+        return 0, dict(metadata, sha256_verified=True, written=True)
     if hub_cmd == "threads":
         items = hub.list_threads(
+            query=getattr(args, "query", None), cwd=getattr(args, "thread_cwd", None),
+            include_archived=getattr(args, "include_archived", False),
             state=getattr(args, "state", None),
             job_id=getattr(args, "job_id", None),
             limit=getattr(args, "limit", DEFAULT_LIMIT),

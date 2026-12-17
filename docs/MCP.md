@@ -94,7 +94,7 @@ non-default slot budget or a named configuration profile.
 | --- | --- |
 | `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, `capabilities.prompts.listChanged = false`, and `serverInfo` with the server name and relaypass version. |
 | `ping` | Returns an empty result. |
-| `tools/list` | Returns the 36 tool definitions with their JSON Schema `inputSchema`. |
+| `tools/list` | Returns the 40 tool definitions with their JSON Schema `inputSchema`. |
 | `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. A valid `params._meta.progressToken` opts into real-time `notifications/progress` messages. |
 | `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` and up to 25 recent flow checkpoints as `relaypass://flow/<flow_id>` resources (`application/json`). |
 | `resources/templates/list` | Advertises the `relaypass://job/{job_id}`, `relaypass://job/{job_id}/report`, and `relaypass://flow/{flow_id}` URI templates. |
@@ -123,7 +123,7 @@ framing; the transport loop keeps running.
 
 ## Tools
 
-`tools/list` returns these 36 tools. Arguments marked **required** must be supplied; every other argument is optional
+`tools/list` returns these 40 tools. Arguments marked **required** must be supplied; every other argument is optional
 and falls back to the listed default. Model overrides are passed straight through to the backend CLI, so use whatever
 model identifier that CLI accepts (written as `<model>` below).
 
@@ -153,7 +153,11 @@ model identifier that CLI accepts (written as `<model>` below).
 | `relaypass_stats` | – | `days`, `backend` | Summarize local job latency, gate pass/rework rates, and spend telemetry from the JobStore. |
 | `relaypass_validate` | `path` | `target` (`auto`/`config`/`flow`/`job`, default `auto`), `strict` (default `false`) | Validate a config, flow, or job file against schema and semantic rules. |
 | `relaypass_thread_create` | `title` | `goal`, `cwd`, `job_id`, `created_by`, `state`, `must_preserve`, `thread_id` | Create a persistent multi-agent collaboration thread in the local SQLite WAL hub. |
-| `relaypass_thread_list` | – | `state`, `job_id`, `cwd`, `limit` (default `50`, max `200`) | List collaboration threads filtered by collaboration state, linked job, or working directory. |
+| `relaypass_artifact_put` | `thread_id`, `name`, `content` | `encoding`, `kind`, `mime_type`, `summary`, `created_by`, `metadata`, `expected_sha256`, `idempotency_key`, `part_index`, `total_parts` | Store a verified deliverable. See [multipart uploads](HUB.md#verified-artifacts). |
+| `relaypass_artifact_get` | `artifact_id` | `offset`, `max_chars` | Read up to 100,000 characters after full integrity verification. |
+| `relaypass_artifact_list` | `thread_id` | `offset`, `limit` | List published metadata, newest first. |
+| `relaypass_thread_update` | `thread_id` | `state`, `archived`, `title`, `goal`, `actor` | Edit properties or archive a thread without discarding history. |
+| `relaypass_thread_list` | – | `state`, `job_id`, `cwd`, `query`, `include_archived`, `limit` (default `50`, max `200`) | List collaboration threads filtered by collaboration state, linked job, or working directory. |
 | `relaypass_thread_get` | `thread_id` | `include_details` (default `true`) | Inspect a collaboration thread alongside its linked `JobStore` execution state, count fields, and decision/review details. |
 | `relaypass_post_message` | `thread_id`, `sender`, `body` | `role`, `kind`, `recipient`, `artifact_refs`, `idempotency_key` | Post a bounded, role-tagged, idempotent message to a collaboration thread. |
 | `relaypass_inbox` | – | `thread_id`, `recipient`, `role`, `cursor` (default `0`), `limit` (default `50`, max `200`) | Poll cursor-paginated agent mailbox messages across a thread or the entire hub. |

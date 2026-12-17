@@ -40,6 +40,10 @@ EXPECTED_TOOLS = {
     "relaypass_stats",
     "relaypass_validate",
     "relaypass_thread_create",
+    "relaypass_artifact_put",
+    "relaypass_artifact_get",
+    "relaypass_artifact_list",
+    "relaypass_thread_update",
     "relaypass_thread_list",
     "relaypass_thread_get",
     "relaypass_post_message",
@@ -224,7 +228,7 @@ def test_unknown_tool_is_a_jsonrpc_invalid_params_error():
 def test_tools_list_declares_all_fifteen_valid_schemas():
     tools = RelaypassMcpServer().handle_message(_request("tools/list"))["result"]["tools"]
     assert {tool["name"] for tool in tools} == EXPECTED_TOOLS
-    assert len(tools) == 36
+    assert len(tools) == 40
     for tool in tools:
         assert isinstance(tool["description"], str) and tool["description"]
         schema = tool["inputSchema"]
@@ -594,7 +598,7 @@ def test_serve_stdio_content_length_framing_matches_utf8_byte_counts():
     responses = _parse_frames(raw)
     assert [response.get("id") for response in responses] == ["framed", 2, None]
     assert responses[0]["result"]["serverInfo"]["name"] == "中继-测试"
-    assert len(responses[1]["result"]["tools"]) == 36
+    assert len(responses[1]["result"]["tools"]) == 40
     assert responses[2]["error"]["code"] == -32700
 
 

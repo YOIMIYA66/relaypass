@@ -22,19 +22,20 @@ from .hub_store import (
     HubStore,
 )
 from .hub_workbench import build_handoff_prompt
+from .mcp_hub_artifacts import READ_TOOLS, WRITE_TOOLS, artifact_specs
 from .store import JobStore
 
 Property = tuple[Any, ...]
 ToolSpec = tuple[str, str, dict[str, Property], tuple[str, ...], Callable[..., dict[str, Any]]]
 
-HUB_READ_ONLY_TOOLS = frozenset({
+HUB_READ_ONLY_TOOLS = READ_TOOLS | frozenset({
     "relaypass_thread_list",
     "relaypass_thread_get",
     "relaypass_inbox",
     "relaypass_approvals",
     "relaypass_decisions",
 })
-HUB_TOOL_NAMES: frozenset[str] = frozenset({
+HUB_TOOL_NAMES: frozenset[str] = READ_TOOLS | WRITE_TOOLS | frozenset({
     "relaypass_thread_create",
     "relaypass_thread_list",
     "relaypass_thread_get",
@@ -86,7 +87,8 @@ def _thread_list(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     threads = _hub(store).list_threads(
         state=args.get("state"),
         job_id=args.get("job_id"),
-        cwd=args.get("cwd"),
+        cwd=args.get("cwd"), query=args.get("query"),
+        include_archived=_arg(args, "include_archived", False),
         limit=_arg(args, "limit", 50),
     )
     return {"threads": threads, "count": len(threads)}
@@ -378,6 +380,8 @@ def _thread_tool_specs() -> tuple[ToolSpec, ...]:
                 "state": ("string", "Optional collaboration state filter.", {"enum": _COLLAB_STATE_ENUM}),
                 "job_id": ("string", "Optional linked job identifier filter."),
                 "cwd": ("string", "Optional working directory filter."),
+                "query": ("string", "Literal substring of title, goal, ID, path or messages."),
+                "include_archived": ("boolean", "Include hidden threads.", {"default": False}),
                 "limit": (
                     "integer",
                     "Maximum threads to return.",
@@ -594,4 +598,5 @@ def build_hub_tool_specs() -> tuple[ToolSpec, ...]:
         + _decision_tool_specs()
         + _review_tool_specs()
         + _reservation_tool_specs()
+        + artifact_specs()
     )
