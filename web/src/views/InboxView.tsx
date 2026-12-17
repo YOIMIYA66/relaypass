@@ -170,7 +170,7 @@ export function InboxView({
                   </Badge>
                 )}
               </div>
-              <h2 className="wrap-anywhere mt-2 text-base font-semibold text-[var(--ink-primary)]">{selected.title}</h2>
+              <h2 className="wrap-anywhere mt-2 text-[17px] font-semibold text-[var(--ink-primary)]">{selected.title}</h2>
               <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[var(--ink-muted)]">
                 <span className="wrap-anywhere">{selected.id}</span>
                 <span>· {selected.requested_by}</span>
@@ -201,7 +201,7 @@ export function InboxView({
             {selected.context_packet && (
               <div className="space-y-1.5">
                 <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">{t("contextPacket")}</h3>
-                <pre className="acrylic-inset wrap-anywhere rounded-xl p-3 font-sans text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
+                <pre className="acrylic-inset wrap-anywhere rounded-xl p-3.5 font-sans text-[13.5px] leading-[1.7] text-[var(--ink-primary)] whitespace-pre-wrap">
                   {selected.context_packet}
                 </pre>
               </div>
@@ -232,7 +232,7 @@ export function InboxView({
                   <div className="space-y-1.5">
                     <label
                       htmlFor={`${formUid}-note`}
-                      className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="flex items-center justify-between text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       <span>{t("fieldNoteLabel")}</span>
                       <span className="text-[10px] font-normal text-[var(--ink-muted)]">{t("optionalTag")}</span>
@@ -243,7 +243,7 @@ export function InboxView({
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
                       placeholder={t("notePlaceholder")}
-                      className="input-acrylic textarea-acrylic scroller w-full rounded-xl px-3 py-2 text-xs"
+                      className="input-acrylic textarea-acrylic scroller w-full rounded-xl px-3 py-2 text-[13px]"
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -286,7 +286,7 @@ export function InboxView({
                   <div className="space-y-1.5">
                     <label
                       htmlFor={`${formUid}-decision`}
-                      className="block text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="block text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       {t("fieldDecisionLabel")}
                     </label>
@@ -316,13 +316,13 @@ export function InboxView({
                       value={decisionText}
                       onChange={(e) => setDecisionText(e.target.value)}
                       placeholder={t("decisionPlaceholder")}
-                      className="input-acrylic w-full rounded-xl px-3 py-2 text-xs"
+                      className="input-acrylic w-full rounded-xl px-3 py-2 text-[13px]"
                     />
                   </div>
                   <div className="space-y-1.5">
                     <label
                       htmlFor={`${formUid}-rationale`}
-                      className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="flex items-center justify-between text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       <span>{t("fieldRationaleLabel")}</span>
                       <span className="text-[10px] font-normal text-[var(--ink-muted)]">{t("optionalTag")}</span>
@@ -333,13 +333,13 @@ export function InboxView({
                       value={rationale}
                       onChange={(e) => setRationale(e.target.value)}
                       placeholder={t("rationalePlaceholder")}
-                      className="input-acrylic textarea-acrylic textarea-acrylic-sm scroller w-full rounded-xl px-3 py-2 text-xs"
+                      className="input-acrylic textarea-acrylic textarea-acrylic-sm scroller w-full rounded-xl px-3 py-2 text-[13px]"
                     />
                   </div>
                   <div className="space-y-1.5">
                     <label
                       htmlFor={`${formUid}-preserve`}
-                      className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="flex items-center justify-between text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       <span>{t("fieldPreserveLabel")}</span>
                       <span className="text-[10px] font-normal text-[var(--ink-muted)]">{t("optionalTag")}</span>
@@ -350,7 +350,7 @@ export function InboxView({
                       value={preserveText}
                       onChange={(e) => setPreserveText(e.target.value)}
                       placeholder={t("preservePlaceholder")}
-                      className="input-acrylic textarea-acrylic textarea-acrylic-sm scroller w-full rounded-xl px-3 py-2 font-mono-code text-xs"
+                      className="input-acrylic textarea-acrylic textarea-acrylic-sm scroller w-full rounded-xl px-3 py-2 font-mono-code text-[13px]"
                     />
                   </div>
                   <div className="pt-0.5">
@@ -369,7 +369,7 @@ export function InboxView({
                 </form>
               )
             ) : (
-              <div className="acrylic-inset space-y-2 rounded-2xl p-4 text-xs">
+              <div className="acrylic-inset space-y-2 rounded-2xl p-4 text-[13px]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ink-primary)]">
                     {t("decidedBy")}: {selected.decided_by || "—"}

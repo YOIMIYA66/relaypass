@@ -189,7 +189,7 @@ export function DiffViewer({
         </div>
       </div>
 
-      <div className="scroller max-h-[540px] overflow-auto font-mono-code text-[12px] leading-5">
+      <div className="scroller max-h-[540px] overflow-auto font-mono-code text-[12.5px] leading-[1.6]">
         {!split ? (
           <table className="w-full border-collapse">
             <tbody>

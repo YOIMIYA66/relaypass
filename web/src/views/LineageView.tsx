@@ -147,8 +147,8 @@ export function LineageView({
 
             {lineage.must_preserve.length > 0 && (
               <div className="acrylic-inset rounded-xl px-3 py-2.5">
-                <div className="mb-1 text-[11px] font-semibold text-[var(--ink-secondary)]">{t("mustPreserve")}</div>
-                <ul className="space-y-1 text-xs text-[var(--ink-secondary)]">
+                <div className="mb-1 text-xs font-semibold text-[var(--ink-secondary)]">{t("mustPreserve")}</div>
+                <ul className="space-y-1 text-[13px] text-[var(--ink-secondary)]">
                   {lineage.must_preserve.map((pin, idx) => (
                     <li key={idx} className="wrap-anywhere">
                       • {pin}
@@ -196,17 +196,17 @@ export function LineageView({
                     </div>
                   </div>
                   {stage.summary && (
-                    <p className="wrap-anywhere mt-2 text-xs leading-relaxed text-[var(--ink-primary)]">
+                    <p className="wrap-anywhere mt-2 text-[13.5px] leading-[1.65] text-[var(--ink-primary)]">
                       {stage.summary}
                     </p>
                   )}
                   {stage.verification && (
-                    <div className="wrap-anywhere mt-1.5 text-[11px] text-[var(--ink-secondary)]">
+                    <div className="wrap-anywhere mt-1.5 text-xs text-[var(--ink-secondary)]">
                       {t("verifyPrefix")}: {stage.verification}
                     </div>
                   )}
                   {stage.gate_violations.length > 0 && (
-                    <ul className="mt-2 space-y-0.5 text-xs text-[var(--err-ink)]">
+                    <ul className="mt-2 space-y-0.5 text-[13px] text-[var(--err-ink)]">
                       {stage.gate_violations.map((v, i) => (
                         <li key={i} className="wrap-anywhere">
                           • {v}
@@ -215,7 +215,7 @@ export function LineageView({
                     </ul>
                   )}
                   {stage.blocking.length > 0 && (
-                    <ul className="mt-2 space-y-0.5 text-xs text-[var(--err-ink)]">
+                    <ul className="mt-2 space-y-0.5 text-[13px] text-[var(--err-ink)]">
                       {stage.blocking.map((b, i) => (
                         <li key={i} className="wrap-anywhere">
                           • [{t("blockingTag")}] {b}
@@ -224,7 +224,7 @@ export function LineageView({
                     </ul>
                   )}
                   {stage.advisory.length > 0 && (
-                    <ul className="mt-1.5 space-y-0.5 text-[11px] text-[var(--ink-muted)]">
+                    <ul className="mt-1.5 space-y-0.5 text-xs text-[var(--ink-muted)]">
                       {stage.advisory.map((a, i) => (
                         <li key={i} className="wrap-anywhere">
                           • {a}

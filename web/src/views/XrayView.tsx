@@ -230,7 +230,7 @@ export function XrayView({
               </div>
 
               {(xray.reviews.blocking.length > 0 || xray.reviews.advisory.length > 0) && (
-                <div className="acrylic-inset space-y-1.5 rounded-xl p-3 text-xs">
+                <div className="acrylic-inset space-y-1.5 rounded-xl p-3.5 text-[13px]">
                   {xray.reviews.blocking.length > 0 && (
                     <div>
                       <div className="text-[11px] font-semibold text-[var(--err-ink)]">{t("blockingFindings")}</div>
@@ -262,7 +262,7 @@ export function XrayView({
             </div>
 
             {xray.gate_details.violations.length > 0 && (
-              <div className="pill-err space-y-1 rounded-xl p-3 text-xs">
+              <div className="pill-err space-y-1 rounded-xl p-3.5 text-[13px]">
                 <div className="flex items-center gap-1.5 font-semibold">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   {t("gateViolations")}
@@ -278,7 +278,7 @@ export function XrayView({
             )}
 
             {overlapEntries.length > 0 && (
-              <div className="pill-warn space-y-1 rounded-xl p-3 text-xs">
+              <div className="pill-warn space-y-1 rounded-xl p-3.5 text-[13px]">
                 <div className="flex items-center gap-1.5 font-semibold">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   {t("overlapsTitle")}

@@ -408,7 +408,7 @@ export function ThreadsView({
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="wrap-anywhere text-base font-semibold tracking-tight text-[var(--ink-primary)]">
+                  <h2 className="wrap-anywhere text-[17px] font-semibold tracking-tight text-[var(--ink-primary)]">
                     {detail.title?.trim() || t("untitledThread")}
                   </h2>
                   <Badge tone={stateTone(detail.state)} title={detail.state}>
@@ -422,11 +422,11 @@ export function ThreadsView({
                   )}
                 </div>
                 {detail.goal && (
-                  <p className="wrap-anywhere mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  <p className="wrap-anywhere mt-1.5 text-[13.5px] leading-relaxed text-[var(--ink-secondary)]">
                     {detail.goal}
                   </p>
                 )}
-                <div className="mt-2 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[var(--ink-muted)]">
+                <div className="mt-2 flex flex-wrap items-center gap-2 font-mono-code text-xs text-[var(--ink-muted)]">
                   <span className="wrap-anywhere">{detail.thread_id}</span>
                   {detail.cwd && <span className="wrap-anywhere">· {detail.cwd}</span>}
                   {detail.job_id && (
@@ -483,10 +483,10 @@ export function ThreadsView({
             {/* Must preserve strip */}
             {detail.must_preserve.length > 0 && (
               <div className="acrylic-inset rounded-xl px-3 py-2">
-                <div className="mb-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                <div className="mb-1 text-xs font-semibold text-[var(--ink-secondary)]">
                   {t("mustPreserve")}
                 </div>
-                <ul className="space-y-1 text-xs text-[var(--ink-secondary)]">
+                <ul className="space-y-1 text-[13px] text-[var(--ink-secondary)]">
                   {detail.must_preserve.map((item, idx) => (
                     <li key={idx} className="flex items-start gap-1.5">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
@@ -513,7 +513,7 @@ export function ThreadsView({
                       <article key={msg.message_id} className="acrylic-inset rounded-2xl p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[13px] font-semibold text-[var(--ink-primary)]">{msg.sender}</span>
+                            <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{msg.sender}</span>
                             <Badge
                               tone={msg.role === "reviewer" ? "warn" : msg.role === "architect" ? "accent" : "neutral"}
                               title={msg.role}
@@ -529,7 +529,7 @@ export function ThreadsView({
                             {shortTime(msg.created_at)}
                           </span>
                         </div>
-                        <pre className="wrap-anywhere whitespace-pre-wrap font-sans text-[13px] leading-[1.65] text-[var(--ink-primary)]">
+                        <pre className="wrap-anywhere whitespace-pre-wrap font-sans text-[14px] leading-[1.7] text-[var(--ink-primary)]">
                           {msg.body}
                         </pre>
                         {msg.artifact_refs.length > 0 && (
@@ -636,7 +636,7 @@ export function ThreadsView({
                         ) : isDiffArtifact(artifactPreview) ? (
                           <DiffViewer rawText={artifactPreview.content} title={artifactPreview.name} t={t} />
                         ) : (
-                          <pre className="acrylic-inset scroller wrap-anywhere max-h-[520px] overflow-auto rounded-xl p-3 font-mono-code text-[12px] leading-5 text-[var(--ink-primary)] whitespace-pre-wrap">
+                          <pre className="acrylic-inset scroller wrap-anywhere max-h-[520px] overflow-auto rounded-xl p-3.5 font-mono-code text-[13px] leading-[1.6] text-[var(--ink-primary)] whitespace-pre-wrap">
                             {artifactPreview.content}
                           </pre>
                         )}
@@ -655,7 +655,7 @@ export function ThreadsView({
                       {detail.decisions.map((dec) => (
                         <div key={dec.decision_id} className="acrylic-inset space-y-1.5 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="wrap-anywhere text-xs font-semibold text-[var(--ink-primary)]">
+                            <span className="wrap-anywhere text-[13.5px] font-semibold text-[var(--ink-primary)]">
                               {dec.question}
                             </span>
                             <Badge tone={stateTone(dec.status)} title={dec.status}>
@@ -663,20 +663,20 @@ export function ThreadsView({
                             </Badge>
                           </div>
                           {dec.decision && (
-                            <div className="wrap-anywhere text-xs text-[var(--ink-secondary)]">
+                            <div className="wrap-anywhere text-[13px] text-[var(--ink-secondary)]">
                               <strong className="text-[var(--ink-primary)]">{t("decisionResult")}:</strong>{" "}
                               {dec.decision}
                             </div>
                           )}
                           {dec.rationale && (
-                            <div className="wrap-anywhere text-[11px] text-[var(--ink-muted)]">{dec.rationale}</div>
+                            <div className="wrap-anywhere text-xs text-[var(--ink-muted)]">{dec.rationale}</div>
                           )}
                         </div>
                       ))}
                       {detail.approvals.map((apr) => (
                         <div key={apr.approval_id} className="acrylic-inset space-y-1 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="wrap-anywhere text-xs font-semibold text-[var(--ink-primary)]">
+                            <span className="wrap-anywhere text-[13.5px] font-semibold text-[var(--ink-primary)]">
                               [{t.tag(apr.action)}] {apr.summary}
                             </span>
                             <Badge tone={stateTone(apr.status)} title={apr.status}>
@@ -693,7 +693,7 @@ export function ThreadsView({
                       {detail.reviews.map((rev) => (
                         <div key={rev.review_id} className="acrylic-inset space-y-1.5 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[var(--ink-primary)]">
+                            <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                               {t("externalReviewVerdict")} · {rev.reviewer}
                             </span>
                             <Badge tone={stateTone(rev.verdict)} title={rev.verdict}>
@@ -701,10 +701,10 @@ export function ThreadsView({
                             </Badge>
                           </div>
                           {rev.summary && (
-                            <p className="wrap-anywhere text-xs text-[var(--ink-secondary)]">{rev.summary}</p>
+                            <p className="wrap-anywhere text-[13px] leading-relaxed text-[var(--ink-secondary)]">{rev.summary}</p>
                           )}
                           {rev.blocking_findings.length > 0 && (
-                            <ul className="space-y-1 text-xs text-[var(--err-ink)]">
+                            <ul className="space-y-1 text-[13px] text-[var(--err-ink)]">
                               {rev.blocking_findings.map((f, idx) => (
                                 <li key={idx} className="wrap-anywhere">
                                   • {f}

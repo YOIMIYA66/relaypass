@@ -364,12 +364,12 @@ export function App() {
                   data-active={active}
                   onClick={() => setView(item.key)}
                   title={item.label}
-                  className="row-interactive nav-dock-item flex min-w-0 items-center justify-center gap-3 rounded-[14px] px-3.5 py-3 text-[14px] font-medium md:justify-between md:pl-4 md:pr-3.5"
+                  className="row-interactive nav-dock-item flex min-h-[48px] min-w-0 items-center justify-center gap-3 rounded-[14px] px-3.5 py-2.5 text-[13.5px] font-medium md:justify-between md:pl-4 md:pr-3.5"
                 >
                   <span className="flex min-w-0 items-center gap-3.5">
                     <Icon
-                      strokeWidth={active ? 2.05 : 1.8}
-                      className={`h-[19px] w-[19px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"}`}
+                      strokeWidth={active ? 1.95 : 1.7}
+                      className={`h-[21px] w-[21px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"}`}
                     />
                     <span className="hidden truncate leading-5 md:inline">{item.label}</span>
                   </span>
