@@ -478,6 +478,10 @@ def _stamp(path: Path) -> str:
 def compute_state_revision(store: JobStore, hub: HubStore) -> str:
     """Cheap metadata-only invalidation for snapshot/UI evidence changes."""
     digest = hashlib.sha256()
+    # Timestamps alone can miss multiple Hub writes within one filesystem tick.
+    revision = hub._fetch_one("SELECT revision FROM hub_revision WHERE id=1", ())
+    if revision is not None:
+        digest.update(str(revision[0]).encode("ascii"))
     db_path = hub.db_path
     roots = (db_path, db_path.with_name(db_path.name + "-wal"), store.jobs_dir)
     for item in roots:

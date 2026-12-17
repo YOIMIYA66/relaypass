@@ -260,3 +260,90 @@ def test_cli_does_not_echo_rejected_key(capsys: pytest.CaptureFixture[str]) -> N
     assert cli.main(["tunnel", "init", "--tunnel-id", "sample", "--api-key", secret]) == 1
     captured = capsys.readouterr()
     assert secret not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("mode", ["env", "dpapi", "timeout", "missing_flag", "bad_key", "no_yaml", "offline"])
+def test_doctor_checks_and_redaction(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    import base64
+
+    d = tmp_path / "tunnel"
+    (d / "profiles").mkdir(parents=True)
+    secret = secrets.token_hex(16)
+    if mode != "no_yaml":
+        (d / "profiles" / "sample.yaml").write_text(secret, encoding="utf-8")
+    blob = base64.b64encode(os.urandom(12)).decode()
+    profile = {"profile": "sample", "binary": "missing", "key": "TEST_TUNNEL_KEY", "task": True,
+               "protected": blob if mode in ("dpapi", "bad_key") else None}
+    (d / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+    (d / "projects.txt").write_text(str(tmp_path), encoding="utf-8")
+    monkeypatch.setenv("TEST_TUNNEL_KEY", secret)
+    monkeypatch.setenv("HTTP_PROXY", secret)
+    monkeypatch.setattr(tunnel, "_dpapi", Mock(return_value=b"" if mode == "bad_key" else secret.encode()))
+    monkeypatch.setattr(tunnel, "_task", Mock(return_value="Running"))
+    monkeypatch.setattr(tunnel, "_pid", Mock(return_value=123))
+    monkeypatch.setattr(tunnel, "_ready", Mock(return_value=mode != "offline"))
+
+    def help_probe(argv, **options):
+        assert argv[-1] == "--help" and 0 < options["timeout"] <= 5
+        assert secret not in str(options["env"])
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired(argv, 4, output=secret)
+        flags = "sample_mcp_stdio_local" if argv[1] == "init" else "--mcp.stdio-send-initialized-notification"
+        if mode != "missing_flag":
+            flags += " --health.url-file"
+        return subprocess.CompletedProcess(argv, 0, f"--profile-dir {flags} {secret}")
+
+    monkeypatch.setattr(subprocess, "run", help_probe)
+    rc = cli.main(["tunnel", "doctor", "--state-dir", str(tmp_path), "--tunnel-bin", sys.executable])
+    captured = capsys.readouterr()
+    assert secret not in captured.out + captured.err and blob not in captured.out + captured.err
+    report = json.loads(captured.out)
+    checks = {row["name"]: row for row in report["checks"]}
+    assert set(checks) == {"profile", "roots", "binary", "client_flags", "credentials", "health", "proxy"}
+    assert checks["roots"]["count"] == 1
+    assert checks["proxy"]["source"] == "environment"
+    assert all(row["hint"] for row in checks.values())
+    failure = {"timeout": "client_flags", "missing_flag": "client_flags", "bad_key": "credentials",
+               "no_yaml": "profile", "offline": "health"}.get(mode)
+    assert {k for k, v in checks.items() if v["status"] == "fail"} == ({failure} if failure else set())
+    assert report["ok"] is (failure is None)
+    assert rc == int(bool(failure))
+
+
+def test_doctor_missing_profile(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tunnel, "_task", Mock(return_value="unavailable"))
+    monkeypatch.setattr(tunnel.shutil, "which", Mock(return_value=None))
+    assert cli.main(["tunnel", "doctor", "--state-dir", str(tmp_path)]) == 1
+    results = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert results["client_flags"] == "skip"
+    for name in ("profile", "roots", "binary", "health", "credentials"):
+        assert results[name] == "fail"
+    assert not (tmp_path / "tunnel").exists()
+
+
+@pytest.mark.parametrize("action", ["add-root", "remove-root"])
+def test_apply_restart(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+                       action: str) -> None:
+    d = tmp_path / "tunnel"
+    root = tmp_path / "repo"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    restart = Mock(return_value={"ready": True})
+    monkeypatch.setattr(tunnel, "_restart", restart)
+    args = ["tunnel", "add-root", str(other), "--state-dir", str(tmp_path)]
+    assert cli.main([*args, "--apply-restart"]) == 0
+    assert json.loads(capsys.readouterr().out)["restarted"] is False
+    (d / "profile.json").write_text("{}", encoding="utf-8")
+    args[2] = str(root)
+    assert cli.main([*args, "--restart"]) == 0
+    assert "restart" in json.loads(capsys.readouterr().out)
+    restart.assert_not_called()
+    args[1] = action
+    assert cli.main([*args, "--apply-restart"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["restarted"] and result["ready"] and not result["restart_required"]
+    restart.assert_called_once_with(d.resolve(), wait=20.0)
+    assert (root.resolve() in load_allowed_roots_file(d / "projects.txt")) == (action == "add-root")

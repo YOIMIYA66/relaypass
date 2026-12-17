@@ -45,13 +45,17 @@ labelled explicitly.
 
 ## Collaboration Hub and External Reviewer Tools
 
-The Collaboration Hub and External Reviewer MCP surface exposes thirteen tools. Local clients reach them over stdio;
+The Collaboration Hub and External Reviewer MCP surface exposes seventeen tools. Local clients reach them over stdio;
 remote clients reach the same tools through the Streamable HTTP MCP transport on the same `--state-dir`.
 
 | Tool | Purpose |
 | :--- | :--- |
 | `relaypass_thread_create` | Create a collaboration thread with goal, optional `job_id`, and `must_preserve` invariants. |
-| `relaypass_thread_list` | List collaboration threads filtered by state, job, or cwd with bounded results. |
+| `relaypass_thread_list` | Search title, goal, ID, cwd and messages. Combine with state, job or cwd filters. |
+| `relaypass_thread_update` | Change title, goal, state or archive visibility. |
+| `relaypass_artifact_put` | Upload a file, patch, report or bundle. |
+| `relaypass_artifact_list` | Page through published metadata. |
+| `relaypass_artifact_get` | Verify and read an artifact by ID. |
 | `relaypass_thread_get` | Fetch one thread with message, pending decision, pending approval, and reservation counts plus decision and review details. |
 | `relaypass_post_message` | Append a structured thread message (role, kind, recipient, artifact refs, optional idempotency key). |
 | `relaypass_inbox` | Page through thread or global messages using a monotonic cursor. |
@@ -138,3 +142,43 @@ review findings, and bounded `changes.patch` excerpts. It is read-only: mutation
 5. **Approval:** After a passing review, the action waits in `WAITING_APPROVAL` until a local human approves or
    rejects it with `relaypass approve <id>` or `relaypass reject <id>`. Thread, approval, and job records remain
    inspectable through `relaypass hub snapshot --format html --output workbench.html`.
+
+## Verified artifacts
+
+Use a private state directory shared only among trusted participants. Hub readers can read the
+original bytes, even with a read-only MCP policy. Repository root filters do not isolate Hub data.
+Remove secrets before uploading. Treat all downloads as untrusted input and inspect patches before applying.
+
+Call `relaypass_artifact_put` with a thread ID, a display name such as `src/example.py`, and
+`content`. Use UTF-8 text (default) or set `encoding` to `base64` for binary data. Send at most
+512 KiB of decoded bytes per call and 2 MiB in total. For an exact copy, provide the hex
+`expected_sha256` of the complete original bytes. Labels are never used as filesystem paths.
+
+For multipart uploads, choose one unique printable ASCII `idempotency_key` without spaces
+and repeat all metadata including the digest and `total_parts` (2–1024) on each call.
+Start with `part_index` 0, then follow `next_part_index`. Split text on character boundaries
+or encode each binary chunk separately. Retrying the same part is safe. Changed input under
+an existing key is rejected. Unfinished uploads remain in the private Hub database. The final
+response has `complete: true`, an `artifact_id` and the SHA-256. Use the ID in a message's
+`artifact_refs` to point reviewers to the deliverable.
+
+List metadata with `relaypass_artifact_list` (default 100 rows, maximum 200, zero-based offset).
+Read with `relaypass_artifact_get` and follow `next_offset` while `truncated` is true.
+Offsets count characters in the returned encoding. Concatenate pages before decoding base64.
+Each page verifies the complete blob. The local CLI previews the first 40,000 characters by
+default. An explicit `--out` writes the full verified bytes and replaces an existing regular file.
+
+```sh
+relaypass hub artifacts <thread-id>
+relaypass hub artifact-get <artifact-id> --out review.patch
+git apply --check review.patch
+relaypass hub threads --query "release" --cwd . --include-archived
+relaypass hub thread-close <thread-id>
+relaypass hub thread-archive <thread-id>
+relaypass hub thread-archive <thread-id> --unarchive
+```
+
+Closing changes state. Archiving hides the thread from default listings independently of state.
+To resume a closed and archived thread, call `relaypass_thread_update` with `state` set to
+`open` and `archived` set to false. Neither action deletes messages or artifacts. Back up
+the Hub database and the adjacent `hub_artifacts` directory together before upgrading.

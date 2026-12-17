@@ -31,6 +31,8 @@ _READ_ONLY_TOOLS = frozenset({
     "relaypass_repo_status",
     "relaypass_repo_diff",
     "relaypass_repo_read",
+    "relaypass_artifact_list",
+    "relaypass_artifact_get",
     "relaypass_thread_list",
     "relaypass_thread_get",
     "relaypass_inbox",

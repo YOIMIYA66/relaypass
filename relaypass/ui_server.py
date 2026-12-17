@@ -31,9 +31,9 @@ from .ui_api import (
     action_revert_job,
     build_job_xray,
     build_ui_state,
-    build_ui_thread,
     compute_state_revision,
 )
+from .ui_hub_api import hub_view, thread_action
 from .ui_telemetry import build_job_lineage, build_ui_telemetry
 
 _LOOPBACK = {"127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1", "::1": "::1"}
@@ -46,11 +46,12 @@ _SSE_LIFETIME = 120.0
 _MAX_SSE_CLIENTS = 8
 _HUB_ID = r"[A-Za-z0-9_.-]{1,120}"
 _JOB_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
-_THREAD_ROUTE = re.compile(rf"/api/threads/({_HUB_ID})")
+_DETAIL_ROUTE = re.compile(rf"/api/(threads|artifacts)/({_HUB_ID})")
+_HUB_ROUTES = {"/api/threads": "threads", "/api/inbox": "inbox", "/api/tunnel": "tunnel"}
 _XRAY_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/xray")
 _LINEAGE_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/lineage")
 _ACTION_ROUTE = re.compile(
-    rf"/api/(approvals|decisions|jobs)/({_HUB_ID})/(approve|reject|resolve|apply|revert)"
+    rf"/api/(approvals|decisions|jobs|threads)/({_HUB_ID})/(approve|reject|resolve|apply|revert|archive|state)"
 )
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -65,6 +66,8 @@ _CSP = (
     "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 _ACTION_FIELDS = {
+    ("threads", "archive"): frozenset({"archived"}),
+    ("threads", "state"): frozenset({"state"}),
     ("approvals", "approve"): frozenset({"note"}),
     ("approvals", "reject"): frozenset({"reason"}),
     ("decisions", "resolve"): frozenset({"decision", "rationale", "must_preserve"}),
@@ -112,6 +115,8 @@ def _run_action(
         raise _RequestError(404, "not_found", "Unknown workbench action.")
     if body.keys() - fields:
         raise _RequestError(400, "invalid_args", "Unexpected action fields.")
+    if group == "threads":
+        return thread_action(hub, record_id, verb, body)
     if group == "approvals":
         if verb == "approve":
             return action_approve(hub, record_id, note=_string(body, "note"))
@@ -250,6 +255,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         ):
             raise _RequestError(403, "invalid_origin", "Browser action requests must include the workbench origin.")
 
+    def _check_fetch_site(self) -> None:
+        sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if sites and (len(sites) != 1 or sites[0].lower() not in {"same-origin", "none"}):
+            raise _RequestError(403, "invalid_origin", "Only the workbench origin is allowed.")
+
     def _check_token(self) -> None:
         tokens = self.headers.get_all("X-Relaypass-Token", [])
         auth = self.headers.get_all("Authorization", [])
@@ -302,16 +312,17 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         elif path == "/api/health":
             self._json(200, {"status": "ok"})
         elif path == "/api/bootstrap":
-            fetch_site = self.headers.get("Sec-Fetch-Site")
-            if fetch_site is not None and fetch_site.lower() not in {"same-origin", "none"}:
-                raise _RequestError(403, "invalid_origin", "Bootstrap token is restricted to the workbench origin.")
+            self._check_fetch_site()
             self._json(200, {"token": self.app.token})
         elif path == "/api/snapshot":
             self._json(200, build_ui_state(self.app.store, self.app.hub))
         elif path == "/api/events":
             self._events()
-        elif (thread := _THREAD_ROUTE.fullmatch(path)) is not None:
-            self._json(200, build_ui_thread(self.app.store, self.app.hub, thread[1]))
+        elif (detail := _DETAIL_ROUTE.fullmatch(path)) is not None or path in _HUB_ROUTES:
+            self._check_fetch_site()
+            self._check_token()
+            view, ident = (detail[1][:-1], detail[2]) if detail else (_HUB_ROUTES[path], "")
+            self._json(200, hub_view(self.app.store, self.app.hub, view, query, ident))
         elif (job := _XRAY_ROUTE.fullmatch(path)) is not None:
             self._json(200, build_job_xray(self.app.store, self.app.hub, job[1]))
         elif (lineage := _LINEAGE_ROUTE.fullmatch(path)) is not None:
@@ -326,6 +337,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
 
     def _serve_post(self) -> None:
         self._check_origin(mutation=True)
+        self._check_fetch_site()
         self._check_token()
         action = _ACTION_ROUTE.fullmatch(self.path)
         if action is None or (action[1], action[3]) not in _ACTION_FIELDS:
@@ -348,7 +360,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         except RelayError as exc:
             error = exc.to_dict()
             status = 404 if exc.code.endswith("_not_found") else 400 if exc.code.startswith("invalid_") else 409
-            self._error(status, exc.code, str(error.get("message", exc.code))[:4000])
+            message = str(error.get("message", exc.code))[:4000]
+            if self.path.startswith(("/api/threads", "/api/inbox", "/api/artifacts", "/api/tunnel")):
+                message = "The requested Hub or tunnel operation could not be completed."
+            self._error(status, exc.code, message)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except TimeoutError:

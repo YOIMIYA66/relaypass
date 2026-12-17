@@ -46,7 +46,7 @@ Use `Cmd/Ctrl+K` to focus the filter and `J` / `K` to move through the current i
 ## Local-only security
 
 - The listening address is loopback only. The server uses the configured host and actual port to check `Host`; if `Origin` is present it must match the workbench origin. Browser mutation requests must carry the matching origin.
-- All mutation routes require the session token in either `X-Relaypass-Token` or `Authorization: Bearer …` (not both). The comparison is constant-time. The bundled client obtains the token via the same-origin bootstrap endpoint and keeps it in memory. Do not share it or put it in a URL.
+- Hub reads (threads, artifacts, inbox and tunnel) and all mutation routes require the session token in either `X-Relaypass-Token` or `Authorization: Bearer …` (not both). The comparison is constant-time. The bundled client obtains the token via the same-origin bootstrap endpoint and keeps it in memory. Do not share it or put it in a URL.
 - Static assets are explicitly whitelisted and responses use a strict Content Security Policy, no-store caching, no MIME sniffing, and no referrer. Untrusted diffs, messages, and findings are rendered as text.
 - The browser does not own any job or approval state. JobStore owns job files and patches. HubStore owns collaboration records. Mutations use the same approval, decision, apply, and revert mechanisms as the corresponding local operations.
 - This is a single-operator UI for a trusted local machine, not a multi-user authentication boundary. Do not forward its port or expose `relaypass ui` through a tunnel or reverse proxy. Remote clients use the separately configured [Remote MCP](REMOTE_MCP.md) interface. Embedded MCP Apps (`SEP-1865`, `ui://`) are not yet available.
@@ -60,7 +60,13 @@ These routes serve the bundled UI independently of presentation. They are not a 
 | GET | `/api/health` | Local readiness status. |
 | GET | `/api/bootstrap` | Session token for the local client. |
 | GET | `/api/snapshot` | Workbench inbox and job summary. |
-| GET | `/api/threads/<thread_id>` | Thread with linked execution state, decisions, approvals, and reviews. |
+| GET | `/api/threads` | Summaries and repository filters. Supports `query`, `cwd`, `state`, `include_archived=0` or `1` and `limit` (default 50). |
+| GET | `/api/threads/<thread_id>` | Linked execution state, decisions, approvals, reviews, recent messages (`messages_limit` defaults to 100), artifact metadata and wake-up prompt. |
+| GET | `/api/artifacts/<artifact_id>` | Verified UTF-8 preview. `offset` and `max_chars` apply after redaction. Base64 uploads show verified metadata only. Use [Hub CLI](HUB.md#verified-artifacts) for exact bytes. |
+| GET | `/api/tunnel` | Configuration presence, authorized directories, process and readiness status. |
+| GET | `/api/inbox` | Use `status=pending` (default), `resolved` or `all` for decision and approval history. |
+| POST | `/api/threads/<thread_id>/archive` | Boolean `archived` controls visibility in default lists. |
+| POST | `/api/threads/<thread_id>/state` | Set `state` to `open` or `closed`. |
 | GET | `/api/jobs/<job_id>/xray` | Bounded diff and gate, review, and overlap evidence. |
 | GET | `/api/jobs/<job_id>/lineage` | Bounded timeline, summary, and constraints; no query parameters. |
 | GET | `/api/telemetry?days=30&backend=<id>` | Local statistics. Omit `backend` for all backends; `days` accepts `7`, `30`, `90`, or `all` and defaults to `30`. Backend identifiers use 1–64 ASCII letters, digits, dots, underscores, or hyphens, starting with a letter or digit. |

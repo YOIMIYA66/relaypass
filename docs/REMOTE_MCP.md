@@ -73,6 +73,15 @@ its resolved loopback URL to `<state-dir>/tunnel/health-url.txt` for `/readyz` p
 previous health URL before starting the new process.
 Select the connected tunnel in the app, enable it for the conversation and verify the tool list.
 
+### Diagnose a connection
+
+Run `relaypass tunnel doctor --state-dir "<state-dir>"` as the supervisor user. It checks the
+profile and YAML, probes the trusted client's `init --help` and `run --help`, counts authorized
+roots, checks credential availability and proxy detection, then reports PID, task and readiness.
+Use `--tunnel-bin "<path>"` to test another trusted executable without changing the profile.
+The JSON report gives a hint for each check. Exit code 1 indicates a failure. Exit code 0 means
+no check failed. Credential checks are local and cannot establish whether a key has been revoked.
+
 ### How project authorization works
 
 The supervisor's MCP child runs the equivalent of this command. A local stdio client can launch
@@ -90,7 +99,11 @@ Those flags add to the file's roots. Omitting both options leaves the root polic
 Use `relaypass tunnel remove-root "<project-dir>" --state-dir "<state-dir>"` to withdraw a root.
 Stop active access first for urgent removals. Policy loads at process startup, so restart **every**
 MCP host that reads the file after editing it. The optional `--restart` flag on root edits prints
-a restart command to run separately. Stop a manual foreground supervisor before starting
+a restart command to run separately. To reload the managed tunnel immediately use, for example,
+`relaypass tunnel add-root "<project-dir>" --state-dir "<state-dir>" --apply-restart`.
+Both root edits save first, then this flag requests a restart and waits up to 20 seconds for readiness.
+Check `restarted` and `ready`. Without a profile the edit remains saved and `restarted` is false.
+Removing the last root prevents startup. Stop a manual foreground supervisor before starting
 another. Never expose a home directory or the state directory. Worktree and verification flags
 limit operations, but backend CLIs still run with local user permissions.
 

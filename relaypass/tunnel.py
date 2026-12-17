@@ -26,6 +26,7 @@ from .core import RelayError
 from .mcp_policy import _case_key, _root_entries, build_mcp_policy, load_allowed_roots_file
 from .process import file_lock, get_process_born, pid_alive, terminate_tree
 from .store import default_state_dir
+from .tunnel_doctor import diagnose
 
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _NULL = subprocess.DEVNULL
@@ -34,12 +35,15 @@ _NULL = subprocess.DEVNULL
 def add_tunnel_subparser(sub: Any) -> None:
     actions = sub.add_parser("tunnel", help="Manage a private stdio bridge").add_subparsers(
         dest="action", required=True)
-    for name in ("roots", "add-root", "remove-root", "init", "supervise", "status", "restart"):
+    for name in ("roots", "add-root", "remove-root", "init", "supervise", "status", "restart", "doctor"):
         p = actions.add_parser(name, allow_abbrev=False)
         p.add_argument("--state-dir", type=Path)
         if name in ("add-root", "remove-root"):
             p.add_argument("path", type=Path)
             p.add_argument("--restart", action="store_true", help="Show the restart command after editing")
+            p.add_argument("--apply-restart", action="store_true", help="Restart the configured tunnel after editing")
+        if name == "doctor":
+            p.add_argument("--tunnel-bin", help="Override the client for help probes only")
         if name == "init":
             p.add_argument("--tunnel-id", required=True)
             p.add_argument("--tunnel-bin", default="tunnel-client")
@@ -92,6 +96,12 @@ def _projects(path: Path, args: argparse.Namespace) -> dict[str, Any]:
         result["restart_required"] = True
         if args.restart:
             result["restart"] = _command(_launch(path.parent, "restart"))
+        if args.apply_restart:
+            if (path.parent / "profile.json").is_file():
+                ready = _restart(path.parent, wait=20.0)["ready"]
+                result.update(restarted=True, ready=ready, restart_required=not ready)
+            else:
+                result.update(restarted=False, reason="tunnel not initialized")
     result["roots"] = [{"path": str(p), "exists": p.is_dir()} for p in roots.values()]
     return result
 
@@ -255,7 +265,7 @@ def _status(d: Path) -> dict[str, Any]:
         roots = []
     try:
         alive: bool | None = bool(_pid(d / "tunnel.pid"))
-    except (OSError, ValueError, RelayError):
+    except (OSError, ValueError, OverflowError, RelayError, subprocess.SubprocessError):
         alive = None
     try:
         task = _task(d, "status")
@@ -400,8 +410,12 @@ def run_tunnel_command(args: argparse.Namespace) -> int:
     d = (args.state_dir or default_state_dir()).expanduser().resolve() / "tunnel"
     if d.is_symlink() or (d.exists() and d.resolve() != d):
         raise _fail("linked tunnel directory")
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
+        if args.action == "doctor":
+            report = diagnose(d, args.tunnel_bin, _status(d), _dpapi, detect_windows_proxy)
+            print(json.dumps(report))
+            return int(not report["ok"])
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
         if args.action == "supervise":
             return _supervise(d)
         if args.action == "status":
@@ -419,4 +433,4 @@ def run_tunnel_command(args: argparse.Namespace) -> int:
     except Exception:
         raise _fail("check tunnel profile, permissions and client installation") from None
     print(json.dumps(result))
-    return int(args.action == "restart" and not result["ready"])
+    return int(result.get("ready") is False and args.action != "status")

@@ -272,7 +272,9 @@ class UiServerTests(unittest.TestCase):
         snap = json.loads(snap_raw)
         self.assertEqual(len(snap["inbox"]), 3)
 
-        status, _, thr_raw = _http_request("127.0.0.1", self.port, "GET", f"/api/threads/{tid}")
+        status, _, thr_raw = _http_request(
+            "127.0.0.1", self.port, "GET", f"/api/threads/{tid}", headers=self._base_headers(token=token),
+        )
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(thr_raw)["thread_id"], tid)
 

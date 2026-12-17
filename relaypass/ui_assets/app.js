@@ -51,6 +51,7 @@ function toast(message) {
 
 async function api(url, data) {
   const init = {cache: "no-store", mode: "same-origin", redirect: "error"};
+  if (token && url.startsWith("/api/threads/")) init.headers = {"X-Relaypass-Token": token};
   if (data !== undefined) {
     if (!token) throw new Error("Session not ready. Refresh the workbench.");
     init.method = "POST";
