@@ -4,6 +4,22 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-17
+
+### Added
+
+- Configure a private stdio connection with `relaypass tunnel`. Load project directories from a validated `mcp --allowed-roots-file` and combine them with repeated `--allowed-root` flags.
+- Enable desktop alerts for new decisions and approvals with `watch --notify` or `ui --notify`.
+
+### Fixed
+
+- Backend statistics count worker jobs consistently. First-pass rates use recorded gate and review evidence and remain unavailable without eligible jobs.
+- Lineage shows `GATE_PASSED` for successful gates without a verdict. The workbench stays loopback-only and drops the ineffective `--allow-non-loopback` flag.
+
+### Changed
+
+- Separated async task storage, worker prompt preparation and stats formatting from their callers while preserving existing public imports.
+
 ## [2.0.0] - 2026-12-16 — Gate-First Local Workbench
 
 ### Added

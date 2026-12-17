@@ -14,6 +14,7 @@ from .core import RelayError, utc_now
 from .events import should_use_ansi
 from .flows_admin import list_flows
 from .hub_store import HubStore
+from .notify import TicketNotifier
 from .runner_admin import list_jobs_summary
 from .runner_common import _is_link_or_junction
 from .store import JobStore
@@ -335,6 +336,7 @@ def _write_frame(
 def watch_loop(
     store: JobStore,
     *,
+    notify: bool = False,
     stream: TextIO | None = None,
     once: bool = False,
     interval: float = 1.0,
@@ -360,6 +362,10 @@ def watch_loop(
     sleep = sleep_fn if sleep_fn is not None else time.sleep
     single = job_id is not None
     ticks = 1 if once else max_ticks
+    notifier = None
+    if notify and not _is_link_or_junction(store.root / "hub.db"):
+        with contextlib.suppress(Exception):
+            notifier = TicketNotifier(HubStore(store.root))
     rendered = 0
     try:
         while ticks is None or rendered < ticks:
@@ -371,6 +377,8 @@ def watch_loop(
             _write_frame(
                 out, snapshot, fmt=fmt, ansi=ansi, render=render_job_watch if single else render_watch_table
             )
+            if notifier is not None:
+                notifier.poll()
             rendered += 1
             if ticks is not None and rendered >= ticks:
                 break

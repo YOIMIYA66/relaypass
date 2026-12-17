@@ -10,6 +10,7 @@ from . import __version__
 from .adapters import list_backends
 from .core import DEFAULT_MAX_CONCURRENT, DEFAULT_TIMEOUT_SECONDS, RelayError
 from .hub_cli import add_hub_subparsers
+from .tunnel import add_tunnel_subparser
 from .mcp_http import add_mcp_subparser
 from .policy_worktree import VALID_WORKTREE_MODES
 from .ui_server import add_ui_subparser
@@ -369,6 +370,7 @@ def _add_init_parser(sub: Any) -> None:
 def _add_watch_parser(sub: Any) -> None:
     p_watch = sub.add_parser("watch", help="Monitor active jobs and flow checkpoints")
     _add_common_store_args(p_watch)
+    p_watch.add_argument("--notify", action="store_true", help="Send desktop alerts for new decisions and approvals")
     p_watch.add_argument("--once", action="store_true", default=False, help="Render one snapshot and exit")
     p_watch.add_argument("--interval", type=float, default=1.0, help="Refresh interval in seconds (default: 1.0)")
     p_watch.add_argument("--limit", type=_positive_int, default=15, help="Maximum recent jobs to show")
@@ -586,6 +588,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_watch_parser(sub)
     _add_apply_parser(sub)
     _add_mcp_parser(sub)
+    add_tunnel_subparser(sub)
     _add_report_parser(sub)
     _add_bench_parser(sub)
     _add_stats_parser(sub)

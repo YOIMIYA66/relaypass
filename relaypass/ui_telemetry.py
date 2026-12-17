@@ -120,8 +120,10 @@ def _stage(
         status = "GATE_FAILED"
     elif verified is False:
         status = "VERIFY_FAILED"
-    elif kind == "verify" and verified is True:
-        status = "PASS"
+    elif not status and gated is True:
+        status = "GATE_PASSED"
+    elif not status and verified is True:
+        status = "PASS" if kind == "verify" else "VERIFY_PASSED"
     stamp = row.get("timestamp") or row.get("resolved_at") or row.get("reviewed_at") or row.get("created_at")
     resumed = row.get("resumed_session") is True or row.get("resumed") is True
     warm = row.get("warm_rereview") is True or (kind == "rereview" and resumed)

@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import get_adapter, list_backends
-from .core import DEFAULT_TIMEOUT_SECONDS, RelayError, build_worker_prompt, parse_turn_response, utc_now
+from .core import (
+    DEFAULT_TIMEOUT_SECONDS, RelayError, build_worker_prompt as build_worker_prompt,
+    parse_turn_response, utc_now as utc_now,
+)
 from .policy import (
     WorkspaceSnapshot,
     backup_pre_dirty_files,
@@ -44,88 +47,25 @@ from .runner_common import (
     _sync_worktree_patch,
     attach_events_log,
 )
+from .runner_worker_prompts import _new_job, _round_prompt
 from .store import JobStore
 
 
-def _new_job(
-    jid: str,
-    *,
-    exec_cwd: Path,
-    source_cwd: Path,
-    worktree_info: dict[str, str] | None,
-    backup_dir: Path,
-    before: WorkspaceSnapshot,
-    role: str,
-    adapter: Any,
-    resolved_model: str,
-    resolved_effort: str | None,
-    brief: str,
-    binary: str | None,
-    allow_list: list[str],
-    deny_list: list[str],
-    audit_list: list[str],
-    verify_list: list[str],
-    forbid_commit: bool,
-    allow_opaque: bool,
-    allow_non_git: bool,
-    enforce_verify: bool,
-    review: bool | None,
-    max_output_tokens: int | None,
-    max_model_request_retries: int | None,
-    reviewer_backend: str | None,
-    reviewer_model: str | None,
-    reviewer_effort: str | None,
-    max_fix_rounds: int | None,
-    max_files_changed: int | None,
-    max_diff_lines: int | None,
-    block_secrets: bool,
-) -> dict[str, Any]:
-    return {
-        "job_id": jid,
-        "created_at": utc_now(),
-        "updated_at": utc_now(),
-        "state": "running",
-        "cwd": str(exec_cwd),
-        "source_cwd": str(source_cwd) if worktree_info else None,
-        "worktree_path": worktree_info["worktree_path"] if worktree_info else None,
-        "use_worktree": bool(worktree_info),
-        "patch_path": None,
-        "backup_dir": str(backup_dir) if not worktree_info and before.files else None,
-        "role": role,
-        "backend": adapter.name,
-        "model": resolved_model,
-        "effort": resolved_effort,
-        "binary": binary,
-        "allow_globs": allow_list,
-        "deny_globs": deny_list,
-        "audit_logs": audit_list,
-        "verify_cmds": verify_list,
-        "forbid_commit": bool(forbid_commit),
-        "allow_opaque": bool(allow_opaque),
-        "allow_non_git": bool(allow_non_git),
-        "enforce_verify": bool(enforce_verify),
-        "review": True if review is None else bool(review),
-        "max_output_tokens": max_output_tokens,
-        "max_model_request_retries": max_model_request_retries,
-        "reviewer_backend": reviewer_backend,
-        "reviewer_model": reviewer_model,
-        "reviewer_effort": reviewer_effort,
-        "max_fix_rounds": max_fix_rounds,
-        "max_files_changed": max_files_changed,
-        "max_diff_lines": max_diff_lines,
-        "block_secrets": bool(block_secrets),
-        "brief": brief.strip(),
-        "native_session_id": None,
-        "initial_snapshot": before.to_dict(),
-        "gate_baseline": _nonfile_baseline(before),
-        "touched_files": [],
-        "rounds": [],
-        "credits_summary": {},
-        "last_verify": None,
-        "last_review": None,
-        "last_error": None,
-        "last_error_phase": None,
-    }
+def _round_delta(
+    exec_cwd: Path, job: dict[str, Any], before: WorkspaceSnapshot, after: WorkspaceSnapshot,
+    peer_globs: list[str], base_head: str | None,
+) -> tuple[set[str], set[str]]:
+    """Ignore disjoint peer edits consistently for working tree and committed changes."""
+    def own(paths: list[str]) -> set[str]:
+        return set(filter_peer_delta(
+            paths, role=job["role"], allow_globs=job["allow_globs"],
+            deny_globs=job["deny_globs"], ignore_peer_globs=peer_globs,
+        ))
+
+    changed = own(compute_delta(before, after))
+    if not job["forbid_commit"] and base_head and after.head and base_head != after.head:
+        return changed, own(committed_files_between(exec_cwd, base_head, after.head))
+    return changed, set()
 
 
 def _start_gate(
@@ -135,39 +75,16 @@ def _start_gate(
     after: WorkspaceSnapshot,
     peer_globs: list[str],
 ) -> Any:
-    role = job["role"]
-    allow_list = job["allow_globs"]
-    deny_list = job["deny_globs"]
-    touched = filter_peer_delta(
-        compute_delta(before, after),
-        role=role,
-        allow_globs=allow_list,
-        deny_globs=deny_list,
-        ignore_peer_globs=peer_globs,
-    )
-    if not job["forbid_commit"] and before.head and after.head and before.head != after.head:
-        committed = committed_files_between(exec_cwd, before.head, after.head)
-        touched = sorted(
-            set(touched)
-            | set(
-                filter_peer_delta(
-                    committed,
-                    role=role,
-                    allow_globs=allow_list,
-                    deny_globs=deny_list,
-                    ignore_peer_globs=peer_globs,
-                )
-            )
-        )
+    changed, committed = _round_delta(exec_cwd, job, before, after, peer_globs, before.head)
     return evaluate_gate(
         before,
         after,
-        role=role,
-        allow_globs=allow_list,
-        deny_globs=deny_list,
+        role=job["role"],
+        allow_globs=job["allow_globs"],
+        deny_globs=job["deny_globs"],
         forbid_commit=job["forbid_commit"],
         allow_non_git=job["allow_non_git"],
-        touched_override=touched,
+        touched_override=sorted(changed | committed),
         cwd=exec_cwd,
         max_files_changed=job.get("max_files_changed"),
         max_diff_lines=job.get("max_diff_lines"),
@@ -184,7 +101,7 @@ def _round_progress(quiet: bool, role: str, round_index: int, result: Any, parse
     )
 
 
-def _run_start_round(
+def _run_worker_round(
     store: JobStore,
     job: dict[str, Any],
     adapter: Any,
@@ -193,26 +110,27 @@ def _run_start_round(
     quiet: bool,
     timeout: int,
     on_event: PhaseEventCallback | None,
+    *,
+    reply: str | None = None,
+    binary: str | None = None,
+    nonfile_snap: WorkspaceSnapshot | None = None,
 ) -> dict[str, Any]:
     jid = job["job_id"]
     role = job["role"]
-    exec_cwd = Path(job["cwd"])
-    audit_list = job["audit_logs"]
-    round_index = 1
+    is_reply = reply is not None
+    if is_reply != (nonfile_snap is not None):
+        raise ValueError("A reply and its gate baseline must be supplied together")
+    exec_cwd = Path(job["cwd"]).resolve() if is_reply else Path(job["cwd"])
+    audit_list = list(job.get("audit_logs") or [])
+    deny_list = list(job.get("deny_globs") or [])
+    round_index = len(job.get("rounds") or []) + 1
     rdir = store.round_dir(jid, round_index)
-    prompt = build_worker_prompt(
-        job["brief"],
-        allow_globs=job["allow_globs"] if role == "worker" else [],
-        deny_globs=job["deny_globs"],
-        forbid_commit=job["forbid_commit"],
-        audit_logs=audit_list,
-        round_index=round_index,
-        is_reply=False,
-        verify_cmds=(job.get("verify_cmds") or []) if role == "worker" else [],
-    )
-    _progress(quiet, f"{role} round 1 ({adapter.name}/{job['model']}) starting job={jid}...")
+    prompt = _round_prompt(job, round_index, reply)
+    sid = job["native_session_id"] if is_reply else None
+    action = f"resuming session={sid[:8]}" if sid is not None else f"starting job={jid}"
+    _progress(quiet, f"{role} round {round_index} ({adapter.name}/{job['model']}) {action}...")
     try:
-        _emit_worker_started(on_event, job, adapter, round_index, False)
+        _emit_worker_started(on_event, job, adapter, round_index, is_reply)
         result = _run_adapter_round(
             store,
             jid,
@@ -221,17 +139,22 @@ def _run_start_round(
             cwd=exec_cwd,
             role=role,
             model=job["model"],
-            effort=job["effort"],
-            resume_session_id=None,
+            effort=job.get("effort"),
+            resume_session_id=sid,
             round_dir=rdir,
             timeout=timeout,
-            binary=job["binary"],
-            max_output_tokens=job["max_output_tokens"],
-            max_model_request_retries=job["max_model_request_retries"],
+            binary=binary or job.get("binary"),
+            max_output_tokens=job.get("max_output_tokens"),
+            max_model_request_retries=job.get("max_model_request_retries"),
         )
-        after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=job["deny_globs"])
+        after = capture_snapshot(exec_cwd, audit_logs=audit_list, deny_globs=deny_list)
         peer_after = store.peer_worker_allow_globs(jid, cwd=exec_cwd)
-        gate = _start_gate(exec_cwd, job, before, after, sorted(set(peer_before) | set(peer_after)))
+        peer_globs = sorted(set(peer_before) | set(peer_after))
+        if nonfile_snap is None:
+            gate = _start_gate(exec_cwd, job, before, after, peer_globs)
+            cumulative = list(gate.touched_files)
+        else:
+            gate, cumulative = _reply_gate(exec_cwd, job, before, after, nonfile_snap, peer_globs)
         _emit_gate_checked(on_event, jid, round_index, role, gate)
         parsed = parse_turn_response(result.response_text, role=role)
         rec = _save_round_artifacts(
@@ -243,8 +166,8 @@ def _run_start_round(
             kind=role,
             round_index=round_index,
         )
-        job["native_session_id"] = result.native_session_id
-        job["touched_files"] = list(gate.touched_files)
+        job["native_session_id"] = (result.native_session_id or sid) if is_reply else result.native_session_id
+        job["touched_files"] = cumulative
         _sync_worktree_patch(store, job, exec_cwd)
         job["rounds"].append(rec)
         job["credits_summary"] = _recompute_credits(job["rounds"])
@@ -261,8 +184,11 @@ def _run_start_round(
         raise
     _round_progress(quiet, role, round_index, result, parsed, gate)
     payload = _finalize_cancel_if_requested(store, jid) or _compact_payload(job)
-    _emit_completed(on_event, jid, "start", payload)
+    _emit_completed(on_event, jid, "reply" if is_reply else "start", payload)
     return payload
+
+
+_run_start_round = _run_worker_round
 
 
 def _prepare_worktree(
@@ -370,33 +296,16 @@ def start_job(
         if not effective_use_worktree and before.files:
             backup_pre_dirty_files(exec_cwd, before, backup_dir)
         job = _new_job(
-            jid,
-            exec_cwd=exec_cwd,
-            source_cwd=source_cwd,
-            worktree_info=worktree_info,
-            backup_dir=backup_dir,
-            before=before,
-            role=role,
-            adapter=adapter,
-            resolved_model=resolved_model,
-            resolved_effort=resolved_effort,
-            brief=brief,
-            binary=binary,
-            allow_list=allow_list,
-            deny_list=deny_list,
-            audit_list=audit_list,
-            verify_list=verify_list,
-            forbid_commit=forbid_commit,
-            allow_opaque=allow_opaque,
-            allow_non_git=allow_non_git,
-            enforce_verify=enforce_verify,
-            review=review,
-            max_output_tokens=max_output_tokens,
-            max_model_request_retries=max_model_request_retries,
-            reviewer_backend=reviewer_backend,
-            reviewer_model=reviewer_model,
-            reviewer_effort=reviewer_effort,
-            max_fix_rounds=max_fix_rounds,
+            jid, exec_cwd=exec_cwd, source_cwd=source_cwd, worktree_info=worktree_info,
+            backup_dir=backup_dir, before=before, role=role, adapter=adapter,
+            resolved_model=resolved_model, resolved_effort=resolved_effort,
+            brief=brief, binary=binary, allow_list=allow_list, deny_list=deny_list,
+            audit_list=audit_list, verify_list=verify_list, forbid_commit=forbid_commit,
+            allow_opaque=allow_opaque, allow_non_git=allow_non_git,
+            enforce_verify=enforce_verify, review=review,
+            max_output_tokens=max_output_tokens, max_model_request_retries=max_model_request_retries,
+            reviewer_backend=reviewer_backend, reviewer_model=reviewer_model,
+            reviewer_effort=reviewer_effort, max_fix_rounds=max_fix_rounds,
             max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets,
         )
         store.create_job(job)
@@ -421,37 +330,17 @@ def _reply_gate(
     nonfile_snap: WorkspaceSnapshot,
     peer_globs: list[str],
 ) -> tuple[Any, list[str]]:
-    role = job["role"]
-    allow_list = job["allow_globs"]
-    deny_list = job["deny_globs"]
-    round_delta = filter_peer_delta(
-        compute_delta(before, after),
-        role=role,
-        allow_globs=allow_list,
-        deny_globs=deny_list,
-        ignore_peer_globs=peer_globs,
-    )
     raw_init = job.get("initial_snapshot")
     init_snap = WorkspaceSnapshot.from_dict(raw_init) if isinstance(raw_init, dict) and raw_init else before
-    committed: set[str] = set()
-    if not job["forbid_commit"] and init_snap.head and after.head and init_snap.head != after.head:
-        committed = set(
-            filter_peer_delta(
-                committed_files_between(exec_cwd, init_snap.head, after.head),
-                role=role,
-                allow_globs=allow_list,
-                deny_globs=deny_list,
-                ignore_peer_globs=peer_globs,
-            )
-        )
-    candidates = set(job.get("touched_files") or []) | set(round_delta) | committed
+    changed, committed = _round_delta(exec_cwd, job, before, after, peer_globs, init_snap.head)
+    candidates = set(job.get("touched_files") or []) | changed | committed
     cumulative = sorted(f for f in candidates if f in committed or init_snap.files.get(f) != after.files.get(f))
     gate = evaluate_gate(
         nonfile_snap,
         after,
-        role=role,
-        allow_globs=allow_list,
-        deny_globs=deny_list,
+        role=job["role"],
+        allow_globs=job["allow_globs"],
+        deny_globs=job["deny_globs"],
         forbid_commit=job["forbid_commit"],
         allow_non_git=job["allow_non_git"],
         touched_override=cumulative,
@@ -476,8 +365,6 @@ def _run_reply_round(
 ) -> dict[str, Any]:
     job_id = job["job_id"]
     resolved_cwd = Path(job["cwd"]).resolve()
-    role = job["role"]
-    sid = job["native_session_id"]
     audit_list = list(job.get("audit_logs") or [])
     deny_list = list(job.get("deny_globs") or [])
     peer_before = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
@@ -490,72 +377,10 @@ def _run_reply_round(
     nonfile_snap = WorkspaceSnapshot.from_dict(job["gate_baseline"])
     job["state"] = "running"
     _save_round_job(store, job)
-    round_index = len(job.get("rounds") or []) + 1
-    rdir = store.round_dir(job_id, round_index)
-    prompt = build_worker_prompt(
-        message,
-        allow_globs=job["allow_globs"] if role == "worker" else [],
-        deny_globs=deny_list,
-        forbid_commit=job["forbid_commit"],
-        audit_logs=audit_list,
-        round_index=round_index,
-        is_reply=True,
-        verify_cmds=(job.get("verify_cmds") or []) if role == "worker" else [],
+    return _run_worker_round(
+        store, job, adapter, before, peer_before, quiet, timeout, on_event,
+        reply=message, binary=binary, nonfile_snap=nonfile_snap,
     )
-    _progress(quiet, f"{role} round {round_index} ({adapter.name}/{job['model']}) resuming session={sid[:8]}...")
-    try:
-        _emit_worker_started(on_event, job, adapter, round_index, True)
-        result = _run_adapter_round(
-            store,
-            job_id,
-            adapter,
-            prompt=prompt,
-            cwd=resolved_cwd,
-            role=role,
-            model=job["model"],
-            effort=job.get("effort"),
-            resume_session_id=sid,
-            round_dir=rdir,
-            timeout=timeout,
-            binary=binary or job.get("binary"),
-            max_output_tokens=job.get("max_output_tokens"),
-            max_model_request_retries=job.get("max_model_request_retries"),
-        )
-        after = capture_snapshot(resolved_cwd, audit_logs=audit_list, deny_globs=deny_list)
-        peer_after = store.peer_worker_allow_globs(job_id, cwd=resolved_cwd)
-        peer_globs = sorted(set(peer_before) | set(peer_after))
-        gate, cumulative = _reply_gate(resolved_cwd, job, before, after, nonfile_snap, peer_globs)
-        _emit_gate_checked(on_event, job_id, round_index, role, gate)
-        parsed = parse_turn_response(result.response_text, role=role)
-        rec = _save_round_artifacts(
-            rdir,
-            prompt=prompt,
-            result=result,
-            parsed=parsed.to_dict(),
-            gate=gate.to_dict(),
-            kind=role,
-            round_index=round_index,
-        )
-        job["native_session_id"] = result.native_session_id or sid
-        job["touched_files"] = cumulative
-        _sync_worktree_patch(store, job, resolved_cwd)
-        job["rounds"].append(rec)
-        job["credits_summary"] = _recompute_credits(job["rounds"])
-        job["state"] = _state_from_worker_round(role, gate.passed, parsed.status)
-        job["last_error"] = None
-        job["last_error_phase"] = None
-        _save_round_job(store, job)
-    except BaseException as exc:
-        finalized = _finalize_cancel_if_requested(store, job_id)
-        if finalized is not None:
-            return finalized
-        _record_partial_edits(store, job, exec_cwd=resolved_cwd, before=before, audit_list=audit_list)
-        _mark_error(store, job, exc, phase=role)
-        raise
-    _round_progress(quiet, role, round_index, result, parsed, gate)
-    payload = _finalize_cancel_if_requested(store, job_id) or _compact_payload(job)
-    _emit_completed(on_event, job_id, "reply", payload)
-    return payload
 
 
 def reply_job(

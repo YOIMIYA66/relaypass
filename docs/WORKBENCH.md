@@ -20,7 +20,13 @@ Copy the URL printed on startup exactly, including its host and port. Append `?m
 | `--port PORT` | Default: `0`, which selects a free local port. |
 | `--open` / `--no-open` | Open the browser or print the URL only. Default: `--no-open`. |
 | `--token TOKEN` | Optional 24–128 character URL-safe ASCII session token. Omit it to generate a random token. |
-| `--allow-non-loopback` | Reserved. This workbench still rejects non-loopback binding. |
+| `--notify` | Show desktop alerts for new pending decisions and approvals. Off by default. |
+
+### Desktop alerts
+
+Run `relaypass ui --notify` or `relaypass watch --notify` against the shared state directory. Use one monitor to avoid duplicate alerts. Each process skips existing tickets on startup and checks for new pending tickets every two seconds in the UI or every watch tick. A single `watch --once` snapshot cannot monitor future tickets.
+
+Alerts show a ticket type and handoff prompt. Generated ticket and thread IDs may appear on the lock screen. Custom IDs and free-form content stay hidden. Open the inbox to read the request and inspect evidence before acting. Alerts never resolve a decision or grant approval. Delivery depends on desktop permissions and PowerShell WinRT on Windows, `osascript` on macOS or `notify-send` on Linux. On a headless machine, use the inbox directly.
 
 ## Four views
 
@@ -33,7 +39,9 @@ Copy the URL printed on startup exactly, including its host and port. Append `?m
 
 Use `Cmd/Ctrl+K` to focus the filter and `J` / `K` to move through the current inbox or job list. In the inbox, `A` / `R` focuses the available Approve or Reject button without submitting it. The workbench reads fresh state after actions and when the local server announces changes. Wide and compact views use the same bundled assets; no fonts, libraries, or chart services are fetched remotely.
 
-The **Lineage** first-pass badge is job-specific and can be unknown. **Telemetry** delegates to `relaypass stats` (`collect_stats`); without a first-pass rate recorded by that source, it displays an em dash rather than `1 − rework rate`. Unrecorded latency, credits, or cost are also unavailable, not zero. The overall gate-pass rate is based on checked jobs; each backend row's rate is based on that backend's checked rounds. Rejection percentages are shares of the displayed categories, not of all jobs or an unreported global total. A single job can contribute more than one violation.
+**Lineage** shows `GATE_PASSED` when a round passed its gate and has no explicit verdict or failed verification. The first-pass badge is job-specific and can be unknown.
+
+**Telemetry** uses `relaypass stats`. Filtering by backend counts jobs owned by that backend, falling back to the first worker when ownership is missing. A reviewer alone does not own a job. First-pass rate counts successful jobs with passing gate or review evidence, no rework and no recorded failure. The denominator includes measured successes and failures, excluding active jobs, ambiguous outcomes and jobs without rounds. Independent review failures count even when filtering by worker. Missing rates, latency, credits and cost appear as an em dash. The overall gate-pass rate is based on checked jobs; each backend row's rate is based on that backend's checked rounds. Rejection percentages are shares of the displayed categories, not of all jobs or an unreported global total. A single job can contribute more than one violation.
 
 ## Local-only security
 

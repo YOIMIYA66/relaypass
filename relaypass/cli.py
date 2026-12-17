@@ -54,6 +54,7 @@ from .stats import collect_stats, format_stats_output
 from .store import JobStore, default_state_dir
 from .ui_server import run_ui_command
 from .validate import render_validation_text, validate_file
+from .tunnel import run_tunnel_command
 from .watch import watch_loop
 
 STATE_EXIT_CODES: dict[str, int] = {
@@ -286,6 +287,7 @@ def _init_command(args: argparse.Namespace, store: JobStore) -> dict[str, Any]:
 def _watch_command(args: argparse.Namespace, store: JobStore) -> int:
     return watch_loop(
         store,
+        notify=args.notify,
         once=bool(args.once),
         interval=args.interval,
         limit=args.limit,
@@ -524,9 +526,17 @@ def main(argv: list[str] | None = None) -> int:
     pretty = False
 
     try:
-        args = parser.parse_args(argv)
+        tokens = sys.argv[1:] if argv is None else argv
+        try:
+            args = parser.parse_args(tokens)
+        except RelayError:
+            if tokens[:1] == ["tunnel"]:
+                raise RelayError("invalid_args", "Invalid tunnel options; see tunnel --help. Use key references only.") from None
+            raise
         pretty = bool(getattr(args, "pretty", False))
 
+        if args.command == "tunnel":
+            return run_tunnel_command(args)
         if args.command == "probe":
             if args.binary is not None and len(args.backend) != 1:
                 raise RelayError("conflicting_args", "--binary requires exactly one --backend")

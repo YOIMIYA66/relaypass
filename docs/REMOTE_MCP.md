@@ -1,149 +1,197 @@
 # Running relaypass as a remote MCP server
 
-`relaypass mcp --transport http` serves the same gated job operations as the stdio server, but over the
-[Model Context Protocol](https://modelcontextprotocol.io) Streamable HTTP transport (`2025-03-26`) so a remote
-web MCP client can inspect an authorized project and delegate long-running work to the local agent CLIs. This page
-covers the security model, a hardened launch, private tunnel setup, and the recommended client workflow.
+Use a **private stdio tunnel** if your web MCP client supports one. The tunnel client connects outbound
+and starts a local relaypass process. No public port is required. If your client needs an HTTPS URL,
+use [Streamable HTTP](#streamable-http) behind an authenticated gateway. For a local client alone,
+see [MCP.md](MCP.md).
 
-For local stdio registration, see [MCP.md](MCP.md).
+## Private stdio tunnel setup and account switching
 
-## Overview and security model
+### Five-minute quickstart
 
-A remote web caller is untrusted by default. It may be steered by prompt injection, may hallucinate paths or
-commands, and may time out a long tool call at 30–120 seconds. Exposing a full-privilege filesystem or shell MCP
-server to that caller is unsafe. Instead, `relaypass` keeps every mutation server-side and fails closed:
+Have Python 3.11+, relaypass 2.1 or later, and the official tunnel binary for your service installed.
+Replace all placeholders, including `tunnel_<32-char-id>`. Use absolute paths. Choose a private
+`<state-dir>` outside the allowed repositories. Local and remote MCP hosts must use the same
+`--state-dir` to see the same jobs and [collaboration hub](HUB.md). Anyone with access to that
+hub may see its history. Use separate state directories for separate trust boundaries.
 
-- **Fail-closed workspace lock.** `--allowed-root` pins the one project tree the server may touch. Every tool call
-  is re-validated against it; nothing outside the root is readable or writable.
-- **Capability lock.** `--allowed-backend`, `--require-worktree`, `--read-only`, and `--disable-verify-cmds`
-  bound which agents may run and which commands they may execute, regardless of what the caller requests.
-- **Bearer authentication.** Requests must carry `Authorization: Bearer <token>`, compared in constant time. Auth
-  is mandatory unless explicitly disabled on a loopback-only listener.
-- **Origin validation.** State-changing requests must come from an allowed `Origin`, blocking browser-based
-  cross-site abuse.
-- **Non-blocking, idempotent async delegation.** Long runs return a `task_id`/`job_id` immediately; the caller polls
-  for progress instead of holding one HTTP request open past its timeout. Pass an optional `idempotency_key` (1–128
-  printable non-whitespace characters) on `relaypass_dispatch` so HTTP retries return the existing task with
-  `deduplicated: true` instead of launching duplicate model runs; reusing a key with different arguments fails closed
-  with `idempotency_conflict`.
-- **Incremental progress and explicit terminal states.** `relaypass_poll` and `relaypass_wait` return incremental
-  `cursor`/`next_cursor` pagination, live status, `elapsed_ms`, gate details, and bounded diff/log summaries alongside
-  `created_at`/`updated_at`/`finished_at` timestamps; `relaypass_wait` also reports `timed_out` and `waited_ms`.
-  Terminal task states are `completed`, `failed`, `aborted`, and `cancelled`.
-- **Bounded read-only context.** `relaypass_repo_status`, `relaypass_repo_diff`, and `relaypass_repo_read` expose
-  just enough repository context with byte caps, path confinement, and secret redaction — never a raw shell.
+**1. Register the tunnel.** In the web client's account and organization, create a private tunnel
+for a custom MCP app. Save its tunnel ID and put its runtime key in a secret manager. For a custom
+icon, use `docs/assets/icon-128.png` (128 × 128, at most 10 KB) from the release assets.
 
-## Quick start
+**2. Check compatibility.** The helper expects `tunnel-client` on PATH or an executable supplied
+via `--tunnel-bin`. Check its `init --help` and `run --help` before continuing. It must support the
+`sample_mcp_stdio_local` sample, `--profile-dir`, `--profile`, `--tunnel-id`, `--mcp-command`, an
+`env:` control-plane key reference, `--health.url-file` and `--mcp.stdio-send-initialized-notification`.
+The helper stores generated profiles in `<state-dir>/tunnel/profiles` and runs the client in `<state-dir>/tunnel`.
+If your binary uses different options, configure it with its own tools and the stdio command below.
 
-Launch a hardened listener bound to loopback:
+**3. Configure the profile.** Have your secret manager inject `CONTROL_PLANE_API_KEY` into the
+supervisor environment. Use `--api-key-env OTHER_VARIABLE` to change the variable name. Keep
+key values out of command arguments, YAML, transcripts and logs. Initialization uses `--force`
+for the selected profile (default `relaypass`). Pick a unique `--profile` if sharing a machine.
+
+```sh
+relaypass tunnel init --state-dir "<state-dir>" --tunnel-id "tunnel_<32-char-id>" --root "<project-dir>"
+relaypass tunnel roots --state-dir "<state-dir>"
+```
+
+Optionally add another trusted repository before startup. Check the list again after changes.
+
+```sh
+relaypass tunnel add-root "<second-project-dir>" --state-dir "<state-dir>"
+relaypass tunnel roots --state-dir "<state-dir>"
+```
+
+**4. Start one supervisor.** On macOS or Linux, run this in a dedicated terminal and use another
+terminal for status. For background operation use the launch guidance from `init` or configure your
+service manager with the same interpreter, state directory and protected environment.
+
+```sh
+relaypass tunnel supervise --state-dir "<state-dir>"
+```
+
+On Windows, for unattended sign-in, use the following **instead of** the first `init` and foreground
+launch. Enter the key at the hidden prompt. DPAPI protects it for the current Windows user. The logon
+task starts `pythonw.exe` and the supervisor decrypts the key in memory. Start the task now with
+`restart` so you can check it without signing out.
+
+```powershell
+relaypass tunnel init --state-dir "<state-dir>" --tunnel-id "tunnel_<32-char-id>" --root "<project-dir>" --store-dpapi --install-task
+relaypass tunnel restart --state-dir "<state-dir>" --wait-seconds 20
+```
+
+**5. Check readiness and connect.**
+
+```sh
+relaypass tunnel status --state-dir "<state-dir>"
+```
+
+Look for `"pid_alive": true`, `"roots_valid": true` and `"ready": true`. The client binds its health listener to
+`127.0.0.1:0` (a dynamically assigned port), and `supervise` passes `--health.url-file` so the client writes
+its resolved loopback URL to `<state-dir>/tunnel/health-url.txt` for `/readyz` probes. A restart clears the
+previous health URL before starting the new process.
+Select the connected tunnel in the app, enable it for the conversation and verify the tool list.
+
+### How project authorization works
+
+The supervisor's MCP child runs the equivalent of this command. A local stdio client can launch
+the same command to use the same state and restrictions.
+
+```sh
+python -m relaypass mcp --state-dir "<state-dir>" --allowed-roots-file "<state-dir>/tunnel/projects.txt" --require-worktree --disable-verify-cmds
+```
+
+Use a regular UTF-8 file with one existing absolute directory per line, without quotes. Blank lines
+and lines beginning with `#` are ignored. A missing, unreadable, symlinked, empty or comment-only
+file, a linked ancestor or any invalid directory blocks startup even if separate `--allowed-root` flags are valid.
+Those flags add to the file's roots. Omitting both options leaves the root policy unrestricted.
+
+Use `relaypass tunnel remove-root "<project-dir>" --state-dir "<state-dir>"` to withdraw a root.
+Stop active access first for urgent removals. Policy loads at process startup, so restart **every**
+MCP host that reads the file after editing it. The optional `--restart` flag on root edits prints
+a restart command to run separately. Stop a manual foreground supervisor before starting
+another. Never expose a home directory or the state directory. Worktree and verification flags
+limit operations, but backend CLIs still run with local user permissions.
+
+### Verify both directions
+
+1. Run `relaypass tunnel status --state-dir "<state-dir>"`. Check readiness and the intended roots.
+2. Ask the web client to call `relaypass_repo_status` with `cwd` set to the authorized project.
+   Compare its branch and HEAD with local Git.
+3. In the web client call `relaypass_thread_create` with a test title and project `cwd`, then
+   `relaypass_post_message` with the returned `thread_id`, `sender="remote"` and `body="ping"`.
+   In the local MCP client call `relaypass_inbox` for that thread and confirm the text.
+4. In the local MCP client call `relaypass_post_message` with the same ID, `sender="local"`
+   and `body="pong"`. In the web client read `relaypass_inbox` from the last `next_cursor`
+   and confirm the reply. Page while `has_more` is true.
+
+Wake-up prompt for a new conversation:
+
+```text
+Use relaypass_thread_get and relaypass_inbox for <thread-id> from cursor <last-cursor>.
+Read all new messages, check must_preserve and summarize pending decisions before taking action.
+```
+
+For desktop alerts on new decision and approval tickets run `relaypass ui --notify --state-dir "<state-dir>"`.
+Ordinary test messages do not trigger ticket alerts.
+
+### Switch accounts or organizations
+
+1. Stop the foreground supervisor or pause its service and disconnect the old app. Revoke the old
+   runtime key in the old account. Remove old key injections from any service configuration.
+2. Create a new tunnel and runtime key in the **same account and organization as the new web app**.
+   A healthy tunnel in another organization can still be invisible to this app.
+3. Repeat `init` with the new ID, intended roots and updated environment or a fresh `--store-dpapi`
+   prompt. The helper stops the tracked old tunnel PID before reconfiguration. Reuse the state
+   directory only when the new account is authorized to read the existing `hub.db`, including
+   threads, messages, decisions and approvals. Changing credentials does not erase that database.
+4. Run `relaypass tunnel restart --state-dir "<state-dir>"` for a managed restart or relaunch
+   the foreground supervisor. Verify the old connection is offline and repeat the four checks above.
+
+### Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| Tunnel offline | Check the binary's supported options, supervisor environment, account, roots, PID and current health URL. A local HTTP 200 alone cannot confirm account access. |
+| Icon rejected | Use the 128 px PNG and check the file is at most 10 KB. |
+| Windows proxy required | Check the task user's Internet Settings. Explicit HTTP_PROXY or HTTPS_PROXY settings take precedence over automatic proxy detection. |
+| Closing the terminal yields `0xC000013A` | Use the Windows logon task with `pythonw.exe` and restart it. |
+| Tool list stale | Refresh or reconnect the app and open a new conversation after restarting the MCP host. |
+| `WinError 32` during upgrade | Stop processes holding the executable open, upgrade, then launch with `python -m relaypass mcp`. |
+| Old account remains online | Stop duplicate supervisors, check the tracked PID, revoke the old key, repeat `init` and restart. |
+
+## Streamable HTTP
+
+For URL-based clients use [MCP](https://modelcontextprotocol.io) Streamable HTTP (`2025-03-26`).
+Keep the listener on loopback. Generate a strong independent Bearer token in a private shell and
+provision it securely to the client. This example uses Bash.
 
 ```bash
 export RELAYPASS_MCP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-relaypass mcp --transport http \
-  --host 127.0.0.1 \
-  --port 8765 \
-  --allowed-root "<project>" \
-  --allowed-backend "<cli>" \
-  --require-worktree \
-  --disable-verify-cmds \
-  --token-env RELAYPASS_MCP_TOKEN
+relaypass mcp --transport http --host 127.0.0.1 --port 8765 \
+  --state-dir "<state-dir>" --allowed-root "<project-dir>" --allowed-backend "<cli>" \
+  --require-worktree --disable-verify-cmds --token-env RELAYPASS_MCP_TOKEN
 ```
 
-- `<project>` is the single repository tree the caller may inspect and delegate against.
-- `<cli>` is any installed official backend CLI name the caller is allowed to drive.
-- `--token-env` names the environment variable holding the Bearer token; keep the value out of logs and configs.
+Choose an installed backend for `<cli>`. Consider `--read-only` for inspection or `--require-approval`
+for high-risk mutations. Keep authentication enabled even when a tunnel forwards to loopback.
+Use `--allowed-origin` only for a trusted additional browser origin. When present, the Origin
+header must match an allowed origin or loopback.
 
-### Liveness and session lifecycle
-
-Check the process is up before pointing a tunnel at it:
+Check liveness and the authenticated endpoint from a shell with the same token. Supplying the
+header on stdin keeps the token out of curl's command arguments.
 
 ```bash
 curl -fsS http://127.0.0.1:8765/health
+printf 'Authorization: Bearer %s\n' "$RELAYPASS_MCP_TOKEN" | \
+  curl -fsS -H @- -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' http://127.0.0.1:8765/mcp
 ```
 
-`GET /health` returns a small JSON object with an `ok`/`status` field and does not require a Bearer token. It is a
-readiness probe only — it never touches a backend.
+`GET /health` is unauthenticated and does not invoke a backend. For a session, POST `initialize`
+to `/mcp`, send the returned `Mcp-Session-Id` header on subsequent requests, then DELETE `/mcp`
+with that header. Reinitialize if the session disappears after a restart.
 
-Streamable HTTP session handling follows the spec:
+### Cloudflare Named Tunnel
 
-1. The client `POST`s `initialize` to `/mcp`; the response carries an `Mcp-Session-Id` header.
-2. The client sends `Mcp-Session-Id` on every subsequent request so the server can resume the session and its
-   progress stream.
-3. `DELETE /mcp` (or an idle timeout) ends the session; a later request without a valid ID gets a fresh session.
-
-## Recommended private tunnel: OpenAI Secure MCP Tunnel
-
-The recommended way to reach a loopback-bound relaypass server from a remote web MCP client is an **outbound-only
-private tunnel**, such as the official OpenAI Secure MCP Tunnel. The local host dials out to the tunnel service;
-there is no public inbound port, so the machine is never directly exposed to the internet.
-
-Workflow:
-
-1. Run `relaypass mcp --transport http --host 127.0.0.1 ...` exactly as above, with a strong Bearer token.
-2. Start the official tunnel client configured for your relaypass endpoint (`http://127.0.0.1:8765/mcp`) and token.
-3. Confirm the tunnel client reports a connected, healthy state.
-
-Verify:
-
-```bash
-curl -fsS http://127.0.0.1:8765/health              # local readiness
-curl -fsS -H "Authorization: Bearer $RELAYPASS_MCP_TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' \
-  http://127.0.0.1:8765/mcp                          # auth + protocol round-trip
-```
-
-If the local probe succeeds but the remote client cannot connect, the fault is in the tunnel, not relaypass.
-
-## Fallback tunnel: Cloudflare Named Tunnel
-
-When a private tunnel is unavailable, a user-owned Cloudflare **Named** Tunnel is a workable fallback. Prefer it
-over an ephemeral Quick Tunnel; see the cautions below.
-
-1. **Pin the version.** Install a specific `cloudflared` release and pin it in your automation instead of tracking
-   `@latest`, so an upstream release cannot silently change tunnel behavior.
-2. **Wait for readiness, don't sleep.** Poll `GET /health` until it returns success before starting the tunnel;
-   avoid fixed `sleep` delays that race the server's startup.
-3. **Enforce the Bearer header.** Keep relaypass auth enabled and terminate TLS at the tunnel edge so the
-   `Authorization: Bearer` header is required end to end.
-4. **Keep the root narrow.** Only expose the project you intend remote callers to reach.
-
-Why Quick Tunnel and legacy SSE are discouraged:
-
-- A **Quick Tunnel** hands out a rotating public hostname with no access control at the edge, inviting scanners and
-  making the Bearer token your only boundary. A Named Tunnel lets you keep a stable hostname and your own access
-  policy.
-- The **legacy HTTP+SSE transport** is superseded by Streamable HTTP (`2025-03-26`) and has awkward session and
-  reconnection semantics. Use `--transport http` (Streamable HTTP) for remote clients.
+Prefer an outbound-only private HTTP connector when available. For a user-owned Cloudflare Named
+Tunnel, pin the `cloudflared` release, wait for a successful local `/health` probe and route the
+protected HTTPS endpoint to `http://127.0.0.1:8765` with the `/mcp` path intact. Require TLS and
+access controls at the edge and forward the Bearer header to relaypass. Confirm an unauthenticated
+request cannot reach MCP tools. Avoid rotating public Quick Tunnel URLs without edge access control.
+Use Streamable HTTP in the client instead of the legacy HTTP+SSE transport.
 
 ## Recommended remote client workflow
 
-1. **Inspect context.** Call `relaypass_repo_status` for branch, HEAD, and working-tree state, then
-   `relaypass_repo_diff` and `relaypass_repo_read` for bounded, redacted views of the changes and files you need.
-   Every path is confined to `--allowed-root`; every payload is byte-capped and secret-redacted.
-2. **Dispatch long-running work.** Call `relaypass_dispatch` with `tool` (`relaypass_start`, `relaypass_cycle`,
-   `relaypass_review`, `relaypass_reply`, or `relaypass_flow_run`), `arguments`, and an optional per-intent
-   `idempotency_key` (1–128 printable non-whitespace characters). It returns a `task_id`/`job_id` immediately so the
-   HTTP call never blocks past a client timeout. Replaying the same `idempotency_key` with matching arguments returns
-   the existing task (`deduplicated: true`) without running the worker twice; reusing the key with different arguments
-   fails closed with `idempotency_conflict`.
-3. **Poll incrementally.** Use `relaypass_wait` with `max_wait_seconds <= 25`, or `relaypass_poll` with the returned
-   `cursor`, to fetch new phase events, live status, `elapsed_ms`, gate details, and bounded diff/log summaries, along
-   with `created_at`/`updated_at`/`finished_at` timestamps. Use `next_cursor` and `has_more_events` to page
-   incrementally; `relaypass_wait` also reports `timed_out` and `waited_ms`. Keep each poll short and loop until the
-   job reaches an explicit terminal state (`completed`, `failed`, `aborted`, or `cancelled`).
-4. **Inspect and apply.** Read `relaypass_report` and `relaypass_stats` for the rendered audit and metrics, then
-   apply or revert with `relaypass_apply` / `relaypass_revert` under the server-side gates.
-
-## Hardening checklist and `relaypass doctor`
-
-- Never bind `0.0.0.0` without TLS and authentication in front of it.
-- Never run `--allow-no-auth` outside loopback; it is for a single trusted local process only.
-- Keep `--allowed-root` as narrow as possible — one project, not a home directory.
-- Prefer `--require-worktree` so delegated edits land in an isolated worktree, not your live checkout.
-- Prefer `--disable-verify-cmds`, or an explicit `--verify-cmd-allow` list, so a remote caller cannot execute
-  arbitrary commands.
-- Pin tunnel client versions and gate tunnel startup on a successful `/health` probe.
-- Run `relaypass doctor` to confirm the remote MCP policy configuration: listener host/port, auth wiring, allowed
-  root and backends, and worktree/verify restrictions.
+1. Inspect branch and changes with `relaypass_repo_status`, `relaypass_repo_diff` and `relaypass_repo_read`.
+   These tools bound output. Review material before sharing it, even with automated redaction.
+2. Use `relaypass_dispatch` for long jobs. Supply `tool`, `arguments` and a unique `idempotency_key`
+   (1–128 printable non-whitespace characters). Retries with identical arguments return the original
+   task with `deduplicated: true`. Changing the request under that key gives `idempotency_conflict`.
+3. Keep the returned `task_id` and `job_id`. Use `relaypass_poll` or `relaypass_wait` with
+   `max_wait_seconds <= 25`. Advance `cursor` to `next_cursor` and page through `has_more_events`.
+   A wait timeout only ends that wait. Terminal states are `completed`, `failed`, `aborted` and `cancelled`.
+4. Review the gate evidence, `relaypass_report` and `relaypass_stats` before authorizing
+   `relaypass_apply` or `relaypass_revert`. Run `relaypass doctor` locally for configuration checks.
