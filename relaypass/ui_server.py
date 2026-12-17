@@ -55,11 +55,9 @@ _ACTION_ROUTE = re.compile(
 )
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/assets/xray.js": ("xray.js", "text/javascript; charset=utf-8"),
-    "/assets/lineage.js": ("lineage.js", "text/javascript; charset=utf-8"),
-    "/assets/telemetry.js": ("telemetry.js", "text/javascript; charset=utf-8"),
 }
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "

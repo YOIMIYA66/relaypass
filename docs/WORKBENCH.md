@@ -28,16 +28,17 @@ Run `relaypass ui --notify` or `relaypass watch --notify` against the shared sta
 
 Alerts show a ticket type and handoff prompt. Generated ticket and thread IDs may appear on the lock screen. Custom IDs and free-form content stay hidden. Open the inbox to read the request and inspect evidence before acting. Alerts never resolve a decision or grant approval. Delivery depends on desktop permissions and PowerShell WinRT on Windows, `osascript` on macOS or `notify-send` on Linux. On a headless machine, use the inbox directly.
 
-## Four views
+## Five views
 
 | View | What to check |
 | --- | --- |
-| **Decision & Approval Inbox** | Open a pending decision or approval. Inspect its bounded context and diff excerpt, resolve a decision with optional `must_preserve` constraints, or record an approval or rejection. Copying a handoff prompt does not send it. |
-| **Gate X-Ray** | Compare the unified or split diff with recorded gate, verification, review, and overlap evidence. Inspect allow/deny scope and the recorded secret and Git configuration checks. Apply or Revert requires an explicit confirmation for the selected job. Revert does not undo a patch already applied to the source checkout. |
-| **Lineage** | Follow recorded worker, verification, review, fix, and re-review evidence, linked decisions, and external reviews. Warm re-review is marked only if recorded. The view separates blocking and advisory findings, shows cumulative `must_preserve` constraints, and labels partial timelines. Use **Open in Gate X-Ray** to inspect the same job's diff. |
-| **Telemetry** | Filter persisted statistics by 7, 30, or 90 days, all time, and optionally a backend. Compare jobs, rounds, job states, gate-pass and rework rates, durations, usage, and top gate-violation groups. These are aggregates for the selected window, not a time-series predictor. |
+| **Threads & Artifacts** | Search collaboration threads by title, goal, ID, repo, or message text; filter by state and archive status; inspect message history, linked tickets, and SHA-256 verified artifacts in the built-in unified/split diff viewer; copy wake-up prompts; or close/reopen and archive/restore threads. |
+| **Decision & Approval Inbox** | Switch between `Pending`, `Resolved`, and `All` tickets. Inspect bounded context and diff excerpts, resolve decisions with optional `must_preserve` constraints, or record approvals and rejections. Copying a handoff prompt does not send it. |
+| **Gate X-Ray** | Compare the unified or split diff with recorded gate, verification, review, and overlap evidence. Inspect allow/deny scope and the recorded secret and Git configuration checks. Apply or Revert requires an explicit confirmation modal for the selected job. Revert does not undo a patch already applied to the source checkout. |
+| **Lineage** | Follow recorded worker, verification, review, fix, and re-review evidence, linked decisions, and external reviews. Warm re-review is marked only if recorded. The view separates blocking and advisory findings, shows cumulative `must_preserve` constraints, and labels partial timelines. |
+| **Telemetry** | Filter persisted statistics by 7, 30, or 90 days, all time, and optionally a backend. Compare jobs, rounds, job states, first-pass/gate-pass/rework rates, durations, usage, and top gate-violation groups rendered as local SVG bars. These are aggregates for the selected window, not a time-series predictor. |
 
-Use `Cmd/Ctrl+K` to focus the filter and `J` / `K` to move through the current inbox or job list. In the inbox, `A` / `R` focuses the available Approve or Reject button without submitting it. The workbench reads fresh state after actions and when the local server announces changes. Wide and compact views use the same bundled assets; no fonts, libraries, or chart services are fetched remotely.
+The left dock also displays the local **Private Tunnel & Authorized Roots** readiness status (`/api/tunnel`), allowing one-click filtering of threads by authorized repository. Use `Cmd/Ctrl+K` to open the native Command Palette to jump across views, threads, jobs, language (`中文 / EN`), or theme (`System` / `Light` / `Dark`). Wide and compact (`?mode=compact`) layouts use the same offline bundled assets (`relaypass/ui_assets/`); no fonts, libraries, or chart services are fetched remotely. To rebuild the frontend during development, run `pnpm install && pnpm run build` inside `web/`.
 
 **Lineage** shows `GATE_PASSED` when a round passed its gate and has no explicit verdict or failed verification. The first-pass badge is job-specific and can be unknown.
 
@@ -80,6 +81,6 @@ Send JSON objects to the POST routes; errors use `{"error":{"code":"…","messag
 
 ## Verification scope
 
-All four views were exercised in a real local browser against seeded state: Inbox and Gate X-Ray (PR #53), then Lineage and Telemetry, including secret redaction, filters, and the compact layout. Cross-platform CI (Ubuntu and Windows, Python 3.11 to 3.13) and the full local test suite passed for the release. This is local single-operator verification, not a multi-user or remote-exposure test.
+All five views (Threads & Artifacts, Inbox, Gate X-Ray, Lineage, Telemetry), Light/Dark themes, `中文 / EN` localization, and the Command Palette were exercised in a real local browser against seeded state, with zero console errors or CSP violations. Cross-platform CI (Ubuntu and Windows, Python 3.11 to 3.13) and the full local test suite passed for the release. This is local single-operator verification, not a multi-user or remote-exposure test.
 
 See the [Collaboration Hub](HUB.md) for the persisted state model and local approval lifecycle.

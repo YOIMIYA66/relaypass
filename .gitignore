@@ -9,3 +9,6 @@ build/
 state/
 .tmp/
 .archify/
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo

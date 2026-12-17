@@ -4,6 +4,20 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-17 — Verified Hub Artifacts, Tunnel Doctor & Frosted Acrylic Bilingual Workbench
+
+### Added
+
+- **Verified Hub Artifacts & Thread Lifecycle/Search (Phase 1):** Immutable SHA-256 artifact storage (`<state_dir>/hub_artifacts/`) with ordered multipart staging (up to 512 KiB per chunk, 2 MiB total), MCP tools `relaypass_artifact_put/get/list` and `relaypass_thread_update` (40 MCP tools total; 17 Hub tools), Hub CLI `artifacts`, `artifact-get`, `thread-close`, `thread-archive`, and literal substring thread search (`--query`, `--cwd`, `--include-archived`).
+- **Tunnel Diagnostics & Auto-Reload (Phase 1):** Added `relaypass tunnel doctor` (profile, binary, live help-flag probe, roots, DPAPI/env credential presence, proxy source, and daemon health without echoing secrets) and `add-root` / `remove-root --apply-restart`.
+- **Authenticated Workbench Hub APIs (Phase 1):** Token-protected `/api/threads`, `/api/threads/<id>`, `/api/artifacts/<id>` (redacted before slicing; binary metadata-only), `/api/inbox?status=pending|resolved|all`, `/api/tunnel`, `POST /api/threads/<id>/archive|state`, and SQLite `hub_revision` SSE triggers.
+- **Componentized Bilingual Frosted Acrylic Workbench (Phase 2):** Rebuilt the local `relaypass ui` frontend under `web/` (`Vite` + `React` + `TypeScript` + `Tailwind CSS` + `Lucide`) and compiled it offline into `relaypass/ui_assets/` (`index.html`, `styles.css`, `app.js`) with zero Python runtime dependencies, zero CDN assets, and strict `style-src 'self'` CSP compliance. Includes all five views (**Threads & Artifacts**, **Inbox** with pending/resolved history, **Gate X-Ray**, **Lineage**, **Telemetry** SVG charts), a **Private Tunnel & Authorized Roots** sidebar dock, Unified/Split diff viewer, `Cmd/Ctrl+K` native `<dialog>` Command Palette, live `中文 / EN` toggle, and Light/Dark/System theme switching.
+
+### Changed
+
+- Split `adapters/qoder.py`, `adapters/agy.py`, `schemas.py`, `cli.py`, and `hub_store.py` into focused companion modules while preserving public imports and keeping every module well within the 600-line ceiling.
+- Consolidated `relaypass/ui_assets/` from separate legacy JS scripts to a single offline module bundle (`app.js` + `styles.css` + `index.html`).
+
 ## [2.1.0] - 2026-12-17
 
 ### Added

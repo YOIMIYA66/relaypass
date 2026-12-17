@@ -211,7 +211,7 @@ class WorkbenchTelemetryTests(unittest.TestCase):
 
     def test_http_new_assets_and_routes_preserve_local_headers(self) -> None:
         self._job("http-job", rounds=[])
-        paths = ("/assets/lineage.js", "/assets/telemetry.js", "/api/jobs/http-job/lineage", "/api/telemetry")
+        paths = ("/assets/app.js", "/assets/styles.css", "/api/jobs/http-job/lineage", "/api/telemetry")
         with _serve(self.store) as address:
             for path in paths:
                 with self.subTest(path=path):

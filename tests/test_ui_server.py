@@ -118,9 +118,9 @@ class UiServerTests(unittest.TestCase):
     def test_static_assets_csp_headers_and_whitelist(self) -> None:
         for route, expected_mime in (
             ("/", "text/html"),
+            ("/favicon.svg", "image/svg+xml"),
             ("/assets/styles.css", "text/css"),
             ("/assets/app.js", "text/javascript"),
-            ("/assets/xray.js", "text/javascript"),
         ):
             status, headers, body = _http_request("127.0.0.1", self.port, "GET", route)
             self.assertEqual(status, 200, route)
@@ -132,6 +132,11 @@ class UiServerTests(unittest.TestCase):
             self.assertIn("script-src 'self'", headers["content-security-policy"])
             self.assertNotIn("unsafe-inline", headers["content-security-policy"])
             self.assertNotIn(self.server.token.encode("ascii"), body)
+            if route == "/":
+                html = body.decode("utf-8")
+                self.assertNotIn("http://", html)
+                self.assertNotIn("https://", html)
+                self.assertNotIn("<style", html.lower())
 
         status, _, body = _http_request("127.0.0.1", self.port, "HEAD", "/")
         self.assertEqual(status, 200)
