@@ -105,7 +105,7 @@ export function TelemetryView({
       ) : (
         <>
           {/* KPI Row */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             {[
               [
                 t("kpiJobs"),
@@ -119,9 +119,9 @@ export function TelemetryView({
               [t("kpiCredits"), t.num(summary.total_credits)],
               [t("kpiCost"), t.cost(summary.total_cost_usd)],
             ].map(([label, value]) => (
-              <div key={label} className="acrylic-pane acrylic-card-hover rounded-2xl p-4">
-                <div className="text-xs text-[var(--ink-muted)]">{label}</div>
-                <div className="mt-1.5 text-xl font-semibold tracking-tight text-[var(--ink-primary)] tabular-nums">
+              <div key={label} className="acrylic-pane acrylic-card-hover rounded-2xl p-5">
+                <div className="text-[12.5px] text-[var(--ink-muted)]">{label}</div>
+                <div className="mt-2 text-[22px] font-semibold tracking-tight text-[var(--ink-primary)] tabular-nums">
                   {value}
                 </div>
               </div>
@@ -130,7 +130,7 @@ export function TelemetryView({
 
           {/* Two distribution panes */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <section className="acrylic-pane space-y-3.5 rounded-2xl p-4">
+            <section className="acrylic-pane space-y-4 rounded-2xl p-5">
               <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">{t("stateDistribution")}</h3>
               <div className="space-y-3">
                 {statesEntries.map(([st, count]) => {
@@ -158,7 +158,7 @@ export function TelemetryView({
               </div>
             </section>
 
-            <section className="acrylic-pane space-y-3.5 rounded-2xl p-4">
+            <section className="acrylic-pane space-y-4 rounded-2xl p-5">
               <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">{t("topGateRejections")}</h3>
               {data.gate_rejections.length === 0 ? (
                 <p className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("noGateRejections")}</p>
@@ -190,7 +190,7 @@ export function TelemetryView({
           </div>
 
           {/* Backend table */}
-          <section className="acrylic-pane space-y-3 rounded-2xl p-4">
+          <section className="acrylic-pane space-y-3.5 rounded-2xl p-5">
             <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">{t("backendBreakdown")}</h3>
             <div className="scroller overflow-x-auto">
               <table className="w-full text-left text-xs">

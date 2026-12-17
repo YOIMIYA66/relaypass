@@ -743,10 +743,10 @@ button:focus-visible {
 .nav-dock-item::before {
   content: "";
   position: absolute;
-  left: 3px;
+  left: 5px;
   top: 50%;
-  width: 3px;
-  height: 16px;
+  width: 3.5px;
+  height: 22px;
   border-radius: 999px;
   background: var(--accent);
   opacity: 0;

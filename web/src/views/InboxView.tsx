@@ -95,9 +95,9 @@ export function InboxView({
   };
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[356px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[364px_minmax(0,1fr)]">
       {/* Left: Sliding Filter + Tickets */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3.5">
         <SegmentedControl
           options={statusOptions}
           value={statusFilter}
@@ -106,7 +106,7 @@ export function InboxView({
           size="sm"
         />
 
-        <div className="scroller mt-3 flex-1 space-y-1.5 overflow-y-auto pr-1">
+        <div className="scroller mt-3.5 flex-1 space-y-2 overflow-y-auto pr-1">
           {tickets.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <InboxIcon className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
@@ -119,7 +119,7 @@ export function InboxView({
                 type="button"
                 data-active={ticket.id === selected?.id}
                 onClick={() => setSelectedId(ticket.id)}
-                className="row-interactive w-full rounded-xl p-2.5 text-left"
+                className="row-interactive w-full rounded-xl p-3 text-left"
               >
                 <div className="flex items-center justify-between gap-2">
                   <Badge tone={ticket.kind === "decision" ? "accent" : "warn"}>
@@ -134,7 +134,7 @@ export function InboxView({
                     {t.state(ticket.status)}
                   </Badge>
                 </div>
-                <div className="mt-1.5 line-clamp-2 text-[13px] font-medium text-[var(--ink-primary)]" title={ticket.title}>
+                <div className="mt-2 line-clamp-2 text-[13.5px] font-medium leading-snug text-[var(--ink-primary)]" title={ticket.title}>
                   {ticket.title}
                 </div>
                 <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
@@ -148,14 +148,14 @@ export function InboxView({
       </section>
 
       {/* Right: Ticket Detail & Actions */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-5">
         {!selected ? (
           <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
             <CheckCircle2 className="mb-2 h-8 w-8 opacity-40" />
             <p>{t("selectTicket")}</p>
           </div>
         ) : (
-          <div key={selected.id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
+          <div key={selected.id} className="panel-enter scroller flex-1 space-y-5 overflow-y-auto pr-1">
             <div className="border-b border-[var(--border-subtle)] pb-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone={selected.kind === "decision" ? "accent" : "warn"}>

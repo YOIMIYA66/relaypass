@@ -327,25 +327,25 @@ export function App() {
 
   return (
     <div
-      className={`flex h-full w-full flex-col gap-3 p-3 md:flex-row md:p-4 ${isCompact ? "compact-root" : ""}`}
+      className={`flex h-full w-full flex-col gap-3.5 p-3 md:flex-row md:gap-4 md:p-5 ${isCompact ? "compact-root" : ""}`}
     >
       {/* Left Frosted Acrylic Dock */}
-      <aside className="acrylic-rail flex shrink-0 flex-col justify-between gap-4 rounded-2xl p-3 md:w-[248px]">
-        <div className="space-y-4">
+      <aside className="acrylic-rail flex shrink-0 flex-col justify-between gap-5 rounded-2xl p-3.5 md:w-[264px]">
+        <div className="space-y-5">
           {/* Official Brand header */}
-          <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <BrandLogo className="h-9 w-9 rounded-[10px] shadow-sm" />
+          <div className="flex items-center justify-between gap-2.5 px-1.5 pt-1">
+            <div className="flex min-w-0 items-center gap-3">
+              <BrandLogo className="h-10 w-10 rounded-[11px] shadow-sm" />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[14px] font-semibold tracking-tight text-[var(--ink-primary)]">
+                  <span className="truncate text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
                     relaypass
                   </span>
                   <span className="pill-accent shrink-0 rounded-md px-1.5 py-0.2 font-mono-code text-[10px] font-medium">
                     v2.2
                   </span>
                 </div>
-                <p className="hide-in-compact truncate text-[11px] text-[var(--ink-muted)]" title={t("brandSub")}>
+                <p className="hide-in-compact mt-0.5 truncate text-[11.5px] text-[var(--ink-muted)]" title={t("brandSub")}>
                   {t("brandSub")}
                 </p>
               </div>
@@ -353,7 +353,7 @@ export function App() {
           </div>
 
           {/* Primary Navigation */}
-          <nav aria-label="Primary" className="grid grid-cols-5 gap-1 md:grid-cols-1 md:space-y-1">
+          <nav aria-label="Primary" className="grid grid-cols-5 gap-1.5 md:grid-cols-1 md:space-y-2">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.key;
@@ -364,15 +364,18 @@ export function App() {
                   data-active={active}
                   onClick={() => setView(item.key)}
                   title={item.label}
-                  className="row-interactive nav-dock-item flex min-w-0 items-center justify-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium md:justify-between"
+                  className="row-interactive nav-dock-item flex min-w-0 items-center justify-center gap-3 rounded-[14px] px-3.5 py-3 text-[14px] font-medium md:justify-between md:pl-4 md:pr-3.5"
                 >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"}`} />
-                    <span className="hidden truncate md:inline">{item.label}</span>
+                  <span className="flex min-w-0 items-center gap-3.5">
+                    <Icon
+                      strokeWidth={active ? 2.05 : 1.8}
+                      className={`h-[19px] w-[19px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"}`}
+                    />
+                    <span className="hidden truncate leading-5 md:inline">{item.label}</span>
                   </span>
                   {item.count !== undefined && (
                     <span
-                      className={`hidden shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-semibold tabular-nums md:inline ${
+                      className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums md:inline ${
                         active ? "pill-accent" : "pill-neutral"
                       }`}
                     >
@@ -387,9 +390,9 @@ export function App() {
 
         {/* Tunnel & Authorized Roots Dock */}
         <div className="hide-in-compact hidden md:block">
-          <div className="acrylic-inset space-y-2.5 rounded-xl p-3">
+          <div className="acrylic-inset space-y-3 rounded-2xl p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-[11px] font-semibold text-[var(--ink-secondary)]">
+              <span className="truncate text-xs font-semibold text-[var(--ink-secondary)]">
                 {t("tunnelDockTitle")}
               </span>
               <Badge tone={tunnel?.ready ? "ok" : tunnel?.configured ? "warn" : "neutral"}>
@@ -401,14 +404,14 @@ export function App() {
               </Badge>
             </div>
             {tunnel?.task && tunnel.task !== "unavailable" && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
                 <span className="shrink-0">{t("tunnelTask")}</span>
                 <span className="truncate font-mono-code text-[var(--ink-secondary)]" title={tunnel.task}>
                   {t.state(tunnel.task)}
                 </span>
               </div>
             )}
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-[var(--ink-muted)]">
                 {t("tunnelRoots")} ({tunnel?.roots.length ?? 0})
               </div>
@@ -424,15 +427,15 @@ export function App() {
                         setThreadCwd((prev) => (prev === r.path ? "" : r.path));
                         setView("threads");
                       }}
-                      className="row-interactive flex w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[11px] text-[var(--ink-secondary)]"
+                      className="row-interactive flex w-full min-w-0 items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs text-[var(--ink-secondary)]"
                     >
-                      <FolderGit2 className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                       <span className="truncate font-mono-code">{r.name || r.path}</span>
                     </button>
                   ))}
                 </div>
               ) : (
-                <div className="text-[11px] text-[var(--ink-muted)]">{t("tunnelNoRoots")}</div>
+                <div className="text-xs text-[var(--ink-muted)]">{t("tunnelNoRoots")}</div>
               )}
             </div>
           </div>
@@ -440,11 +443,11 @@ export function App() {
       </aside>
 
       {/* Main Content Column */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
         {/* Top Detached Acrylic Bar */}
-        <header className="acrylic-pane flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+        <header className="acrylic-pane flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-2xl px-5 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <h1 className="truncate text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
               {navItems.find((n) => n.key === view)?.label}
             </h1>
             <Badge tone={sseConnected ? "ok" : "warn"}>

@@ -94,8 +94,8 @@ export function XrayView({
   return (
     <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[308px_minmax(0,1fr)]">
       {/* Left: Job list */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
-        <div className="scroller flex-1 space-y-1.5 overflow-y-auto pr-1">
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3.5">
+        <div className="scroller flex-1 space-y-2 overflow-y-auto pr-1">
           {jobs.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <ShieldCheck className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
@@ -136,7 +136,7 @@ export function XrayView({
       </section>
 
       {/* Right: Gate evidence & diff */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-5">
         {!xray ? (
           loading ? (
             <div className="space-y-3 p-2">

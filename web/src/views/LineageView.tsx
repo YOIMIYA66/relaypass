@@ -56,8 +56,8 @@ export function LineageView({
   return (
     <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[308px_minmax(0,1fr)]">
       {/* Left: Job list */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
-        <div className="scroller flex-1 space-y-1.5 overflow-y-auto pr-1">
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3.5">
+        <div className="scroller flex-1 space-y-2 overflow-y-auto pr-1">
           {jobs.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <GitBranch className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
@@ -95,7 +95,7 @@ export function LineageView({
       </section>
 
       {/* Right: Lineage KPIs + Timeline */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-5">
         {!lineage ? (
           loading ? (
             <div className="space-y-3 p-2">
@@ -160,7 +160,7 @@ export function LineageView({
 
             <div className="relative space-y-3 pl-5 before:absolute before:bottom-2 before:left-2 before:top-2 before:w-px before:bg-[var(--border-strong)]">
               {lineage.timeline.map((stage, idx) => (
-                <article key={idx} className="acrylic-inset acrylic-card-hover relative rounded-xl p-3">
+                <article key={idx} className="acrylic-inset acrylic-card-hover relative rounded-2xl p-4">
                   <span className="absolute -left-[18px] top-4 h-2.5 w-2.5 rounded-full border-2 border-[var(--acrylic-strong)] bg-[var(--accent)]" />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
