@@ -1,0 +1,333 @@
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileDiff,
+  GitMerge,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+import { api } from "../api";
+import { Badge, stateTone } from "../components/Badge";
+import { DiffViewer } from "../components/DiffViewer";
+import { ModalDialog } from "../components/ModalDialog";
+import { shortTime, type I18nKey } from "../i18n";
+import type { JobXrayResponse, SnapshotJob } from "../types";
+
+export function XrayView({
+  jobs,
+  selectedJobId,
+  onSelectJob,
+  onRefresh,
+  onNotify,
+  t,
+}: {
+  jobs: SnapshotJob[];
+  selectedJobId: string | null;
+  onSelectJob: (id: string) => void;
+  onRefresh: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+  t: (k: I18nKey) => string;
+}) {
+  const [xray, setXray] = useState<JobXrayResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [confirmKind, setConfirmKind] = useState<"apply" | "revert" | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!selectedJobId && jobs.length > 0) {
+      onSelectJob(jobs[0].job_id);
+    }
+  }, [jobs, selectedJobId, onSelectJob]);
+
+  useEffect(() => {
+    if (!selectedJobId) {
+      setXray(null);
+      return;
+    }
+    let alive = true;
+    setLoading(true);
+    api
+      .xray(selectedJobId)
+      .then((res) => {
+        if (!alive) return;
+        setXray(res);
+        setSelectedFile((prev) =>
+          prev && res.files.some((f) => f.path === prev) ? prev : (res.files[0]?.path ?? null),
+        );
+      })
+      .catch((err: Error) => {
+        if (alive) onNotify(err.message, true);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedJobId, jobs, onNotify]);
+
+  const activeFile = xray?.files.find((f) => f.path === selectedFile) ?? xray?.files[0] ?? null;
+  const overlapEntries = Object.entries(xray?.overlaps ?? {});
+
+  const handleConfirmAction = async () => {
+    if (!selectedJobId || !confirmKind) return;
+    setBusy(true);
+    try {
+      if (confirmKind === "apply") {
+        await api.applyJob(selectedJobId);
+      } else {
+        await api.revertJob(selectedJobId);
+      }
+      setConfirmKind(null);
+      onNotify(t("actionSuccess"));
+      onRefresh();
+    } catch (err) {
+      onNotify((err as Error).message, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+      {/* Left: Job list */}
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
+        <div className="scroller flex-1 space-y-1.5 overflow-y-auto pr-1">
+          {jobs.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
+              <ShieldCheck className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
+              <div className="text-xs font-medium text-[var(--ink-secondary)]">{t("noJobs")}</div>
+              <div className="mt-1 text-[11px] text-[var(--ink-muted)]">{t("noJobsHint")}</div>
+            </div>
+          ) : (
+            jobs.map((job) => (
+              <button
+                key={job.job_id}
+                type="button"
+                data-active={job.job_id === selectedJobId}
+                onClick={() => onSelectJob(job.job_id)}
+                className="row-interactive w-full rounded-xl p-2.5 text-left"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-mono-code text-xs font-semibold text-[var(--ink-primary)]">
+                    {job.job_id}
+                  </span>
+                  <Badge tone={stateTone(job.state)}>{job.state}</Badge>
+                </div>
+                {job.task && (
+                  <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-secondary)]">{job.task}</p>
+                )}
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <span>{job.backend || "—"}</span>
+                  <span>{shortTime(job.updated_at || job.created_at)}</span>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      </section>
+
+      {/* Right: Gate evidence & diff */}
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
+        {!xray ? (
+          <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
+            <FileDiff className="mb-2 h-8 w-8 opacity-40" />
+            <p>{loading ? "..." : t("selectJob")}</p>
+          </div>
+        ) : (
+          <div className="scroller flex-1 space-y-4 overflow-y-auto pr-1">
+            {/* Header & actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-mono-code text-base font-semibold text-[var(--ink-primary)]">{xray.job_id}</h2>
+                <Badge tone={stateTone(xray.gate_state)}>
+                  {xray.gate_state === "PASS" ? (
+                    <CheckCircle2 className="h-3 w-3" />
+                  ) : (
+                    <ShieldAlert className="h-3 w-3" />
+                  )}
+                  Gate: {xray.gate_state}
+                </Badge>
+                <Badge tone={stateTone(xray.state)}>{xray.state}</Badge>
+                <Badge tone="neutral">
+                  {t("filesChanged")}: {xray.file_count}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmKind("apply")}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                >
+                  <GitMerge className="h-3.5 w-3.5" />
+                  {t("applyPatch")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmKind("revert")}
+                  className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("revertJob")}
+                </button>
+              </div>
+            </div>
+
+            {/* Scope & Alerts */}
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="acrylic-inset rounded-xl p-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[var(--ink-muted)]">{t("gateAllow")}:</span>
+                  {xray.gate_details.allow_globs.length > 0 ? (
+                    xray.gate_details.allow_globs.map((g) => (
+                      <span key={g} className="pill-accent rounded-md px-1.5 py-0.5 font-mono-code text-[10px]">
+                        {g}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[var(--ink-muted)]">*</span>
+                  )}
+                </div>
+                {xray.gate_details.deny_globs.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-[var(--ink-muted)]">{t("gateDeny")}:</span>
+                    {xray.gate_details.deny_globs.map((g) => (
+                      <span key={g} className="pill-err rounded-md px-1.5 py-0.5 font-mono-code text-[10px]">
+                        {g}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {(xray.reviews.blocking.length > 0 || xray.reviews.advisory.length > 0) && (
+                <div className="acrylic-inset rounded-xl p-3 space-y-1.5 text-xs">
+                  {xray.reviews.blocking.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-semibold text-[var(--err-ink)]">{t("blockingFindings")}</div>
+                      <ul className="mt-1 space-y-0.5 text-[var(--err-ink)]">
+                        {xray.reviews.blocking.map((item, i) => (
+                          <li key={i}>• {item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {xray.reviews.advisory.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                        {t("advisoryFindings")}
+                      </div>
+                      <ul className="mt-1 space-y-0.5 text-[var(--ink-secondary)]">
+                        {xray.reviews.advisory.map((item, i) => (
+                          <li key={i}>• {item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {xray.gate_details.violations.length > 0 && (
+              <div className="pill-err rounded-xl p-3 text-xs space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {t("gateViolations")}
+                </div>
+                <ul className="space-y-0.5 pl-4 list-disc">
+                  {xray.gate_details.violations.map((v, i) => (
+                    <li key={i}>{v}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {overlapEntries.length > 0 && (
+              <div className="pill-warn rounded-xl p-3 text-xs space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {t("overlapsTitle")}
+                </div>
+                {overlapEntries.map(([file, ids]) => (
+                  <div key={file} className="font-mono-code text-[11px]">
+                    {file} ← {ids.join(", ")}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* File list + DiffViewer */}
+            {xray.files.length === 0 ? (
+              <p className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("noPatchFiles")}</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-[240px_minmax(0,1fr)]">
+                <div className="space-y-1">
+                  {xray.files.map((file) => (
+                    <button
+                      key={file.path}
+                      type="button"
+                      data-active={activeFile?.path === file.path}
+                      onClick={() => setSelectedFile(file.path)}
+                      className="row-interactive w-full rounded-xl p-2 text-left"
+                    >
+                      <div className="truncate font-mono-code text-xs text-[var(--ink-primary)]">{file.path}</div>
+                      <div className="mt-1 flex items-center justify-between text-[10px]">
+                        <Badge tone={file.scope === "allowed" ? "ok" : file.scope === "denied" ? "err" : "warn"}>
+                          {file.scope}
+                        </Badge>
+                        <span className="font-mono-code tabular-nums">
+                          <span className="text-[var(--ok-ink)]">+{file.added}</span>{" "}
+                          <span className="text-[var(--err-ink)]">-{file.removed}</span>
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <div className="min-w-0">
+                  {activeFile && (
+                    <DiffViewer hunks={activeFile.hunks} title={activeFile.path} t={t} />
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <ModalDialog
+        open={confirmKind !== null}
+        onClose={() => setConfirmKind(null)}
+        title={confirmKind === "apply" ? t("confirmApplyTitle") : t("confirmRevertTitle")}
+        closeLabel={t("close")}
+      >
+        <div className="space-y-4">
+          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+            {confirmKind === "apply" ? t("confirmApplyBody") : t("confirmRevertBody")}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmKind(null)}
+              className="btn-acrylic rounded-xl px-3.5 py-1.5 text-xs font-medium"
+            >
+              {t("cancel")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleConfirmAction}
+              className={`rounded-xl px-4 py-1.5 text-xs font-medium ${
+                confirmKind === "apply" ? "btn-primary" : "btn-danger"
+              }`}
+            >
+              {t("confirm")}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+    </div>
+  );
+}

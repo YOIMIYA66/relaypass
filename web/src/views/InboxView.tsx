@@ -1,0 +1,321 @@
+import { useEffect, useState } from "react";
+import { Check, CheckCircle2, ExternalLink, Inbox as InboxIcon, Scale, ShieldCheck, X } from "lucide-react";
+import { api } from "../api";
+import { Badge, stateTone } from "../components/Badge";
+import { DiffViewer } from "../components/DiffViewer";
+import { shortTime, type I18nKey } from "../i18n";
+import type { InboxTicket } from "../types";
+
+export function InboxView({
+  statusFilter,
+  onStatusFilterChange,
+  tickets,
+  onJumpThread,
+  onJumpJob,
+  onRefresh,
+  onNotify,
+  t,
+}: {
+  statusFilter: "pending" | "resolved" | "all";
+  onStatusFilterChange: (s: "pending" | "resolved" | "all") => void;
+  tickets: InboxTicket[];
+  onJumpThread: (threadId: string) => void;
+  onJumpJob: (jobId: string) => void;
+  onRefresh: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+  t: (k: I18nKey) => string;
+}) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [decisionText, setDecisionText] = useState("");
+  const [rationale, setRationale] = useState("");
+  const [preserveText, setPreserveText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!selectedId || !tickets.some((item) => item.id === selectedId)) {
+      setSelectedId(tickets[0]?.id ?? null);
+    }
+  }, [tickets, selectedId]);
+
+  const selected = tickets.find((item) => item.id === selectedId) ?? null;
+
+  useEffect(() => {
+    setNote("");
+    setDecisionText("");
+    setRationale("");
+    setPreserveText("");
+  }, [selected?.id]);
+
+  const handleApprove = async (approve: boolean) => {
+    if (!selected) return;
+    setSubmitting(true);
+    try {
+      if (approve) {
+        await api.approveTicket(selected.id, note);
+      } else {
+        await api.rejectTicket(selected.id, note);
+      }
+      onNotify(t("actionSuccess"));
+      onRefresh();
+    } catch (err) {
+      onNotify((err as Error).message, true);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResolve = async () => {
+    if (!selected || !decisionText.trim()) return;
+    setSubmitting(true);
+    try {
+      const pins = preserveText
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      await api.resolveDecision(selected.id, decisionText.trim(), rationale.trim(), pins);
+      onNotify(t("actionSuccess"));
+      onRefresh();
+    } catch (err) {
+      onNotify((err as Error).message, true);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[350px_minmax(0,1fr)]">
+      {/* Left: Filter + Tickets */}
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
+        <div className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--acrylic-inset)] p-1">
+          {(
+            [
+              ["pending", t("inboxPending")],
+              ["resolved", t("inboxResolved")],
+              ["all", t("inboxAll")],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onStatusFilterChange(key)}
+              className={`rounded-lg py-1.5 text-xs font-medium transition ${
+                statusFilter === key
+                  ? "pill-accent shadow-xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="scroller mt-3 flex-1 space-y-1.5 overflow-y-auto pr-1">
+          {tickets.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
+              <InboxIcon className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
+              <div className="text-xs text-[var(--ink-muted)]">{t("noInbox")}</div>
+            </div>
+          ) : (
+            tickets.map((ticket) => (
+              <button
+                key={ticket.id}
+                type="button"
+                data-active={ticket.id === selected?.id}
+                onClick={() => setSelectedId(ticket.id)}
+                className="row-interactive w-full rounded-xl p-2.5 text-left"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Badge tone={ticket.kind === "decision" ? "accent" : "warn"}>
+                    {ticket.kind === "decision" ? (
+                      <Scale className="h-2.5 w-2.5" />
+                    ) : (
+                      <ShieldCheck className="h-2.5 w-2.5" />
+                    )}
+                    {ticket.kind === "decision" ? t("decisionKind") : t("approvalKind")}
+                  </Badge>
+                  <Badge tone={stateTone(ticket.status)}>{ticket.status}</Badge>
+                </div>
+                <div className="mt-1.5 line-clamp-2 text-[13px] font-medium text-[var(--ink-primary)]">
+                  {ticket.title}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <span className="truncate">{ticket.requested_by}</span>
+                  <span>{shortTime(ticket.resolved_at || ticket.decided_at || ticket.created_at)}</span>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      </section>
+
+      {/* Right: Ticket Detail & Actions */}
+      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
+        {!selected ? (
+          <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
+            <CheckCircle2 className="mb-2 h-8 w-8 opacity-40" />
+            <p>{t("selectTicket")}</p>
+          </div>
+        ) : (
+          <div className="scroller flex-1 space-y-4 overflow-y-auto pr-1">
+            <div className="border-b border-[var(--border-subtle)] pb-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={selected.kind === "decision" ? "accent" : "warn"}>
+                  {selected.kind === "decision" ? t("decisionKind") : t("approvalKind")}
+                </Badge>
+                <Badge tone={stateTone(selected.status)}>{selected.status}</Badge>
+                {selected.action && <Badge tone="neutral">{selected.action}</Badge>}
+              </div>
+              <h2 className="mt-2 text-base font-semibold text-[var(--ink-primary)]">{selected.title}</h2>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[var(--ink-muted)]">
+                <span>{selected.id}</span>
+                <span>· {selected.requested_by}</span>
+                <span>· {shortTime(selected.created_at)}</span>
+                {selected.thread_id && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpThread(selected.thread_id!)}
+                    className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                  >
+                    <ExternalLink className="h-2.5 w-2.5" />
+                    {selected.thread_id}
+                  </button>
+                )}
+                {selected.job_id && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpJob(selected.job_id!)}
+                    className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                  >
+                    <ExternalLink className="h-2.5 w-2.5" />
+                    {selected.job_id}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {selected.context_packet && (
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  {t("contextPacket")}
+                </h3>
+                <pre className="acrylic-inset rounded-xl p-3 font-sans text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap break-words">
+                  {selected.context_packet}
+                </pre>
+              </div>
+            )}
+
+            {selected.diff_excerpt && (
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  {t("diffExcerpt")}
+                </h3>
+                <DiffViewer rawText={selected.diff_excerpt} title={selected.id} t={t} />
+              </div>
+            )}
+
+            {selected.status === "pending" ? (
+              selected.kind === "approval" ? (
+                <div className="acrylic-inset rounded-2xl p-4 space-y-3">
+                  <textarea
+                    rows={3}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={t("notePlaceholder")}
+                    className="input-acrylic w-full rounded-xl p-2.5 text-xs"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleApprove(true)}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {t("approveBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleApprove(false)}
+                      className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {t("rejectBtn")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="acrylic-inset rounded-2xl p-4 space-y-3">
+                  {selected.options && selected.options.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selected.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setDecisionText(opt)}
+                          className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                            decisionText === opt ? "pill-accent" : "btn-acrylic"
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    value={decisionText}
+                    onChange={(e) => setDecisionText(e.target.value)}
+                    placeholder={t("decisionPlaceholder")}
+                    className="input-acrylic w-full rounded-xl px-3 py-2 text-xs"
+                  />
+                  <textarea
+                    rows={2}
+                    value={rationale}
+                    onChange={(e) => setRationale(e.target.value)}
+                    placeholder={t("rationalePlaceholder")}
+                    className="input-acrylic w-full rounded-xl p-2.5 text-xs"
+                  />
+                  <textarea
+                    rows={2}
+                    value={preserveText}
+                    onChange={(e) => setPreserveText(e.target.value)}
+                    placeholder={t("preservePlaceholder")}
+                    className="input-acrylic w-full rounded-xl p-2.5 text-xs font-mono-code"
+                  />
+                  <button
+                    type="button"
+                    disabled={submitting || !decisionText.trim()}
+                    onClick={handleResolve}
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {t("resolveBtn")}
+                  </button>
+                </div>
+              )
+            ) : (
+              <div className="acrylic-inset rounded-2xl p-4 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    {t("decidedBy")}: {selected.decided_by || "—"}
+                  </span>
+                  <span className="text-[var(--ink-muted)] tabular-nums">
+                    {shortTime(selected.resolved_at || selected.decided_at)}
+                  </span>
+                </div>
+                {(selected.decision || selected.decision_note) && (
+                  <div className="text-[var(--ink-primary)]">
+                    <strong>{t("decisionResult")}:</strong> {selected.decision || selected.decision_note}
+                  </div>
+                )}
+                {selected.rationale && <div className="text-[var(--ink-secondary)]">{selected.rationale}</div>}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
