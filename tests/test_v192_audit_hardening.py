@@ -401,11 +401,11 @@ def test_p2_6_workbench_snapshot_resolves_older_linked_job_exec_state(tmp_path: 
 
     old_job = _make_job(store, "job-old", state="completed")
     old_job["updated_at"] = "2026-12-14T08:00:00+00:00"
-    store.save_job(old_job)
+    store.job_file("job-old").write_text(json.dumps(old_job), encoding="utf-8")
 
     new_job = _make_job(store, "job-new", state="running")
     new_job["updated_at"] = "2026-12-14T12:00:00+00:00"
-    store.save_job(new_job)
+    store.job_file("job-new").write_text(json.dumps(new_job), encoding="utf-8")
 
     hub.create_thread(title="active-on-old-job", job_id="job-old")
     snap = build_workbench_snapshot(store, hub, limit=1)
