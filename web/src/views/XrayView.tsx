@@ -138,7 +138,7 @@ export function XrayView({
             <p>{loading ? "..." : t("selectJob")}</p>
           </div>
         ) : (
-          <div className="scroller flex-1 space-y-4 overflow-y-auto pr-1">
+          <div key={xray.job_id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             {/* Header & actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
               <div className="flex flex-wrap items-center gap-2">

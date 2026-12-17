@@ -57,7 +57,9 @@ export function App() {
   const [revision, setRevision] = useState(0);
   const lastSseRev = useRef<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [refreshSpin, setRefreshSpin] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const themeMounted = useRef(false);
 
   // Shared domain data
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
@@ -88,9 +90,21 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Apply theme attribute & persist
+  // Apply theme attribute & persist (suppress transitions for 1 frame to prevent inverted-color flash)
   useEffect(() => {
     const root = document.documentElement;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    if (themeMounted.current) {
+      root.setAttribute("data-theme-switching", "");
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          root.removeAttribute("data-theme-switching");
+        });
+      });
+    } else {
+      themeMounted.current = true;
+    }
     if (theme === "system") {
       root.removeAttribute("data-theme");
     } else {
@@ -101,6 +115,11 @@ export function App() {
     } catch {
       // ignore
     }
+    return () => {
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      root.removeAttribute("data-theme-switching");
+    };
   }, [theme]);
 
   useEffect(() => {
@@ -235,6 +254,8 @@ export function App() {
 
   const refreshAll = useCallback(() => {
     setRevision((r) => r + 1);
+    setRefreshSpin(false);
+    window.requestAnimationFrame(() => setRefreshSpin(true));
   }, []);
 
   const navItems: Array<{ key: ViewKey; label: string; count?: number; icon: typeof MessageSquare }> = [
@@ -287,7 +308,7 @@ export function App() {
                   type="button"
                   data-active={active}
                   onClick={() => setView(item.key)}
-                  className="row-interactive flex items-center justify-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium md:justify-between"
+                  className="row-interactive nav-dock-item flex items-center justify-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium md:justify-between"
                 >
                   <span className="flex items-center gap-2.5 truncate">
                     <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"}`} />
@@ -367,7 +388,7 @@ export function App() {
               {navItems.find((n) => n.key === view)?.label}
             </h1>
             <Badge tone={sseConnected ? "ok" : "warn"}>
-              <Radio className="h-2.5 w-2.5" />
+              {sseConnected ? <span className="live-dot" aria-hidden="true" /> : <Radio className="h-2.5 w-2.5" />}
               {sseConnected ? t("sseLive") : t("sseOffline")}
             </Badge>
           </div>
@@ -391,7 +412,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setLocale("zh")}
-                className={`rounded-lg px-2 py-1 transition ${
+                className={`seg-btn rounded-lg px-2 py-1 ${
                   locale === "zh" ? "pill-accent" : "text-[var(--ink-secondary)]"
                 }`}
               >
@@ -400,7 +421,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setLocale("en")}
-                className={`rounded-lg px-2 py-1 transition ${
+                className={`seg-btn rounded-lg px-2 py-1 ${
                   locale === "en" ? "pill-accent" : "text-[var(--ink-secondary)]"
                 }`}
               >
@@ -433,14 +454,18 @@ export function App() {
               aria-label={t("refresh")}
               className="btn-acrylic inline-flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ink-secondary)]"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshSpin ? "spin-once" : ""}`}
+                onAnimationEnd={() => setRefreshSpin(false)}
+              />
             </button>
           </div>
         </header>
 
         {/* Active View Surface */}
         <main className="min-h-0 flex-1">
-          {view === "threads" && (
+          <div key={view} className="view-enter h-full min-h-0">
+            {view === "threads" && (
             <ThreadsView
               threads={threads}
               repos={repos}
@@ -500,7 +525,8 @@ export function App() {
               t={t}
             />
           )}
-          {view === "telemetry" && <TelemetryView revision={revision} onNotify={notify} t={t} />}
+            {view === "telemetry" && <TelemetryView revision={revision} onNotify={notify} t={t} />}
+          </div>
         </main>
       </div>
 
@@ -529,8 +555,9 @@ export function App() {
       {/* Toast */}
       {toast && (
         <div
+          key={toast.msg}
           role="status"
-          className={`acrylic-strong fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${
+          className={`acrylic-strong toast-enter fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${
             toast.error ? "pill-err" : "pill-accent"
           }`}
         >

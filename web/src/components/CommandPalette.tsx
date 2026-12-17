@@ -50,11 +50,13 @@ export function CommandPalette({
   t: (k: I18nKey) => string;
 }) {
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setQuery("");
+      setActiveIndex(0);
       setTimeout(() => inputRef.current?.focus(), 20);
     }
   }, [open]);
@@ -117,6 +119,30 @@ export function CommandPalette({
     return theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />;
   };
 
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const safeIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (items.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % items.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + items.length) % items.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = items[safeIndex];
+      if (target) {
+        target.onSelect();
+        onClose();
+      }
+    }
+  };
+
   return (
     <ModalDialog open={open} onClose={onClose} title={t("cmdTitle")} closeLabel={t("close")}>
       <div className="space-y-3">
@@ -127,6 +153,7 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
             placeholder={t("cmdPlaceholder")}
             className="input-acrylic w-full rounded-xl py-2 pl-9 pr-3 text-sm"
           />
@@ -135,10 +162,12 @@ export function CommandPalette({
           {items.length === 0 ? (
             <p className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("cmdNoMatch")}</p>
           ) : (
-            items.map((item) => (
+            items.map((item, idx) => (
               <button
                 key={item.id}
                 type="button"
+                data-active={idx === safeIndex}
+                onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => {
                   item.onSelect();
                   onClose();

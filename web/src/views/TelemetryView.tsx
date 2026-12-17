@@ -20,7 +20,7 @@ function BarSvg({ pct, tone }: { pct: number; tone: "accent" | "ok" | "warn" | "
   return (
     <svg viewBox="0 0 100 7" preserveAspectRatio="none" className="h-2 w-full rounded-full overflow-hidden">
       <rect x="0" y="0" width="100" height="7" rx="3.5" className="chart-track" />
-      {clamped > 0 && <rect x="0" y="0" width={clamped} height="7" rx="3.5" className={barCls} />}
+      {clamped > 0 && <rect x="0" y="0" width={clamped} height="7" rx="3.5" className={`${barCls} chart-bar-anim`} />}
     </svg>
   );
 }
@@ -79,7 +79,7 @@ export function TelemetryView({
               key={key}
               type="button"
               onClick={() => setDays(key)}
-              className={`rounded-lg px-3 py-1 font-medium transition ${
+              className={`seg-btn rounded-lg px-3 py-1 font-medium ${
                 days === key ? "pill-accent" : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
@@ -132,7 +132,7 @@ export function TelemetryView({
                   : "—",
               ],
             ].map(([label, value]) => (
-              <div key={label} className="acrylic-pane rounded-2xl p-4">
+              <div key={label} className="acrylic-pane acrylic-card-hover rounded-2xl p-4">
                 <div className="text-xs text-[var(--ink-muted)]">{label}</div>
                 <div className="mt-1.5 text-xl font-semibold tracking-tight text-[var(--ink-primary)] tabular-nums">
                   {value}

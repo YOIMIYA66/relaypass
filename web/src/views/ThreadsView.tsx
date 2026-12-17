@@ -296,7 +296,7 @@ export function ThreadsView({
             <p>{loadingDetail ? "..." : t("selectThread")}</p>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col gap-3">
+          <div key={detail.thread_id} className="panel-enter flex min-h-0 flex-1 flex-col gap-3">
             {/* Header */}
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
               <div className="min-w-0 flex-1">
@@ -391,7 +391,7 @@ export function ThreadsView({
                   key={key}
                   type="button"
                   onClick={() => setSubTab(key)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                  className={`seg-btn rounded-xl px-3 py-1.5 text-xs font-medium ${
                     subTab === key
                       ? "pill-accent"
                       : "text-[var(--ink-secondary)] hover:bg-[var(--acrylic-hover)] hover:text-[var(--ink-primary)]"
@@ -403,7 +403,7 @@ export function ThreadsView({
             </div>
 
             {/* Tab content */}
-            <div className="scroller min-h-0 flex-1 overflow-y-auto pr-1">
+            <div key={subTab} className="panel-enter scroller min-h-0 flex-1 overflow-y-auto pr-1">
               {subTab === "messages" && (
                 <div className="space-y-2.5">
                   {detail.messages.length === 0 ? (

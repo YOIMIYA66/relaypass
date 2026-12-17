@@ -176,6 +176,17 @@
   --backdrop-scrim: rgba(4, 9, 18, 0.66);
 }
 
+:root[data-theme-switching] *,
+:root[data-theme-switching] *::before,
+:root[data-theme-switching] *::after {
+  transition: none !important;
+}
+
+:root {
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -242,6 +253,18 @@ body {
   border: 1px solid var(--border-subtle);
 }
 
+.acrylic-card-hover {
+  transition:
+    border-color 160ms var(--ease-out-expo),
+    box-shadow 180ms var(--ease-out-expo),
+    background-color 160ms var(--ease-out-expo);
+}
+
+.acrylic-card-hover:hover {
+  border-color: var(--border-strong);
+  box-shadow: inset 0 1px 0 var(--rim-highlight), var(--shadow-float);
+}
+
 /* Semantic badges & buttons */
 .pill-accent {
   background: var(--accent-soft);
@@ -282,14 +305,24 @@ button:not(:disabled) {
   color: #ffffff;
   border: 1px solid transparent;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(15, 23, 42, 0.14);
+  transition:
+    background-color 140ms var(--ease-out-expo),
+    box-shadow 160ms var(--ease-out-expo),
+    transform 120ms var(--ease-out-expo),
+    opacity 140ms ease;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 6px 16px -6px rgba(50, 100, 245, 0.55);
 }
 
 .btn-primary:active:not(:disabled) {
-  transform: translateY(0.5px);
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.975);
+  }
 }
 
 .btn-primary:disabled {
@@ -302,11 +335,22 @@ button:not(:disabled) {
   color: var(--ink-primary);
   border: 1px solid var(--border-subtle);
   box-shadow: inset 0 1px 0 var(--rim-highlight);
+  transition:
+    background-color 140ms var(--ease-out-expo),
+    border-color 140ms var(--ease-out-expo),
+    color 140ms var(--ease-out-expo),
+    transform 120ms var(--ease-out-expo);
 }
 
 .btn-acrylic:hover:not(:disabled) {
   background: var(--acrylic-hover);
   border-color: var(--border-strong);
+}
+
+.btn-acrylic:active:not(:disabled) {
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.975);
+  }
 }
 
 .btn-acrylic:disabled {
@@ -318,16 +362,44 @@ button:not(:disabled) {
   background: var(--err-bg);
   color: var(--err-ink);
   border: 1px solid var(--err-border);
+  transition:
+    filter 140ms var(--ease-out-expo),
+    border-color 140ms var(--ease-out-expo),
+    transform 120ms var(--ease-out-expo);
 }
 
 .btn-danger:hover:not(:disabled) {
   filter: brightness(0.96);
 }
 
+.btn-danger:active:not(:disabled) {
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.975);
+  }
+}
+
+.seg-btn {
+  transition:
+    background-color 140ms var(--ease-out-expo),
+    color 140ms var(--ease-out-expo),
+    border-color 140ms var(--ease-out-expo),
+    transform 120ms var(--ease-out-expo);
+}
+
+.seg-btn:active:not(:disabled) {
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.97);
+  }
+}
+
 .input-acrylic {
   background: var(--acrylic-inset);
   color: var(--ink-primary);
   border: 1px solid var(--border-subtle);
+  transition:
+    border-color 140ms var(--ease-out-expo),
+    box-shadow 160ms var(--ease-out-expo),
+    background-color 140ms var(--ease-out-expo);
 }
 
 .input-acrylic option {
@@ -347,16 +419,54 @@ button:not(:disabled) {
 }
 
 .row-interactive {
+  position: relative;
   border: 1px solid transparent;
+  transition:
+    background-color 140ms var(--ease-out-expo),
+    border-color 140ms var(--ease-out-expo),
+    transform 120ms var(--ease-out-expo);
 }
 
 .row-interactive:hover {
   background: var(--acrylic-hover);
 }
 
+.row-interactive:active {
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.99);
+  }
+}
+
 .row-interactive[data-active="true"] {
   background: var(--acrylic-selected);
   border-color: var(--accent-border);
+}
+
+.nav-dock-item::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.35);
+  transition:
+    opacity 160ms var(--ease-out-expo),
+    transform 180ms var(--ease-out-expo);
+}
+
+.nav-dock-item[data-active="true"]::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+
+@media (max-width: 767px) {
+  .nav-dock-item::before {
+    display: none;
+  }
 }
 
 /* Diff line tokens */
@@ -375,7 +485,7 @@ button:not(:disabled) {
   color: var(--diff-hunk-ink);
 }
 
-/* Native top-layer modal dialogs (modern-web-guidance: closedby="any" + showModal()) */
+/* Native top-layer modal dialogs (modern-web-guidance: closedby="any" + @starting-style + allow-discrete) */
 dialog.acrylic-dialog {
   margin: auto;
   padding: 0;
@@ -385,12 +495,171 @@ dialog.acrylic-dialog {
   max-width: min(640px, calc(100vw - 24px));
   width: 100%;
   overflow: visible;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 200ms;
+  transition-timing-function: var(--ease-out-expo);
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.96) translateY(6px);
+  }
+}
+
+dialog.acrylic-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(1) translateY(0);
+
+    @starting-style {
+      transform: scale(0.96) translateY(6px);
+    }
+  }
 }
 
 dialog.acrylic-dialog::backdrop {
-  background: var(--backdrop-scrim);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background-color: transparent;
+  backdrop-filter: blur(0px);
+  -webkit-backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 200ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.acrylic-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: var(--backdrop-scrim);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+
+  @starting-style {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+    -webkit-backdrop-filter: blur(0px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.acrylic-dialog,
+  dialog.acrylic-dialog::backdrop {
+    transition-duration: 100ms;
+  }
+}
+
+/* Compositor-only view/panel reveals & tactile micro-animations */
+@keyframes rp-fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rp-fade-only {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rp-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rp-spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes rp-live-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes rp-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.view-enter {
+  animation: rp-fade-only 120ms ease-out both;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-fade-rise 180ms var(--ease-out-expo) both;
+  }
+}
+
+.panel-enter {
+  animation: rp-fade-only 100ms ease-out both;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-fade-rise 150ms var(--ease-out-expo) both;
+  }
+}
+
+.toast-enter {
+  animation: rp-fade-only 120ms ease-out both;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-toast-in 200ms var(--ease-out-expo) both;
+  }
+}
+
+.spin-once {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-spin-once 460ms var(--ease-out-expo);
+  }
+}
+
+.live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-live-breathe 2.6s ease-in-out infinite;
+  }
+}
+
+.chart-bar-anim {
+  transform-box: fill-box;
+  transform-origin: left center;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-bar-grow 320ms var(--ease-out-expo) both;
+  }
 }
 
 /* Scrollbar styling per modern-web-guidance (no transition on scrollbar-color) */

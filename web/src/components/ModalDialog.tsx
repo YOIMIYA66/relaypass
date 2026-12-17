@@ -1,5 +1,12 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+
+function supportsNativeTopLayerExit(): boolean {
+  return Boolean(
+    window.CSS?.supports?.("overlay", "auto") &&
+      window.CSS?.supports?.("transition-behavior", "allow-discrete"),
+  );
+}
 
 export function ModalDialog({
   open,
@@ -16,21 +23,50 @@ export function ModalDialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+  const closeAnimated = useCallback(async (el: HTMLDialogElement) => {
+    if (!el.open) return;
+    if (!supportsNativeTopLayerExit()) {
+      if (el.hasAttribute("data-closing")) return;
+      el.setAttribute("data-closing", "");
+      const animations = el.getAnimations?.({ subtree: true }) ?? [];
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise((resolve) => window.setTimeout(resolve, 400)),
+        ]);
+      }
+      if (!el.hasAttribute("data-closing")) return;
+      el.removeAttribute("data-closing");
     }
-  }, [open]);
+    if (el.open) el.close();
+  }, []);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const handleClose = () => onClose();
+    if (open && !el.open) {
+      el.removeAttribute("data-closing");
+      el.showModal();
+    } else if (!open && el.open) {
+      void closeAnimated(el);
+    }
+  }, [open, closeAnimated]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const handleClose = () => {
+      el.removeAttribute("data-closing");
+      onClose();
+    };
+    const handleCancel = (event: Event) => {
+      if (!supportsNativeTopLayerExit()) {
+        event.preventDefault();
+        void closeAnimated(el);
+      }
+    };
     el.addEventListener("close", handleClose);
+    el.addEventListener("cancel", handleCancel);
 
     // Fallback for browsers without native <dialog closedby="any"> support
     const needsFallback = !("closedBy" in HTMLDialogElement.prototype);
@@ -43,7 +79,7 @@ export function ModalDialog({
         rect.left <= event.clientX &&
         event.clientX <= rect.left + rect.width;
       if (!inside) {
-        el.close();
+        void closeAnimated(el);
       }
     };
     if (needsFallback) {
@@ -51,11 +87,12 @@ export function ModalDialog({
     }
     return () => {
       el.removeEventListener("close", handleClose);
+      el.removeEventListener("cancel", handleCancel);
       if (needsFallback) {
         el.removeEventListener("click", handleClick);
       }
     };
-  }, [onClose]);
+  }, [onClose, closeAnimated]);
 
   return (
     <dialog
@@ -69,7 +106,9 @@ export function ModalDialog({
           <h2 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">{title}</h2>
           <button
             type="button"
-            onClick={() => ref.current?.close()}
+            onClick={() => {
+              if (ref.current) void closeAnimated(ref.current);
+            }}
             aria-label={closeLabel}
             className="btn-acrylic inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)]"
           >

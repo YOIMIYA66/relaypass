@@ -123,7 +123,7 @@ export function DiffViewer({
           <button
             type="button"
             onClick={() => setSplit(false)}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+            className={`seg-btn inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
               !split ? "pill-accent" : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
@@ -133,7 +133,7 @@ export function DiffViewer({
           <button
             type="button"
             onClick={() => setSplit(true)}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+            className={`seg-btn inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
               split ? "pill-accent" : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >

@@ -99,7 +99,7 @@ export function InboxView({
               key={key}
               type="button"
               onClick={() => onStatusFilterChange(key)}
-              className={`rounded-lg py-1.5 text-xs font-medium transition ${
+              className={`seg-btn rounded-lg py-1.5 text-xs font-medium ${
                 statusFilter === key
                   ? "pill-accent shadow-xs"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -157,7 +157,7 @@ export function InboxView({
             <p>{t("selectTicket")}</p>
           </div>
         ) : (
-          <div className="scroller flex-1 space-y-4 overflow-y-auto pr-1">
+          <div key={selected.id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             <div className="border-b border-[var(--border-subtle)] pb-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone={selected.kind === "decision" ? "accent" : "warn"}>
@@ -254,7 +254,7 @@ export function InboxView({
                           key={opt}
                           type="button"
                           onClick={() => setDecisionText(opt)}
-                          className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                          className={`seg-btn rounded-xl px-3 py-1.5 text-xs font-medium ${
                             decisionText === opt ? "pill-accent" : "btn-acrylic"
                           }`}
                         >

@@ -97,7 +97,7 @@ export function LineageView({
             <p>{loading ? "..." : t("selectJob")}</p>
           </div>
         ) : (
-          <div className="scroller flex-1 space-y-4 overflow-y-auto pr-1">
+          <div key={lineage.job_id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
               {[
                 [t("lineageTotalRounds"), String(lineage.summary.total_rounds)],
@@ -137,7 +137,7 @@ export function LineageView({
 
             <div className="relative space-y-3 pl-5 before:absolute before:bottom-2 before:left-2 before:top-2 before:w-px before:bg-[var(--border-strong)]">
               {lineage.timeline.map((stage, idx) => (
-                <article key={idx} className="acrylic-inset relative rounded-xl p-3">
+                <article key={idx} className="acrylic-inset acrylic-card-hover relative rounded-xl p-3">
                   <span className="absolute -left-[18px] top-4 h-2.5 w-2.5 rounded-full border-2 border-[var(--acrylic-strong)] bg-[var(--accent)]" />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
