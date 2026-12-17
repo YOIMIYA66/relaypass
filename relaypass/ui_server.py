@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl
 
 from .core import RelayError
 from .hub_store import HubStore
+from .notify import TicketNotifier
 from .store import JobStore
 from .ui_api import (
     action_apply_job,
@@ -424,15 +425,10 @@ def create_ui_server(
     host: str = "127.0.0.1",
     port: int = 0,
     token: str | None = None,
-    allow_non_loopback: bool = False,
 ) -> _WorkbenchServer:
     """Bind a local workbench without initiating serving or opening a browser."""
     if host not in _LOOPBACK:
-        message = (
-            "Phase 1 cannot serve the bootstrap token over non-loopback HTTP."
-            if allow_non_loopback else "The workbench binds only 127.0.0.1, ::1 or localhost."
-        )
-        raise RelayError("unsafe_config", message)
+        raise RelayError("unsafe_config", "The workbench binds only 127.0.0.1, ::1 or localhost.")
     if type(port) is not int or not 0 <= port <= 65535:
         raise RelayError("invalid_args", "--port must be between 0 and 65535.")
     if token is None:
@@ -453,10 +449,12 @@ def add_ui_subparser(sub: Any, add_common_store_args: Callable[[argparse.Argumen
     parser.add_argument("--port", type=int, default=0, help="Local bind port (default 0: choose a free port)")
     parser.add_argument("--open", action=argparse.BooleanOptionalAction, default=False, help="Open the local URL")
     parser.add_argument("--token", default=None, help="Explicit session token (default: generate a random token)")
-    parser.add_argument(
-        "--allow-non-loopback", action="store_true",
-        help="Reserved; Phase 1 rejects non-loopback HTTP to protect the bootstrap token",
-    )
+    parser.add_argument("--notify", action="store_true", help="Send desktop alerts for new decisions and approvals")
+
+
+def _watch_tickets(server: _WorkbenchServer, notifier: TicketNotifier) -> None:
+    while not server.stopping.wait(2.0):
+        notifier.poll()
 
 
 def _open_browser(url: str) -> None:
@@ -469,9 +467,10 @@ def _open_browser(url: str) -> None:
 
 
 def run_ui_command(args: argparse.Namespace, store: JobStore) -> int:
-    with create_ui_server(
-        store, host=args.host, port=args.port, token=args.token, allow_non_loopback=args.allow_non_loopback,
-    ) as server:
+    with create_ui_server(store, host=args.host, port=args.port, token=args.token) as server:
+        if args.notify:
+            notifier = TicketNotifier(server.hub)
+            threading.Thread(target=_watch_tickets, args=(server, notifier), daemon=True).start()
         print(json.dumps({"url": server.url}), flush=True)
         if args.open:
             threading.Thread(target=_open_browser, args=(server.url,), daemon=True).start()

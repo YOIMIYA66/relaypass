@@ -193,7 +193,10 @@ def test_empty_state_dir_reports_zero_totals_and_null_rates(tmp_path: Path) -> N
         "round_gate_pass_rate": None,
         "reworked_jobs": 0,
         "rework_rate": None,
-        "total_duration_ms": 0,
+        "first_pass_jobs": 0,
+        "first_pass_eligible": 0,
+        "first_pass_rate": None,
+        "total_duration_ms": None,
         "avg_duration_ms": None,
         "median_duration_ms": None,
         "p95_duration_ms": None,
@@ -336,12 +339,12 @@ def test_backend_filter_excludes_cross_backend_rounds_from_spend_and_duration(tm
     assert _backend(stats, "alpha")["total_duration_ms"] == 8000
 
     beta = collect_stats(_seed(tmp_path), backend="beta", now=NOW)
-    assert beta["summary"]["total_jobs"] == 2  # job-reworked matches through its review round
-    assert beta["summary"]["total_rounds"] == 2
-    assert beta["summary"]["total_duration_ms"] == 2500
-    assert beta["summary"]["total_credits"] == 7.0
+    assert beta["summary"]["total_jobs"] == 1  # excludes the independent review
+    assert beta["summary"]["total_rounds"] == 1
+    assert beta["summary"]["total_duration_ms"] == 2000
+    assert beta["summary"]["total_credits"] == 2.0
     assert [item["backend"] for item in beta["by_backend"]] == ["beta"]
-    assert _backend(beta, "beta")["jobs"] == 2
+    assert _backend(beta, "beta")["jobs"] == 1
     assert beta["summary"]["total_flows"] == 1
 
     none = collect_stats(_seed(tmp_path), backend="  alpha  ", now=NOW)
@@ -654,59 +657,50 @@ def test_valid_days_accept_int_float_and_filters_shape(tmp_path: Path) -> None:
 # ---- Rework kinds ----
 
 
-def test_start_and_reply_executor_rounds_count_as_reworked(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kinds, reworked", [(("start", "reply"), 1), (("start", "review", "review_clarify"), 0)])
+def test_rework_counts_executor_rounds_only(tmp_path: Path, kinds: tuple[str, ...], reworked: int) -> None:
     store = _store(tmp_path)
-    _write_job(
-        store,
-        "job-start-reply",
-        {
-            "job_id": "job-start-reply",
-            "state": "done",
-            "backend": "alpha",
-            "rounds": [_round("start", "alpha"), _round("reply", "alpha")],
-        },
-    )
+    rounds = [_round(kind, "alpha") for kind in kinds]
+    _write_job(store, "executor", {"state": "completed", "backend": "alpha", "rounds": rounds})
     summary = collect_stats(store, now=NOW)["summary"]
-    assert (summary["reworked_jobs"], summary["rework_rate"]) == (1, 1.0)
-
-
-def test_start_with_review_kinds_is_not_reworked(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    _write_job(
-        store,
-        "job-review-only",
-        {
-            "job_id": "job-review-only",
-            "state": "done",
-            "backend": "alpha",
-            "rounds": [
-                _round("start", "alpha"),
-                _round("review", "alpha"),
-                _round("review_clarify", "alpha"),
-            ],
-        },
-    )
-    summary = collect_stats(store, now=NOW)["summary"]
-    assert (summary["reworked_jobs"], summary["rework_rate"]) == (0, 0.0)
+    assert (summary["reworked_jobs"], summary["rework_rate"]) == (reworked, float(reworked))
+    assert summary["first_pass_rate"] == (0.0 if reworked else 1.0)
 
 
 def test_non_executor_timeout_round_without_gate_does_not_inflate_metrics(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    _write_job(
-        store,
-        "job-timeout",
-        {
-            "job_id": "job-timeout",
-            "state": "done",
-            "backend": "alpha",
-            "rounds": [_round("timeout", "alpha", gate={})],
-        },
-    )
+    _write_job(store, "timeout", {"state": "done", "rounds": [_round("timeout", "alpha", gate={})]})
     summary = collect_stats(store, now=NOW)["summary"]
     assert (summary["reworked_jobs"], summary["rework_rate"]) == (0, 0.0)
     assert (summary["gate_checked_jobs"], summary["gate_passed_jobs"], summary["gate_pass_rate"]) == (0, 0, None)
-    assert (
-        summary["gate_checked_rounds"],
-        summary["gate_passed_rounds"],
-        summary["round_gate_pass_rate"],
-    ) == (0, 0, None)
+    assert (summary["gate_checked_rounds"], summary["gate_passed_rounds"], summary["round_gate_pass_rate"]) == (0, 0, None)
+    assert summary["first_pass_rate"] is None
+
+
+def test_filter_by_worker_preserves_independent_review_evidence(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    review = _round("reviewer", "codex", parsed={"status": "FAIL"})
+    worker = _round("worker", "alpha")
+    _write_job(store, "owned", {"backend": "alpha", "state": "accepted", "rounds": [worker, review]})
+    _write_job(store, "fallback", {"state": "completed", "rounds": [review, worker]})
+    full = collect_stats(store)
+    for backend, jobs in (("codex", 0), ("alpha", 2)):
+        result = collect_stats(store, backend=backend)["summary"]
+        assert result["total_jobs"] == _backend(full, backend)["jobs"] == jobs
+        assert result["first_pass_rate"] == (0.0 if jobs else None)
+
+
+def test_first_pass_counts_only_measured_results(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    worker = _round("worker", "alpha", duration_ms=None)
+    _write_job(store, "empty", {"state": "gate_failed", "rounds": []})
+    _write_job(store, "busy", {"state": "running", "rounds": [worker]})
+    _write_job(store, "unclear", {"state": "awaiting_review", "rounds": [worker]})
+    assert collect_stats(store)["summary"]["first_pass_rate"] is None
+    _write_job(store, "good", {"state": "ready_for_final_review", "rounds": [worker]})
+    _write_job(store, "review", {"state": "accepted", "rounds": [{"kind": "review", "verdict": "PASS"}]})
+    _write_job(store, "bad", {"state": "completed", "rounds": [worker], "last_verify": {"passed": False}})
+    _write_job(store, "gate", {"state": "gate_failed", "rounds": [{"gate": {"passed": False}}]})
+    summary = collect_stats(store)["summary"]
+    assert (summary["first_pass_jobs"], summary["first_pass_eligible"], summary["first_pass_rate"]) == (2, 4, 0.5)
+    assert summary["total_duration_ms"] is None

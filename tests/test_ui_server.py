@@ -100,10 +100,6 @@ class UiServerTests(unittest.TestCase):
             create_ui_server(self.store, host="0.0.0.0")
         self.assertEqual(non_lb.exception.code, "unsafe_config")
 
-        with self.assertRaises(RelayError) as explicit_non_lb:
-            create_ui_server(self.store, host="0.0.0.0", allow_non_loopback=True)
-        self.assertEqual(explicit_non_lb.exception.code, "unsafe_config")
-
         with self.assertRaises(RelayError) as bad_port:
             create_ui_server(self.store, port=70000)
         self.assertEqual(bad_port.exception.code, "invalid_args")

@@ -7,7 +7,7 @@ const roles = new Map([
 
 function statusPill(status) {
   const value = (status || "UNKNOWN").toUpperCase();
-  const tone = ["PASS", "RESOLVED", "ACCEPTED", "COMPLETED"].includes(value) ? "ok" :
+  const tone = ["PASS", "GATE_PASSED", "VERIFY_PASSED", "RESOLVED", "ACCEPTED", "COMPLETED"].includes(value) ? "ok" :
     ["GATE_FAILED", "VERIFY_FAILED", "FAIL", "FAILED", "BLOCKED", "REVIEW_FAILED"].includes(value) ? "bad" :
     ["CHANGES_REQUESTED", "PENDING", "NEEDS_REVISION"].includes(value) ? "warn" : "";
   return el("span", "pill " + tone, value);

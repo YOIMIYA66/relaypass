@@ -362,6 +362,16 @@ def _restore_pre_dirty_index(cwd: Path, rel: str, binfo: dict[str, Any], initial
             _git(cwd, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
 
 
+def _read_backup_manifest(backup_dir: Path | None) -> dict[str, Any]:
+    backup_manifest: dict[str, Any] = {}
+    if backup_dir and (backup_dir / "manifest.json").is_file():
+        try:
+            backup_manifest = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            backup_manifest = {}
+    return backup_manifest
+
+
 def revert_touched_files(
     cwd: Path,
     touched_files: list[str],
@@ -387,12 +397,7 @@ def revert_touched_files(
         return {"restored": restored, "deleted": deleted, "skipped": skipped}
 
     init_files = (initial_snapshot or {}).get("files") or {}
-    backup_manifest: dict[str, Any] = {}
-    if backup_dir and (backup_dir / "manifest.json").is_file():
-        try:
-            backup_manifest = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            backup_manifest = {}
+    backup_manifest = _read_backup_manifest(backup_dir)
 
     for raw in touched_files:
         rel = _norm_rel(raw)

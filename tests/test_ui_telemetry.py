@@ -124,6 +124,19 @@ class WorkbenchTelemetryTests(unittest.TestCase):
         self.assertLessEqual(len(bounded["timeline"]), 120)
         self.assertEqual(bounded["summary"]["total_rounds"], 121)
 
+    def test_lineage_distinguishes_gate_evidence_from_verdict(self) -> None:
+        self._job("statuses", rounds=[
+            {"kind": "worker", "gate": {"passed": True}},
+            {"kind": "reviewer", "verdict": "FAIL", "gate_passed": True},
+            {"gate_passed": True, "verify_passed": False},
+            {"verify_passed": True},
+            {},
+        ])
+        stages = build_job_lineage(self.store, self.hub, "statuses")["timeline"]
+        self.assertEqual([row["status"] for row in stages], [
+            "GATE_PASSED", "FAIL", "VERIFY_FAILED", "VERIFY_PASSED", "UNKNOWN",
+        ])
+
     def test_empty_telemetry_does_not_convert_unrecorded_metrics_to_zero(self) -> None:
         result = build_ui_telemetry(self.store)
         self.assertEqual(result["window_days"], 30)
@@ -153,7 +166,8 @@ class WorkbenchTelemetryTests(unittest.TestCase):
                 for key in ("total_rounds", "gate_pass_rate", "rework_rate", "median_duration_ms", "total_credits"):
                     self.assertEqual(view["summary"][key], stats["summary"][key])
                 self.assertEqual(view["summary"]["states"], stats["summary"]["jobs_by_state"])
-                self.assertIsNone(view["summary"]["first_pass_rate"])
+                self.assertEqual(view["summary"]["first_pass_rate"], 1.0 if window == 7 else 0.5)
+                self.assertEqual(view["summary"]["first_pass_rate"], stats["summary"]["first_pass_rate"])
         filtered = build_ui_telemetry(self.store, backend="demo-beta")
         direct = collect_stats(self.store, days=30, backend="demo-beta")
         self.assertEqual(filtered["summary"]["total_jobs"], 1)

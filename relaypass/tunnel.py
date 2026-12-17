@@ -1,0 +1,422 @@
+"""Private stdio bridge. Only a trusted external client handles the wire protocol."""
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import getpass
+import hashlib
+import http.client
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import warnings
+from pathlib import Path
+from typing import Any
+
+from .core import RelayError
+from .mcp_policy import _case_key, _root_entries, build_mcp_policy, load_allowed_roots_file
+from .process import file_lock, get_process_born, pid_alive, terminate_tree
+from .store import default_state_dir
+
+_HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_NULL = subprocess.DEVNULL
+
+
+def add_tunnel_subparser(sub: Any) -> None:
+    actions = sub.add_parser("tunnel", help="Manage a private stdio bridge").add_subparsers(
+        dest="action", required=True)
+    for name in ("roots", "add-root", "remove-root", "init", "supervise", "status", "restart"):
+        p = actions.add_parser(name, allow_abbrev=False)
+        p.add_argument("--state-dir", type=Path)
+        if name in ("add-root", "remove-root"):
+            p.add_argument("path", type=Path)
+            p.add_argument("--restart", action="store_true", help="Show the restart command after editing")
+        if name == "init":
+            p.add_argument("--tunnel-id", required=True)
+            p.add_argument("--tunnel-bin", default="tunnel-client")
+            p.add_argument("--profile", dest="tunnel_profile", default="relaypass")
+            p.add_argument("--root", type=Path, action="append")
+            p.add_argument("--api-key-env", default="CONTROL_PLANE_API_KEY", help="Variable name only")
+            p.add_argument("--store-dpapi", action="store_true")
+            p.add_argument("--install-task", action="store_true")
+        if name == "restart":
+            p.add_argument("--wait-seconds", type=float, default=20)
+
+
+def _fail(reason: str) -> RelayError:
+    return RelayError("tunnel_error", reason)
+
+
+def _write(path: Path, text: str) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(text.encode("utf-8"))
+            out.close()
+            tmp.replace(path)
+        finally:
+            out.close()
+            tmp.unlink(missing_ok=True)
+
+
+def _save_roots(path: Path, roots: list[Path]) -> None:
+    if any(str(p).strip() != str(p) or len(str(p).splitlines()) != 1 for p in roots):
+        raise _fail("project path cannot be represented on one line")
+    _write(path, "".join(f"{p}\n" for p in roots))
+
+
+def _projects(path: Path, args: argparse.Namespace) -> dict[str, Any]:
+    entries = _root_entries(path) if os.path.lexists(path) else []
+    roots: dict[str, Path] = {}
+    for entry in entries:
+        p = entry.expanduser().resolve()
+        roots.setdefault(_case_key(p), p)
+    result: dict[str, Any] = {}
+    if args.action != "roots":
+        target = args.path.expanduser().resolve()
+        if args.action == "add-root":
+            build_mcp_policy([target])
+            roots.setdefault(_case_key(target), target)
+        else:
+            roots.pop(_case_key(target), None)
+        _save_roots(path, list(roots.values()))
+        result["restart_required"] = True
+        if args.restart:
+            result["restart"] = _command(_launch(path.parent, "restart"))
+    result["roots"] = [{"path": str(p), "exists": p.is_dir()} for p in roots.values()]
+    return result
+
+
+def _parse_proxy(raw: str) -> str | None:
+    parts = dict(item.strip().partition("=")[::2] for item in raw.lower().split(";") if "=" in item)
+    value = (parts.get("https") or parts.get("http") or raw).strip()
+    match = re.fullmatch(r"(?:(https?://))?([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})", value)
+    if not match or not 0 < int(match[3]) <= 65535:
+        return None
+    return f"{match[1] or 'http://'}{match[2]}:{match[3]}"
+
+
+def detect_windows_proxy() -> str | None:
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            key = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
+                if winreg.QueryValueEx(handle, "ProxyEnable")[0] == 1:
+                    return _parse_proxy(str(winreg.QueryValueEx(handle, "ProxyServer")[0]))
+        except OSError:
+            pass
+    return None
+
+
+def _dpapi(value: bytes, *, decrypt: bool) -> bytes:
+    if sys.platform != "win32":
+        raise _fail("DPAPI requires Windows")
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("data", ctypes.c_void_p)]
+
+    buf = ctypes.create_string_buffer(value)
+    source, dest = Blob(len(value), ctypes.addressof(buf)), Blob()
+    lib = ctypes.WinDLL("crypt32")
+    transform = lib.CryptUnprotectData if decrypt else lib.CryptProtectData
+    try:
+        if not transform(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(dest)):
+            raise _fail("DPAPI failed for the current user")
+        return ctypes.string_at(dest.data, dest.length)
+    finally:
+        ctypes.memset(ctypes.addressof(buf), 0, len(buf))
+        if dest.data:
+            ctypes.memset(dest.data, 0, dest.length)
+            ctypes.WinDLL("kernel32").LocalFree(ctypes.c_void_p(dest.data))
+
+
+def _credential() -> str:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        secret = getpass.getpass("Control plane key (current Windows user): ")
+    if not secret.strip():
+        raise _fail("empty key")
+    return base64.b64encode(_dpapi(secret.encode(), decrypt=False)).decode("ascii")
+
+
+def _command(argv: list[str]) -> str:
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
+def _launch(d: Path, action: str = "supervise") -> list[str]:
+    return [sys.executable, "-m", "relaypass", "tunnel", action, "--state-dir", str(d.parent)]
+
+
+def _task(d: Path, op: str) -> str:
+    if sys.platform != "win32":
+        return "unsupported"
+    name = "Relaypass-" + hashlib.sha256(_case_key(d).encode()).hexdigest()[:16]
+    launcher = _launch(d)
+    script = {
+        "status": "(Get-ScheduledTask -TaskName $env:RP_TASK).State.ToString()",
+        "start": "Start-ScheduledTask -TaskName $env:RP_TASK",
+        "stop": "Stop-ScheduledTask -TaskName $env:RP_TASK",
+        "install": """
+        $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $a=New-ScheduledTaskAction -Execute $env:RP_EXE -Argument $env:RP_ARGS
+        $t=New-ScheduledTaskTrigger -AtLogOn -User $user
+        $s=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $env:RP_TASK -Action $a -Trigger $t -Settings $s -User $user -Force | Out-Null
+        """,
+    }[op]
+    exe = Path(sys.executable).with_name("pythonw.exe")
+    if op == "install" and not exe.is_file():
+        raise _fail("pythonw.exe missing")
+    env = dict(os.environ, RP_TASK=name, RP_EXE=str(exe), RP_ARGS=_command(launcher[1:]))
+    proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                           "$ErrorActionPreference='Stop'; " + script], env=env, creationflags=_HIDDEN,
+                          stdout=subprocess.PIPE, stderr=_NULL, timeout=30, check=False)
+    if proc.returncode:
+        if op == "status":
+            return "unavailable"
+        raise _fail(f"scheduled task {op} failed")
+    return proc.stdout.decode("ascii", "replace").strip()
+
+
+def _born(pid: int) -> str:
+    stamp = get_process_born(pid)
+    if stamp is not None:
+        return str(stamp)
+    if os.name == "posix":
+        return subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True,
+                              timeout=3, text=True).stdout.strip()
+    return ""
+
+
+def _pid(path: Path) -> int | None:
+    if not path.exists():
+        return None
+    record = json.loads(path.read_text("utf-8"))
+    pid = record.get("pid") if isinstance(record, dict) else record
+    if type(pid) is not int or pid <= 1 or pid == os.getpid():
+        raise _fail("unsafe PID file")
+    if not pid_alive(pid):
+        return None
+    if not isinstance(record, dict) or not record.get("born") or record["born"] != _born(pid):
+        raise _fail("unknown process identity; check the stale PID manually")
+    return pid
+
+
+def stop_pid_file(pid_file: Path) -> None:
+    """Only stop a child with a matching recorded creation time."""
+    pid = _pid(pid_file)
+    if pid:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], creationflags=_HIDDEN,
+                           stdout=_NULL, stderr=_NULL, timeout=8, check=False)
+        else:
+            getattr(os, "killpg")(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not _pid(pid_file):
+                break
+            time.sleep(0.1)
+        else:
+            raise _fail("old tunnel still alive")
+    pid_file.unlink(missing_ok=True)
+
+
+def _ready(d: Path, timeout: float = 1.0) -> bool:
+    try:
+        url = (d / "health-url.txt").read_text("utf-8").strip()
+        match = re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})(?:/readyz|/)?", url)
+        if not match or not 0 < int(match[2]) <= 65535:
+            return False
+        conn = http.client.HTTPConnection(match[1].strip("[]"), int(match[2]), timeout=timeout)
+        try:
+            conn.request("GET", "/readyz")
+            return conn.getresponse().status == 200
+        finally:
+            conn.close()
+    except (OSError, UnicodeError, http.client.HTTPException):
+        return False
+
+
+def _status(d: Path) -> dict[str, Any]:
+    try:
+        roots = [str(p) for p in load_allowed_roots_file(d / "projects.txt")]
+    except RelayError:
+        roots = []
+    try:
+        alive: bool | None = bool(_pid(d / "tunnel.pid"))
+    except (OSError, ValueError, RelayError):
+        alive = None
+    try:
+        task = _task(d, "status")
+    except (OSError, subprocess.SubprocessError):
+        task = "unavailable"
+    return dict(ready=_ready(d), roots=roots, roots_valid=bool(roots), pid_alive=alive, task=task)
+
+
+def _stop(d: Path, task: bool) -> None:
+    _write(d / "stop", "stop")
+    if task:
+        _task(d, "stop")
+    with file_lock(d / "supervisor.lock", timeout=10, stale_after=math.inf):
+        stop_pid_file(d / "tunnel.pid")
+        (d / "health-url.txt").unlink(missing_ok=True)
+
+
+def _mcp_command(d: Path, roots_file: Path) -> str:
+    """Format --mcp-command with POSIX paths/quoting because tunnel-client parses it with shlex."""
+    argv = [
+        Path(sys.executable).as_posix(),
+        "-m", "relaypass", "mcp",
+        "--state-dir", d.parent.as_posix(),
+        "--allowed-roots-file", roots_file.as_posix(),
+        "--require-worktree", "--disable-verify-cmds",
+    ]
+    return shlex.join(argv)
+
+
+def _init(d: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if (args.install_task or args.store_dpapi) and sys.platform != "win32":
+        raise _fail("task installation and DPAPI require Windows")
+    key = args.api_key_env
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        raise _fail("expected an environment variable name")
+    if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", s) for s in (args.tunnel_id, args.tunnel_profile)):
+        raise _fail("invalid tunnel ID or profile")
+    binary = shutil.which(args.tunnel_bin)
+    if not binary:
+        raise _fail("tunnel client not found")
+    binary = str(Path(binary).resolve())
+    path = d / "projects.txt"
+    roots = list(build_mcp_policy(args.root).allowed_roots) if args.root else None
+    config = d / "profile.json"
+    previous = json.loads(config.read_text("utf-8")) if config.exists() else {}
+    task = previous.get("task", False)
+    profile = dict(binary=binary, profile=args.tunnel_profile, key=key, task=task or args.install_task,
+                   protected=_credential() if args.store_dpapi else None)
+    command = [binary, "init", "--sample", "sample_mcp_stdio_local", "--profile-dir", str(d / "profiles"),
+               "--profile", args.tunnel_profile, "--tunnel-id", args.tunnel_id,
+               "--mcp-command", _mcp_command(d, path),
+               "--control-plane-api-key-ref", f"env:{key}", "--health-listen-addr", "127.0.0.1:0", "--force"]
+    _stop(d, task)
+    config.unlink(missing_ok=True)
+    env = os.environ.copy()
+    env.pop(key, None)
+    if subprocess.run(command, cwd=d, env=env, stdin=_NULL, stdout=_NULL, stderr=_NULL,
+                      creationflags=_HIDDEN, timeout=60, check=False).returncode:
+        raise _fail("client init failed; check the client's supported options")
+    if roots is not None or not path.exists():
+        _save_roots(path, roots or [])
+    if args.install_task:
+        _task(d, "install")
+    _write(config, json.dumps(profile))
+    (d / "stop").unlink(missing_ok=True)
+    launch = _command(_launch(d))
+    result = dict(foreground=launch, projects=str(path), restart=_command(_launch(d, "restart")))
+    if os.name != "nt":
+        result["background"] = f"nohup {launch} </dev/null >/dev/null 2>&1 &"
+    return result
+
+
+def _client(profile: dict[str, Any], d: Path | None = None) -> tuple[list[str], dict[str, str]]:
+    env = os.environ.copy()
+    key = profile["key"]
+    if profile["protected"]:
+        env[key] = _dpapi(base64.b64decode(profile["protected"]), decrypt=True).decode()
+    if not env.get(key, "").strip():
+        raise _fail("missing client key in supervisor environment")
+    command = [profile["binary"], "run"]
+    if d is not None:
+        command.extend(["--profile-dir", str(d / "profiles"), "--health.url-file", str(d / "health-url.txt")])
+    command.extend(["--profile", profile["profile"], "--mcp.stdio-send-initialized-notification"])
+    if not any(v for k, v in env.items() if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY")):
+        proxy = detect_windows_proxy()
+        if proxy:
+            command.extend(["--http-proxy", proxy])
+    return command, env
+
+
+def _supervise(d: Path) -> int:
+    pid = d / "tunnel.pid"
+    stop = d / "stop"
+    with file_lock(d / "supervisor.lock", timeout=1, stale_after=math.inf):
+        if stop.exists():
+            return 0
+        stop_pid_file(pid)
+        profile = json.loads((d / "profile.json").read_text("utf-8"))
+        command, env = _client(profile, d)
+        while not stop.exists():
+            load_allowed_roots_file(d / "projects.txt")
+            (d / "health-url.txt").unlink(missing_ok=True)
+            with subprocess.Popen(command, cwd=d, env=env, stdin=_NULL, stdout=_NULL, stderr=_NULL,
+                                  creationflags=_HIDDEN, start_new_session=os.name != "nt") as proc:
+                try:
+                    _write(pid, json.dumps({"pid": proc.pid, "born": _born(proc.pid)}))
+                    while proc.poll() is None and not stop.exists():
+                        time.sleep(0.25)
+                finally:
+                    if proc.poll() is None:
+                        terminate_tree(proc)
+                    proc.wait(timeout=5)
+                    pid.unlink(missing_ok=True)
+            for _ in range(12):
+                if stop.exists():
+                    break
+                time.sleep(0.25)
+    return 0
+
+
+def _restart(d: Path, wait: float) -> dict[str, Any]:
+    if not math.isfinite(wait) or wait < 0:
+        raise _fail("invalid wait time")
+    task = json.loads((d / "profile.json").read_text("utf-8"))["task"]
+    _stop(d, task)
+    load_allowed_roots_file(d / "projects.txt")
+    (d / "stop").unlink(missing_ok=True)
+    if task:
+        _task(d, "start")
+    else:
+        subprocess.Popen(_launch(d), stdin=_NULL, stdout=_NULL, stderr=_NULL, creationflags=_HIDDEN,
+                         start_new_session=os.name != "nt")
+    end = time.monotonic() + wait
+    while (remaining := end - time.monotonic()) > 0:
+        if _ready(d, min(1, remaining)):
+            return {"ready": True}
+        time.sleep(min(0.25, max(0, end - time.monotonic())))
+    return {"ready": False}
+
+
+def run_tunnel_command(args: argparse.Namespace) -> int:
+    d = (args.state_dir or default_state_dir()).expanduser().resolve() / "tunnel"
+    if d.is_symlink() or (d.exists() and d.resolve() != d):
+        raise _fail("linked tunnel directory")
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        if args.action == "supervise":
+            return _supervise(d)
+        if args.action == "status":
+            result = _status(d)
+        else:
+            with file_lock(d / "control.lock"):
+                if args.action == "init":
+                    result = _init(d, args)
+                elif args.action == "restart":
+                    result = _restart(d, args.wait_seconds)
+                else:
+                    result = _projects(d / "projects.txt", args)
+    except RelayError:
+        raise
+    except Exception:
+        raise _fail("check tunnel profile, permissions and client installation") from None
+    print(json.dumps(result))
+    return int(args.action == "restart" and not result["ready"])

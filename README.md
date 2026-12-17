@@ -310,13 +310,17 @@ Use a build that contains the workbench, and select the same state directory as 
 relaypass ui --state-dir ./state --open
 ```
 
+Add `--notify` to `relaypass ui` or `relaypass watch` for desktop alerts when a new decision or approval needs attention.
+
 The loopback UI shows the Decision & Approval Inbox, Gate X-Ray, Cycle & Rework Lineage, and Grounded Telemetry. It does not launch agents or expose the workbench to remote clients. Append `?mode=compact` for the narrow layout. See the [Workbench guide](docs/WORKBENCH.md) for setup, security, and API details.
 
 ---
 
 ## MCP Server & Audit Reports
 
-Run the zero-dependency stdio MCP server to expose all 15 relaypass tools, including `relaypass_flow_run`, plus flow checkpoints at `relaypass://flow/<flow_id>`, `resources/list` / `resources/read` / `resources/templates/list`, three built-in prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
+For a private stdio connection, use `relaypass tunnel` with a compatible tunnel client. See [Remote MCP](docs/REMOTE_MCP.md) for setup, project authorization and account switching.
+
+Run the zero-dependency stdio MCP server to expose relaypass tools, including `relaypass_flow_run`, plus flow checkpoints at `relaypass://flow/<flow_id>`, `resources/list` / `resources/read` / `resources/templates/list`, three built-in prompts through `prompts/list` / `prompts/get`, and opt-in `_meta.progressToken` `notifications/progress` streaming over JSON-RPC 2.0 (NDJSON and `Content-Length` framing). See [MCP Server Guide](docs/MCP.md) and [`examples/mcp/`](examples/mcp/) for Claude Desktop / Cursor configs. A generic MCP client configuration is:
 
 ```json
 {

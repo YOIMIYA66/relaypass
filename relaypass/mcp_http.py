@@ -24,7 +24,7 @@ from typing import Any, TextIO, cast
 from urllib.parse import urlsplit
 
 from .core import RelayError
-from .mcp_policy import build_mcp_policy
+from .mcp_policy import build_mcp_policy, load_allowed_roots_file
 from .mcp_server import INTERNAL_ERROR, PARSE_ERROR, RelaypassMcpServer, serve_stdio
 from .store import JobStore
 
@@ -476,6 +476,7 @@ def add_mcp_subparser(sub: Any, add_common_store_args: Callable[[argparse.Argume
         "--allowed-backend", "--allowed-backends", dest="allowed_backends", action="append", default=[],
         help="Repeatable allowed backend CLI name",
     )
+    p.add_argument("--allowed-roots-file", type=Path, help="UTF-8 file with one authorized directory per line")
     p.add_argument("--require-worktree", action="store_true", default=False, help="Require worktree isolation for edits")
     p.add_argument(
         "--require-approval", action="store_true", default=False,
@@ -511,8 +512,11 @@ def run_mcp_command(
     stdio_fn: Callable[[RelaypassMcpServer], int] | None = None,
 ) -> int:
     """Execute `relaypass mcp` over stdio or Streamable HTTP with optional caller policy locks."""
+    roots = list(args.allowed_roots or [])
+    if getattr(args, "allowed_roots_file", None) is not None:
+        roots.extend(load_allowed_roots_file(args.allowed_roots_file))
     has_policy = any((
-        args.allowed_roots,
+        roots,
         args.allowed_backends,
         args.require_worktree,
         args.read_only,
@@ -522,7 +526,7 @@ def run_mcp_command(
     ))
     policy = (
         build_mcp_policy(
-            allowed_roots=args.allowed_roots,
+            allowed_roots=roots,
             allowed_backends=args.allowed_backends,
             require_worktree=bool(args.require_worktree),
             read_only=bool(args.read_only),

@@ -88,11 +88,14 @@ def build_mcp_policy(
 ) -> McpPolicy:
     """Validate inputs and normalize a policy; non-existent/file roots are rejected."""
     roots: list[Path] = []
+    seen: set[str] = set()
     for raw in _iter_values(allowed_roots):
         resolved = Path(raw).expanduser().resolve()
         if not resolved.is_dir():
             raise RelayError("invalid_args", f"allowed root {str(raw)!r} must be an existing directory")
-        roots.append(resolved)
+        if _case_key(resolved) not in seen:
+            seen.add(_case_key(resolved))
+            roots.append(resolved)
     backends = frozenset(
         name.strip().lower() for name in _iter_values(allowed_backends) if isinstance(name, str) and name.strip()
     )
@@ -128,6 +131,34 @@ def _within_roots(candidate: Path, roots: tuple[Path, ...]) -> bool:
 def _is_link_or_junction(path: Path) -> bool:
     is_junction = getattr(path, "is_junction", None)
     return path.is_symlink() or bool(is_junction is not None and is_junction())
+
+
+def _root_entries(path: Path) -> list[Path]:
+    """Read a regular UTF-8 file. Allow stale entries for tunnel remove-root."""
+    try:
+        path = path.expanduser().absolute()
+        for part in (path, *path.parents):
+            if _is_link_or_junction(part) or getattr(part.lstat(), "st_file_attributes", 0) & 0x400:
+                raise RelayError("invalid_args", "linked allowed roots file or ancestor")
+        if not path.is_file():
+            raise RelayError("invalid_args", "expected a regular allowed roots file")
+        with path.open(encoding="utf-8-sig") as source:
+            if not os.path.samestat(path.lstat(), os.fstat(source.fileno())):
+                raise RelayError("invalid_args", "allowed roots file changed while opening")
+            return [Path(s) for line in source if (s := line.strip()) and not s.startswith("#")]
+    except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+        raise RelayError("invalid_args", "cannot read allowed roots file") from exc
+
+
+def load_allowed_roots_file(path: Path) -> list[Path]:
+    """Apply the same expansion and validation as repeated --allowed-root."""
+    entries = _root_entries(path)
+    if not entries:
+        raise RelayError("invalid_args", "allowed roots file has no entries")
+    try:
+        return list(build_mcp_policy(entries).allowed_roots)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RelayError("invalid_args", "invalid allowed roots entry") from exc
 
 
 def _reject_escaping_ancestors(raw: Path, roots: tuple[Path, ...], label: str, original: str | Path) -> None:
