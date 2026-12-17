@@ -11,3 +11,4 @@ state/
 .archify/
 web/node_modules/
 web/dist/
+web/*.tsbuildinfo
