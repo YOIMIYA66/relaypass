@@ -12,20 +12,35 @@ import type {
 } from "./types";
 
 let sessionToken = "";
+let bootstrapInFlight: Promise<string> | null = null;
 
-export async function bootstrapSession(): Promise<string> {
-  const res = await fetch("/api/bootstrap", { cache: "no-store", mode: "same-origin", redirect: "error" });
-  const data = (await res.json()) as { token?: string; error?: { message?: string } };
-  if (!res.ok || !data.token) {
-    throw new Error(data.error?.message || `Bootstrap failed (${res.status})`);
+export async function bootstrapSession(force = false): Promise<string> {
+  if (!force && sessionToken) return sessionToken;
+  if (bootstrapInFlight) return bootstrapInFlight;
+  bootstrapInFlight = (async () => {
+    const res = await fetch("/api/bootstrap", { cache: "no-store", mode: "same-origin", redirect: "error" });
+    const data = (await res.json()) as { token?: string; error?: { message?: string } };
+    if (!res.ok || !data.token) {
+      throw new Error(data.error?.message || `Bootstrap failed (${res.status})`);
+    }
+    sessionToken = data.token;
+    return sessionToken;
+  })();
+  try {
+    return await bootstrapInFlight;
+  } finally {
+    bootstrapInFlight = null;
   }
-  sessionToken = data.token;
-  return sessionToken;
 }
 
-async function requestJson<T>(url: string, options?: { auth?: boolean; body?: unknown }): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  options?: { auth?: boolean; body?: unknown },
+  retriedAuth = false,
+): Promise<T> {
+  const needsAuth = Boolean(options?.auth || options?.body !== undefined);
   const headers: Record<string, string> = {};
-  if (options?.auth || options?.body !== undefined) {
+  if (needsAuth) {
     if (!sessionToken) {
       await bootstrapSession();
     }
@@ -52,6 +67,17 @@ async function requestJson<T>(url: string, options?: { auth?: boolean; body?: un
   }
   if (!res.ok) {
     const err = parsed.error as { message?: string; code?: string } | undefined;
+    // Seamlessly recover ephemeral session token if local server restarted while tab stayed open
+    if (
+      needsAuth &&
+      !retriedAuth &&
+      res.status === 403 &&
+      (err?.code === "invalid_token" || err?.code === "missing_token")
+    ) {
+      sessionToken = "";
+      await bootstrapSession(true);
+      return requestJson<T>(url, options, true);
+    }
     throw new Error(err?.message || err?.code || `Request failed (${res.status})`);
   }
   return parsed as T;

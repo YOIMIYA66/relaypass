@@ -97,10 +97,24 @@ export function LineageView({
       {/* Right: Lineage KPIs + Timeline */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
         {!lineage ? (
-          <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
-            <GitBranch className="mb-2 h-8 w-8 opacity-40" />
-            <p>{loading ? "..." : t("selectJob")}</p>
-          </div>
+          loading ? (
+            <div className="space-y-3 p-2">
+              <div className="grid grid-cols-5 gap-2.5">
+                <div className="rp-skeleton h-16 w-full" />
+                <div className="rp-skeleton h-16 w-full" />
+                <div className="rp-skeleton h-16 w-full" />
+                <div className="rp-skeleton h-16 w-full" />
+                <div className="rp-skeleton h-16 w-full" />
+              </div>
+              <div className="rp-skeleton h-28 w-full" />
+              <div className="rp-skeleton h-28 w-full" />
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
+              <GitBranch className="mb-2 h-8 w-8 opacity-40" />
+              <p>{t("selectJob")}</p>
+            </div>
+          )
         ) : (
           <div key={lineage.job_id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">

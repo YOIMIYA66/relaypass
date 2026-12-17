@@ -389,10 +389,19 @@ export function ThreadsView({
       {/* Right column: Thread Detail */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
         {!detail ? (
-          <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
-            <MessageSquare className="mb-2.5 h-8 w-8 opacity-40" />
-            <p>{loadingDetail ? "..." : t("selectThread")}</p>
-          </div>
+          loadingDetail ? (
+            <div className="space-y-3 p-2">
+              <div className="rp-skeleton h-6 w-2/5" />
+              <div className="rp-skeleton h-4 w-3/4" />
+              <div className="rp-skeleton h-28 w-full" />
+              <div className="rp-skeleton h-28 w-full" />
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
+              <MessageSquare className="mb-2.5 h-8 w-8 opacity-40" />
+              <p>{t("selectThread")}</p>
+            </div>
+          )
         ) : (
           <div key={detail.thread_id} className="panel-enter flex min-h-0 flex-1 flex-col gap-3">
             {/* Header */}
@@ -436,6 +445,7 @@ export function ThreadsView({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={!detail.wakeup_prompt}
                   onClick={handleCopyWakeup}
                   className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                 >
@@ -597,7 +607,10 @@ export function ThreadsView({
 
                   <div className="min-w-0">
                     {loadingArtifact ? (
-                      <div className="acrylic-inset rounded-xl p-8 text-center text-xs text-[var(--ink-muted)]">...</div>
+                      <div className="space-y-2.5 p-1">
+                        <div className="rp-skeleton h-5 w-1/3" />
+                        <div className="rp-skeleton h-56 w-full" />
+                      </div>
                     ) : artifactPreview ? (
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center gap-2">

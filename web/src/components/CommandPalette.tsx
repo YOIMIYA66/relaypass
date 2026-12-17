@@ -134,6 +134,7 @@ export function CommandPalette({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (items.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();

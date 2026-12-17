@@ -35,7 +35,7 @@
   --canvas-glow-3: rgba(148, 163, 184, 0.07);
 
   --acrylic-bg: rgba(255, 255, 255, 0.82);
-  --acrylic-strong: rgba(255, 255, 255, 0.97);
+  --acrylic-strong: rgba(255, 255, 255, 0.985);
   --acrylic-rail: rgba(255, 255, 255, 0.76);
   --acrylic-inset: rgba(238, 244, 253, 0.78);
   --acrylic-hover: rgba(232, 241, 255, 0.88);
@@ -105,7 +105,7 @@
     --canvas-glow-3: rgba(30, 58, 138, 0.12);
 
     --acrylic-bg: rgba(18, 28, 46, 0.78);
-    --acrylic-strong: rgba(16, 25, 43, 0.97);
+    --acrylic-strong: rgba(17, 27, 46, 0.98);
     --acrylic-rail: rgba(15, 24, 41, 0.8);
     --acrylic-inset: rgba(11, 18, 32, 0.72);
     --acrylic-hover: rgba(32, 49, 79, 0.72);
@@ -172,7 +172,7 @@
   --canvas-glow-3: rgba(30, 58, 138, 0.12);
 
   --acrylic-bg: rgba(18, 28, 46, 0.78);
-  --acrylic-strong: rgba(16, 25, 43, 0.97);
+  --acrylic-strong: rgba(17, 27, 46, 0.98);
   --acrylic-rail: rgba(15, 24, 41, 0.8);
   --acrylic-inset: rgba(11, 18, 32, 0.72);
   --acrylic-hover: rgba(32, 49, 79, 0.72);
@@ -351,11 +351,15 @@ button:not(:disabled) {
   cursor: pointer;
 }
 
-button:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
+button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.rp-select-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* Tactile buttons (Emil Kowalski: crisp scale on active, hover gated by pointer capability) */
@@ -665,26 +669,48 @@ textarea:focus-visible {
   }
 }
 
-/* Native inputs */
+/* Native inputs & auto-growing textareas (modern-web-guidance: field-sizing: content) */
 .input-acrylic {
   background: var(--acrylic-inset);
   color: var(--ink-primary);
   border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.035);
   transition:
     border-color 140ms var(--ease-out),
     box-shadow 160ms var(--ease-out),
     background-color 140ms var(--ease-out);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .input-acrylic:hover:not(:focus):not(:disabled) {
+    border-color: var(--border-strong);
+  }
+}
+
 .input-acrylic::placeholder {
   color: var(--ink-muted);
 }
 
-.input-acrylic:focus {
+.input-acrylic:focus,
+.input-acrylic:focus-visible {
   outline: none;
-  border-color: var(--accent-border);
+  border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
   background: var(--acrylic-strong);
+}
+
+.textarea-acrylic {
+  resize: none;
+  field-sizing: content;
+  height: auto;
+  min-block-size: 4.5rem;
+  max-block-size: 16rem;
+  line-height: 1.55;
+  overflow-y: auto;
+}
+
+.textarea-acrylic-sm {
+  min-block-size: 3.75rem;
 }
 
 /* Interactive list rows & navigation dock */
@@ -940,6 +966,36 @@ dialog.acrylic-dialog[data-instant="true"][open]:where(:not([data-closing]))::ba
     @starting-style {
       transform: translateY(14px) scale(0.96);
     }
+  }
+}
+
+.rp-toast-ok {
+  border-color: var(--accent-border);
+  color: var(--ink-primary);
+}
+
+.rp-toast-err {
+  border-color: var(--err-border);
+  color: var(--err-ink);
+}
+
+/* Calm loading skeleton */
+@keyframes rp-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+.rp-skeleton {
+  border-radius: 10px;
+  background: var(--acrylic-inset);
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rp-skeleton-pulse 1.5s ease-in-out infinite;
   }
 }
 

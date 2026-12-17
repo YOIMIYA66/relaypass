@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertCircle,
+  CheckCircle2,
   FolderGit2,
   GitBranch,
   Inbox,
@@ -172,11 +174,19 @@ export function App() {
     let source: EventSource | null = null;
     let retryTimer: number | null = null;
     let disposed = false;
+    let hadDisconnect = false;
 
     const connect = () => {
       if (disposed) return;
       source = new EventSource("/api/events");
-      source.onopen = () => setSseConnected(true);
+      source.onopen = () => {
+        setSseConnected(true);
+        if (hadDisconnect) {
+          hadDisconnect = false;
+          // Refresh ephemeral token silently if local server restarted
+          void bootstrapSession(true).then(() => setRevision((r) => r + 1)).catch(() => undefined);
+        }
+      };
       source.addEventListener("state", (ev: MessageEvent) => {
         setSseConnected(true);
         try {
@@ -195,6 +205,7 @@ export function App() {
         }
       });
       source.onerror = () => {
+        hadDisconnect = true;
         setSseConnected(false);
         source?.close();
         if (!disposed) {
@@ -587,15 +598,20 @@ export function App() {
           onMouseEnter={() => setToastHovered(true)}
           onMouseLeave={() => setToastHovered(false)}
           className={`acrylic-strong rp-toast fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs font-medium ${
-            toast.error ? "pill-err" : "pill-accent"
+            toast.error ? "rp-toast-err" : "rp-toast-ok"
           }`}
         >
+          {toast.error ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--err-ink)]" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+          )}
           <span className="wrap-anywhere min-w-0 flex-1">{toast.msg}</span>
           <button
             type="button"
             onClick={dismissToast}
             aria-label={t("close")}
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md opacity-70 hover:opacity-100"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--acrylic-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3 w-3" />
           </button>

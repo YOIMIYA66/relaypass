@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Check, CheckCircle2, ExternalLink, Inbox as InboxIcon, Scale, ShieldCheck, X } from "lucide-react";
 import { api } from "../api";
 import { Badge, stateTone } from "../components/Badge";
@@ -32,6 +32,7 @@ export function InboxView({
   const [rationale, setRationale] = useState("");
   const [preserveText, setPreserveText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const formUid = useId();
 
   useEffect(() => {
     if (!selectedId || !tickets.some((item) => item.id === selectedId)) {
@@ -215,23 +216,47 @@ export function InboxView({
 
             {selected.status === "pending" ? (
               selected.kind === "approval" ? (
-                <div className="acrylic-inset space-y-3 rounded-2xl p-4">
-                  <textarea
-                    rows={3}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder={t("notePlaceholder")}
-                    className="input-acrylic w-full rounded-xl p-2.5 text-xs"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
+                <form
+                  onSubmit={(ev) => {
+                    ev.preventDefault();
+                    void handleApprove(true);
+                  }}
+                  onKeyDown={(ev) => {
+                    if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter" && !submitting) {
+                      ev.preventDefault();
+                      void handleApprove(true);
+                    }
+                  }}
+                  className="acrylic-inset space-y-3 rounded-2xl p-4"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`${formUid}-note`}
+                      className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      <span>{t("fieldNoteLabel")}</span>
+                      <span className="text-[10px] font-normal text-[var(--ink-muted)]">{t("optionalTag")}</span>
+                    </label>
+                    <textarea
+                      id={`${formUid}-note`}
+                      rows={3}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder={t("notePlaceholder")}
+                      className="input-acrylic textarea-acrylic scroller w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <button
-                      type="button"
+                      type="submit"
                       disabled={submitting}
-                      onClick={() => handleApprove(true)}
                       className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      {t("approveBtn")}
+                      <span>{t("approveBtn")}</span>
+                      <kbd className="ml-0.5 hidden rounded bg-white/20 px-1 py-0.2 font-mono-code text-[10px] sm:inline">
+                        Ctrl ↵
+                      </kbd>
                     </button>
                     <button
                       type="button"
@@ -243,56 +268,105 @@ export function InboxView({
                       {t("rejectBtn")}
                     </button>
                   </div>
-                </div>
+                </form>
               ) : (
-                <div className="acrylic-inset space-y-3 rounded-2xl p-4">
-                  {selected.options && selected.options.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {selected.options.map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => setDecisionText(opt)}
-                          className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
-                            decisionText === opt ? "pill-accent" : "btn-acrylic"
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <input
-                    type="text"
-                    value={decisionText}
-                    onChange={(e) => setDecisionText(e.target.value)}
-                    placeholder={t("decisionPlaceholder")}
-                    className="input-acrylic w-full rounded-xl px-3 py-2 text-xs"
-                  />
-                  <textarea
-                    rows={2}
-                    value={rationale}
-                    onChange={(e) => setRationale(e.target.value)}
-                    placeholder={t("rationalePlaceholder")}
-                    className="input-acrylic w-full rounded-xl p-2.5 text-xs"
-                  />
-                  <textarea
-                    rows={2}
-                    value={preserveText}
-                    onChange={(e) => setPreserveText(e.target.value)}
-                    placeholder={t("preservePlaceholder")}
-                    className="input-acrylic w-full rounded-xl p-2.5 font-mono-code text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={submitting || !decisionText.trim()}
-                    onClick={handleResolve}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    {t("resolveBtn")}
-                  </button>
-                </div>
+                <form
+                  onSubmit={(ev) => {
+                    ev.preventDefault();
+                    void handleResolve();
+                  }}
+                  onKeyDown={(ev) => {
+                    if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter" && !submitting && decisionText.trim()) {
+                      ev.preventDefault();
+                      void handleResolve();
+                    }
+                  }}
+                  className="acrylic-inset space-y-3.5 rounded-2xl p-4"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`${formUid}-decision`}
+                      className="block text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {t("fieldDecisionLabel")}
+                    </label>
+                    {selected.options && selected.options.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pb-1">
+                        {selected.options.map((opt) => {
+                          const active = decisionText === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setDecisionText(opt)}
+                              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium ${
+                                active ? "pill-accent" : "btn-acrylic"
+                              }`}
+                            >
+                              {active && <Check className="h-3 w-3 shrink-0" />}
+                              <span>{opt}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <input
+                      id={`${formUid}-decision`}
+                      type="text"
+                      value={decisionText}
+                      onChange={(e) => setDecisionText(e.target.value)}
+                      placeholder={t("decisionPlaceholder")}
+                      className="input-acrylic w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`${formUid}-rationale`}
+                      className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      <span>{t("fieldRationaleLabel")}</span>
+                      <span className="text-[10px] font-normal text-[var(--ink-muted)]">{t("optionalTag")}</span>
+                    </label>
+                    <textarea
+                      id={`${formUid}-rationale`}
+                      rows={2}
+                      value={rationale}
+                      onChange={(e) => setRationale(e.target.value)}
+                      placeholder={t("rationalePlaceholder")}
+                      className="input-acrylic textarea-acrylic textarea-acrylic-sm scroller w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`${formUid}-preserve`}
+                      className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      <span>{t("fieldPreserveLabel")}</span>
+                      <span className="text-[10px] font-normal text-[var(--ink-muted)]">{t("optionalTag")}</span>
+                    </label>
+                    <textarea
+                      id={`${formUid}-preserve`}
+                      rows={2}
+                      value={preserveText}
+                      onChange={(e) => setPreserveText(e.target.value)}
+                      placeholder={t("preservePlaceholder")}
+                      className="input-acrylic textarea-acrylic textarea-acrylic-sm scroller w-full rounded-xl px-3 py-2 font-mono-code text-xs"
+                    />
+                  </div>
+                  <div className="pt-0.5">
+                    <button
+                      type="submit"
+                      disabled={submitting || !decisionText.trim()}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>{t("resolveBtn")}</span>
+                      <kbd className="ml-0.5 hidden rounded bg-white/20 px-1 py-0.2 font-mono-code text-[10px] sm:inline">
+                        Ctrl ↵
+                      </kbd>
+                    </button>
+                  </div>
+                </form>
               )
             ) : (
               <div className="acrylic-inset space-y-2 rounded-2xl p-4 text-xs">

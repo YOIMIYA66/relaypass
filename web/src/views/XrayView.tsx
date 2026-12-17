@@ -138,10 +138,21 @@ export function XrayView({
       {/* Right: Gate evidence & diff */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-4">
         {!xray ? (
-          <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
-            <FileDiff className="mb-2 h-8 w-8 opacity-40" />
-            <p>{loading ? "..." : t("selectJob")}</p>
-          </div>
+          loading ? (
+            <div className="space-y-3 p-2">
+              <div className="rp-skeleton h-6 w-2/5" />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rp-skeleton h-20 w-full" />
+                <div className="rp-skeleton h-20 w-full" />
+              </div>
+              <div className="rp-skeleton h-56 w-full" />
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
+              <FileDiff className="mb-2 h-8 w-8 opacity-40" />
+              <p>{t("selectJob")}</p>
+            </div>
+          )
         ) : (
           <div key={xray.job_id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             {/* Header & actions */}

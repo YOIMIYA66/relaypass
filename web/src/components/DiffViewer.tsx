@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Columns2, AlignJustify } from "lucide-react";
+import { AlignJustify, Check, Columns2, Copy } from "lucide-react";
 import type { DiffHunk } from "../types";
 import type { Translator } from "../i18n";
 import { SegmentedControl } from "./SegmentedControl";
@@ -108,11 +108,33 @@ export function DiffViewer({
   defaultSplit?: boolean;
 }) {
   const [split, setSplit] = useState(defaultSplit);
+  const [copiedDiff, setCopiedDiff] = useState(false);
   const rows = useMemo(() => {
     if (hunks) return hunksToRows(hunks);
     if (rawText !== undefined) return rawTextToDiffRows(rawText);
     return [];
   }, [hunks, rawText]);
+
+  const plainDiffText = useMemo(() => {
+    if (rawText !== undefined) return rawText;
+    return rows
+      .map((r) => {
+        const prefix = r.kind === "add" ? "+" : r.kind === "del" ? "-" : r.kind === "ctx" ? " " : "";
+        return `${prefix}${r.text}`;
+      })
+      .join("\n");
+  }, [rawText, rows]);
+
+  const handleCopyDiff = async () => {
+    if (!plainDiffText) return;
+    try {
+      await navigator.clipboard.writeText(plainDiffText);
+      setCopiedDiff(true);
+      window.setTimeout(() => setCopiedDiff(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const splitPairs = useMemo(() => (split ? buildSplitPairs(rows) : []), [rows, split]);
   const modeOptions = useMemo(
@@ -145,12 +167,26 @@ export function DiffViewer({
         <span className="min-w-0 truncate font-mono-code text-xs text-[var(--ink-secondary)]" title={title || "diff"}>
           {title || "diff"}
         </span>
-        <SegmentedControl
-          options={modeOptions}
-          value={split ? "split" : "unified"}
-          onChange={(mode) => setSplit(mode === "split")}
-          size="xs"
-        />
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCopyDiff}
+            aria-label={copiedDiff ? t("copied") : t("copyDiff")}
+            title={copiedDiff ? t("copied") : t("copyDiff")}
+            className="btn-acrylic inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)]"
+          >
+            <span className="copy-morph-wrap" aria-hidden="true">
+              <Copy className="copy-morph-icon h-3 w-3" data-shown={!copiedDiff} />
+              <Check className="copy-morph-icon h-3 w-3 text-[var(--ok-ink)]" data-shown={copiedDiff} />
+            </span>
+          </button>
+          <SegmentedControl
+            options={modeOptions}
+            value={split ? "split" : "unified"}
+            onChange={(mode) => setSplit(mode === "split")}
+            size="xs"
+          />
+        </div>
       </div>
 
       <div className="scroller max-h-[540px] overflow-auto font-mono-code text-[12px] leading-5">
