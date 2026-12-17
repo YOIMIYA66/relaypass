@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { Columns2, AlignJustify } from "lucide-react";
 import type { DiffHunk } from "../types";
-import type { I18nKey } from "../i18n";
+import type { Translator } from "../i18n";
+import { SegmentedControl } from "./SegmentedControl";
 
 interface ParsedRow {
   oldNum: string;
@@ -103,7 +104,7 @@ export function DiffViewer({
   hunks?: DiffHunk[];
   rawText?: string;
   title?: string;
-  t: (k: I18nKey) => string;
+  t: Translator;
   defaultSplit?: boolean;
 }) {
   const [split, setSplit] = useState(defaultSplit);
@@ -114,33 +115,42 @@ export function DiffViewer({
   }, [hunks, rawText]);
 
   const splitPairs = useMemo(() => (split ? buildSplitPairs(rows) : []), [rows, split]);
+  const modeOptions = useMemo(
+    () => [
+      {
+        value: "unified" as const,
+        label: (
+          <>
+            <AlignJustify className="h-3 w-3 shrink-0" />
+            <span>{t("diffUnified")}</span>
+          </>
+        ),
+      },
+      {
+        value: "split" as const,
+        label: (
+          <>
+            <Columns2 className="h-3 w-3 shrink-0" />
+            <span>{t("diffSplit")}</span>
+          </>
+        ),
+      },
+    ],
+    [t],
+  );
 
   return (
     <div className="acrylic-inset rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5">
-        <span className="truncate font-mono-code text-xs text-[var(--ink-secondary)]">{title || "diff"}</span>
-        <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--acrylic-bg)] p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setSplit(false)}
-            className={`seg-btn inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
-              !split ? "pill-accent" : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <AlignJustify className="h-3 w-3" />
-            {t("diffUnified")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSplit(true)}
-            className={`seg-btn inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
-              split ? "pill-accent" : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <Columns2 className="h-3 w-3" />
-            {t("diffSplit")}
-          </button>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5">
+        <span className="min-w-0 truncate font-mono-code text-xs text-[var(--ink-secondary)]" title={title || "diff"}>
+          {title || "diff"}
+        </span>
+        <SegmentedControl
+          options={modeOptions}
+          value={split ? "split" : "unified"}
+          onChange={(mode) => setSplit(mode === "split")}
+          size="xs"
+        />
       </div>
 
       <div className="scroller max-h-[540px] overflow-auto font-mono-code text-[12px] leading-5">

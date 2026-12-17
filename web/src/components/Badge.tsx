@@ -22,10 +22,12 @@ export function stateTone(state: string | null | undefined): Tone {
 
 export function Badge({
   tone = "neutral",
+  title,
   className,
   children,
 }: {
   tone?: Tone;
+  title?: string;
   className?: string;
   children: ReactNode;
 }) {
@@ -41,8 +43,9 @@ export function Badge({
             : "pill-neutral";
   return (
     <span
+      title={title}
       className={clsx(
-        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 tracking-[0.01em] whitespace-nowrap",
+        "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 tracking-[0.01em] whitespace-nowrap",
         cls,
         className,
       )}

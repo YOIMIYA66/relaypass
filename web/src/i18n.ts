@@ -14,6 +14,8 @@ const zh = {
   themeSystem: "跟随系统",
   themeLight: "浅色",
   themeDark: "深色",
+  themeSwitchLabel: "主题模式",
+  localeSwitchLabel: "界面语言",
   tunnelDockTitle: "私有隧道与授权仓库",
   tunnelOnline: "在线就绪",
   tunnelConfigured: "已配置未运行",
@@ -23,10 +25,13 @@ const zh = {
   tunnelNoRoots: "暂无授权目录",
   allRepos: "全部仓库",
   allStates: "全部状态",
+  resetFilters: "重置筛选",
+  clearSearch: "清空搜索",
   searchThreadsPlaceholder: "按标题、目标、ID 或消息内容检索…",
   showArchived: "显示已归档",
+  untitledThread: "未命名线程",
   noThreads: "当前筛选条件下没有协作线程",
-  noThreadsHint: "可通过 MCP 或 CLI 创建线程，或取消过滤条件查看历史协作。",
+  noThreadsHint: "可通过 MCP 或 CLI 创建线程，或重置筛选条件查看全部协作。",
   selectThread: "从左侧选择一条协作线程以查看消息、产物与唤醒指令。",
   copyWakeup: "复制唤醒话术",
   copied: "已复制",
@@ -76,12 +81,16 @@ const zh = {
   confirmRevertBody: "仅撤销该任务触达的文件变更，保留其他无关工作区修改。",
   cancel: "取消",
   confirm: "确认执行",
+  gatePrefix: "门禁",
+  execPrefix: "执行",
+  verifyPrefix: "校验",
   gateAllow: "允许范围",
   gateDeny: "禁止范围",
   gateViolations: "门禁违规项",
   overlapsTitle: "跨任务补丁重叠预警",
   blockingFindings: "阻塞项",
   advisoryFindings: "建议项",
+  blockingTag: "阻塞",
   filesChanged: "变更文件",
   noPatchFiles: "该任务暂无可展示的补丁文件。",
   lineageTotalRounds: "总轮次",
@@ -126,11 +135,17 @@ const zh = {
   cmdActions: "界面偏好",
   cmdThreads: "协作线程",
   cmdJobs: "本地任务",
+  cmdSubHub: "协作中心",
+  cmdSubInbox: "决策与审批",
+  cmdSubXray: "门禁与 Diff",
+  cmdSubLineage: "返工时间线",
+  cmdSubTelemetry: "效率与消耗",
   close: "关闭",
   actionSuccess: "操作已完成",
   linkedJob: "跳转任务",
   externalReviewVerdict: "外部审查",
   archivedTag: "已归档",
+  openArtifactHint: "点击查看产物",
 } as const;
 
 export type I18nKey = keyof typeof zh;
@@ -149,6 +164,8 @@ const en: Record<I18nKey, string> = {
   themeSystem: "System",
   themeLight: "Light",
   themeDark: "Dark",
+  themeSwitchLabel: "Theme",
+  localeSwitchLabel: "Language",
   tunnelDockTitle: "Private Tunnel & Roots",
   tunnelOnline: "Online & Ready",
   tunnelConfigured: "Configured (Idle)",
@@ -158,10 +175,13 @@ const en: Record<I18nKey, string> = {
   tunnelNoRoots: "No authorized directories",
   allRepos: "All repos",
   allStates: "All states",
+  resetFilters: "Reset filters",
+  clearSearch: "Clear search",
   searchThreadsPlaceholder: "Search title, goal, ID, or messages…",
   showArchived: "Show archived",
+  untitledThread: "Untitled thread",
   noThreads: "No collaboration threads match this filter",
-  noThreadsHint: "Create a thread via MCP or CLI, or clear filters to inspect history.",
+  noThreadsHint: "Create a thread via MCP or CLI, or reset filters to inspect history.",
   selectThread: "Select a collaboration thread on the left to inspect messages, artifacts, and wake-up prompt.",
   copyWakeup: "Copy Wake-Up Prompt",
   copied: "Copied",
@@ -211,12 +231,16 @@ const en: Record<I18nKey, string> = {
   confirmRevertBody: "Reverts only the files touched by this job while preserving unrelated working-tree edits.",
   cancel: "Cancel",
   confirm: "Confirm",
+  gatePrefix: "Gate",
+  execPrefix: "Exec",
+  verifyPrefix: "Verify",
   gateAllow: "Allow Globs",
   gateDeny: "Deny Globs",
   gateViolations: "Gate Violations",
   overlapsTitle: "Cross-Job Patch Overlap Warning",
   blockingFindings: "Blocking Findings",
   advisoryFindings: "Advisory Findings",
+  blockingTag: "Blocking",
   filesChanged: "Changed Files",
   noPatchFiles: "No patch files recorded for this job.",
   lineageTotalRounds: "Total Rounds",
@@ -261,16 +285,233 @@ const en: Record<I18nKey, string> = {
   cmdActions: "Preferences",
   cmdThreads: "Threads",
   cmdJobs: "Jobs",
+  cmdSubHub: "Collaboration Hub",
+  cmdSubInbox: "Decisions & Approvals",
+  cmdSubXray: "Diffs & Gates",
+  cmdSubLineage: "Rework Timeline",
+  cmdSubTelemetry: "Metrics & Spend",
   close: "Close",
   actionSuccess: "Action completed",
   linkedJob: "Open Job",
   externalReviewVerdict: "External Review",
   archivedTag: "Archived",
+  openArtifactHint: "Click to preview artifact",
 };
 
-export function createTranslator(locale: Locale) {
+const STATE_LABELS: Record<Locale, Record<string, string>> = {
+  zh: {
+    open: "进行中",
+    planning: "规划中",
+    needs_context: "待补上下文",
+    waiting_decision: "待决策",
+    waiting_approval: "待审批",
+    needs_revision: "待返工",
+    approved: "已批准",
+    closed: "已关闭",
+    queued: "排队中",
+    running: "执行中",
+    completed: "已完成",
+    accepted: "已验收",
+    applied: "已应用",
+    ready_for_final_review: "待终审",
+    awaiting_review: "待复核",
+    failed: "失败",
+    cancelled: "已取消",
+    reverted: "已回滚",
+    pass: "通过",
+    passed: "已通过",
+    fail: "拦截",
+    gate_passed: "门禁通过",
+    gate_failed: "门禁拦截",
+    verify_passed: "校验通过",
+    verify_failed: "校验失败",
+    review_failed: "复核未通过",
+    pending: "待处理",
+    resolved: "已解决",
+    rejected: "已驳回",
+    changes_requested: "需修改",
+    blocked: "已阻塞",
+    error: "异常",
+    unknown: "未知",
+    unavailable: "不可用",
+    allowed: "允许范围",
+    denied: "禁止范围",
+    "out-of-scope": "超出范围",
+  },
+  en: {
+    open: "Open",
+    planning: "Planning",
+    needs_context: "Needs Context",
+    waiting_decision: "Waiting Decision",
+    waiting_approval: "Waiting Approval",
+    needs_revision: "Needs Revision",
+    approved: "Approved",
+    closed: "Closed",
+    queued: "Queued",
+    running: "Running",
+    completed: "Completed",
+    accepted: "Accepted",
+    applied: "Applied",
+    ready_for_final_review: "Ready for Review",
+    awaiting_review: "Awaiting Review",
+    failed: "Failed",
+    cancelled: "Cancelled",
+    reverted: "Reverted",
+    pass: "Pass",
+    passed: "Passed",
+    fail: "Blocked",
+    gate_passed: "Gate Passed",
+    gate_failed: "Gate Blocked",
+    verify_passed: "Verified",
+    verify_failed: "Verify Failed",
+    review_failed: "Review Failed",
+    pending: "Pending",
+    resolved: "Resolved",
+    rejected: "Rejected",
+    changes_requested: "Changes Requested",
+    blocked: "Blocked",
+    error: "Error",
+    unknown: "Unknown",
+    unavailable: "Unavailable",
+    allowed: "Allowed",
+    denied: "Denied",
+    "out-of-scope": "Out of Scope",
+  },
+};
+
+const ROLE_KIND_LABELS: Record<Locale, Record<string, string>> = {
+  zh: {
+    worker: "执行",
+    coordinator: "协调者",
+    orchestrator: "编排器",
+    planner: "规划者",
+    executor: "执行器",
+    agent: "智能体",
+    assistant: "助手",
+    user: "用户",
+    reviewer: "复核",
+    rereview: "二审",
+    external_review: "外部审查",
+    architect: "架构师",
+    implementer: "实现者",
+    operator: "操作员",
+    human: "人工",
+    system: "系统",
+    note: "说明",
+    patch: "补丁",
+    plan: "方案",
+    report: "报告",
+    log: "日志",
+    summary: "摘要",
+    decision: "决策",
+    approval: "审批",
+    review: "审查",
+    message: "消息",
+    artifact: "产物",
+    apply: "应用补丁",
+    revert: "回滚补丁",
+    fix: "返工修复",
+    start: "首轮执行",
+    reply: "续轮回复",
+    text: "文本",
+    json: "JSON",
+    diff: "差异",
+  },
+  en: {
+    worker: "Worker",
+    coordinator: "Coordinator",
+    orchestrator: "Orchestrator",
+    planner: "Planner",
+    executor: "Executor",
+    agent: "Agent",
+    assistant: "Assistant",
+    user: "User",
+    reviewer: "Reviewer",
+    rereview: "Re-Review",
+    external_review: "External Review",
+    architect: "Architect",
+    implementer: "Implementer",
+    operator: "Operator",
+    human: "Human",
+    system: "System",
+    note: "Note",
+    patch: "Patch",
+    plan: "Plan",
+    report: "Report",
+    log: "Log",
+    summary: "Summary",
+    decision: "Decision",
+    approval: "Approval",
+    review: "Review",
+    message: "Message",
+    artifact: "Artifact",
+    apply: "Apply Patch",
+    revert: "Revert Patch",
+    fix: "Fix",
+    start: "Start",
+    reply: "Reply",
+    text: "Text",
+    json: "JSON",
+    diff: "Diff",
+  },
+};
+
+function humanizeFallback(raw: string): string {
+  return raw
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function translateState(locale: Locale, raw: string | null | undefined): string {
+  if (!raw) return "—";
+  const key = raw.trim().toLowerCase();
+  return STATE_LABELS[locale][key] ?? (locale === "en" ? humanizeFallback(raw) : raw);
+}
+
+export function translateTag(locale: Locale, raw: string | null | undefined): string {
+  if (!raw) return "—";
+  const key = raw.trim().toLowerCase();
+  return ROLE_KIND_LABELS[locale][key] ?? STATE_LABELS[locale][key] ?? (locale === "en" ? humanizeFallback(raw) : raw);
+}
+
+export interface Translator {
+  (key: I18nKey): string;
+  locale: Locale;
+  state: (raw: string | null | undefined) => string;
+  tag: (raw: string | null | undefined) => string;
+  num: (value: number | null | undefined, maxFractionDigits?: number) => string;
+  rounds: (count: number) => string;
+  credits: (value: number | null | undefined) => string;
+  cost: (value: number | null | undefined) => string;
+}
+
+export function createTranslator(locale: Locale): Translator {
   const dict = locale === "zh" ? zh : en;
-  return (key: I18nKey): string => dict[key];
+  const intlTag = locale === "zh" ? "zh-CN" : "en-US";
+  const fn = ((key: I18nKey): string => dict[key]) as Translator;
+  fn.locale = locale;
+  fn.state = (raw) => translateState(locale, raw);
+  fn.tag = (raw) => translateTag(locale, raw);
+  fn.num = (value, maxFractionDigits = 2) => {
+    if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+    return new Intl.NumberFormat(intlTag, { maximumFractionDigits: maxFractionDigits }).format(value);
+  };
+  fn.rounds = (count) => {
+    const safe = Number.isFinite(count) ? count : 0;
+    const formatted = fn.num(safe, 0);
+    if (locale === "zh") return `${formatted} 轮`;
+    return `${formatted} ${safe === 1 ? "round" : "rounds"}`;
+  };
+  fn.credits = (value) => {
+    if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+    const formatted = fn.num(value, 2);
+    return locale === "zh" ? `${formatted} 积分` : `${formatted} cr`;
+  };
+  fn.cost = (value) => {
+    if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+    return `$${value.toFixed(4)}`;
+  };
+  return fn;
 }
 
 export function detectInitialLocale(): Locale {
@@ -283,23 +524,29 @@ export function detectInitialLocale(): Locale {
   return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 
-export function formatDuration(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+export function formatDuration(ms: number | null | undefined, locale: Locale = "en"): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
+  if (sec < 60) return locale === "zh" ? `${sec.toFixed(1)} 秒` : `${sec.toFixed(1)}s`;
   const min = Math.floor(sec / 60);
   const rem = Math.round(sec % 60);
-  return `${min}m ${rem}s`;
+  if (min < 60) {
+    return locale === "zh" ? `${min} 分 ${rem} 秒` : `${min}m ${rem}s`;
+  }
+  const hrs = Math.floor(min / 60);
+  const remMin = min % 60;
+  return locale === "zh" ? `${hrs} 时 ${remMin} 分` : `${hrs}h ${remMin}m`;
 }
 
 export function formatRate(rate: number | null | undefined): string {
   if (rate === null || rate === undefined || !Number.isFinite(rate)) return "—";
-  const pct = rate <= 1 ? rate * 100 : rate;
+  const pct = Math.max(0, Math.min(100, rate <= 1 ? rate * 100 : rate));
   return `${pct.toFixed(1)}%`;
 }
 
 export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -309,7 +556,7 @@ export function shortTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   try {
     const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 19);
+    if (Number.isNaN(d.getTime()) || d.getUTCFullYear() <= 1970) return "—";
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   } catch {

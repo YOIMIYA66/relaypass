@@ -118,6 +118,7 @@ class UiServerTests(unittest.TestCase):
     def test_static_assets_csp_headers_and_whitelist(self) -> None:
         for route, expected_mime in (
             ("/", "text/html"),
+            ("/favicon.svg", "image/svg+xml"),
             ("/assets/styles.css", "text/css"),
             ("/assets/app.js", "text/javascript"),
         ):

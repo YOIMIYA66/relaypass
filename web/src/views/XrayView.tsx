@@ -12,7 +12,7 @@ import { api } from "../api";
 import { Badge, stateTone } from "../components/Badge";
 import { DiffViewer } from "../components/DiffViewer";
 import { ModalDialog } from "../components/ModalDialog";
-import { shortTime, type I18nKey } from "../i18n";
+import { shortTime, type Translator } from "../i18n";
 import type { JobXrayResponse, SnapshotJob } from "../types";
 
 export function XrayView({
@@ -28,7 +28,7 @@ export function XrayView({
   onSelectJob: (id: string) => void;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
-  t: (k: I18nKey) => string;
+  t: Translator;
 }) {
   const [xray, setXray] = useState<JobXrayResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -92,7 +92,7 @@ export function XrayView({
   };
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[308px_minmax(0,1fr)]">
       {/* Left: Job list */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
         <div className="scroller flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -112,17 +112,22 @@ export function XrayView({
                 className="row-interactive w-full rounded-xl p-2.5 text-left"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-mono-code text-xs font-semibold text-[var(--ink-primary)]">
+                  <span
+                    title={job.job_id}
+                    className="min-w-0 truncate font-mono-code text-xs font-semibold text-[var(--ink-primary)]"
+                  >
                     {job.job_id}
                   </span>
-                  <Badge tone={stateTone(job.state)}>{job.state}</Badge>
+                  <Badge tone={stateTone(job.state)} title={job.state}>
+                    {t.state(job.state)}
+                  </Badge>
                 </div>
                 {job.task && (
                   <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-secondary)]">{job.task}</p>
                 )}
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
-                  <span>{job.backend || "—"}</span>
-                  <span>{shortTime(job.updated_at || job.created_at)}</span>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <span className="truncate">{job.backend || "—"}</span>
+                  <span className="shrink-0">{shortTime(job.updated_at || job.created_at)}</span>
                 </div>
               </button>
             ))
@@ -141,19 +146,23 @@ export function XrayView({
           <div key={xray.job_id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             {/* Header & actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-mono-code text-base font-semibold text-[var(--ink-primary)]">{xray.job_id}</h2>
-                <Badge tone={stateTone(xray.gate_state)}>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <h2 className="wrap-anywhere font-mono-code text-base font-semibold text-[var(--ink-primary)]">
+                  {xray.job_id}
+                </h2>
+                <Badge tone={stateTone(xray.gate_state)} title={xray.gate_state}>
                   {xray.gate_state === "PASS" ? (
                     <CheckCircle2 className="h-3 w-3" />
                   ) : (
                     <ShieldAlert className="h-3 w-3" />
                   )}
-                  Gate: {xray.gate_state}
+                  {t("gatePrefix")}: {t.state(xray.gate_state)}
                 </Badge>
-                <Badge tone={stateTone(xray.state)}>{xray.state}</Badge>
+                <Badge tone={stateTone(xray.state)} title={xray.state}>
+                  {t.state(xray.state)}
+                </Badge>
                 <Badge tone="neutral">
-                  {t("filesChanged")}: {xray.file_count}
+                  {t("filesChanged")}: {t.num(xray.file_count, 0)}
                 </Badge>
               </div>
               <div className="flex items-center gap-2">
@@ -178,12 +187,15 @@ export function XrayView({
 
             {/* Scope & Alerts */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div className="acrylic-inset rounded-xl p-3 space-y-2 text-xs">
+              <div className="acrylic-inset space-y-2 rounded-xl p-3 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-medium text-[var(--ink-muted)]">{t("gateAllow")}:</span>
                   {xray.gate_details.allow_globs.length > 0 ? (
                     xray.gate_details.allow_globs.map((g) => (
-                      <span key={g} className="pill-accent rounded-md px-1.5 py-0.5 font-mono-code text-[10px]">
+                      <span
+                        key={g}
+                        className="pill-accent wrap-anywhere rounded-md px-1.5 py-0.5 font-mono-code text-[10px]"
+                      >
                         {g}
                       </span>
                     ))
@@ -195,7 +207,10 @@ export function XrayView({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] font-medium text-[var(--ink-muted)]">{t("gateDeny")}:</span>
                     {xray.gate_details.deny_globs.map((g) => (
-                      <span key={g} className="pill-err rounded-md px-1.5 py-0.5 font-mono-code text-[10px]">
+                      <span
+                        key={g}
+                        className="pill-err wrap-anywhere rounded-md px-1.5 py-0.5 font-mono-code text-[10px]"
+                      >
                         {g}
                       </span>
                     ))}
@@ -204,13 +219,15 @@ export function XrayView({
               </div>
 
               {(xray.reviews.blocking.length > 0 || xray.reviews.advisory.length > 0) && (
-                <div className="acrylic-inset rounded-xl p-3 space-y-1.5 text-xs">
+                <div className="acrylic-inset space-y-1.5 rounded-xl p-3 text-xs">
                   {xray.reviews.blocking.length > 0 && (
                     <div>
                       <div className="text-[11px] font-semibold text-[var(--err-ink)]">{t("blockingFindings")}</div>
                       <ul className="mt-1 space-y-0.5 text-[var(--err-ink)]">
                         {xray.reviews.blocking.map((item, i) => (
-                          <li key={i}>• {item}</li>
+                          <li key={i} className="wrap-anywhere">
+                            • {item}
+                          </li>
                         ))}
                       </ul>
                     </div>
@@ -222,7 +239,9 @@ export function XrayView({
                       </div>
                       <ul className="mt-1 space-y-0.5 text-[var(--ink-secondary)]">
                         {xray.reviews.advisory.map((item, i) => (
-                          <li key={i}>• {item}</li>
+                          <li key={i} className="wrap-anywhere">
+                            • {item}
+                          </li>
                         ))}
                       </ul>
                     </div>
@@ -232,27 +251,29 @@ export function XrayView({
             </div>
 
             {xray.gate_details.violations.length > 0 && (
-              <div className="pill-err rounded-xl p-3 text-xs space-y-1">
+              <div className="pill-err space-y-1 rounded-xl p-3 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   {t("gateViolations")}
                 </div>
-                <ul className="space-y-0.5 pl-4 list-disc">
+                <ul className="list-disc space-y-0.5 pl-4">
                   {xray.gate_details.violations.map((v, i) => (
-                    <li key={i}>{v}</li>
+                    <li key={i} className="wrap-anywhere">
+                      {v}
+                    </li>
                   ))}
                 </ul>
               </div>
             )}
 
             {overlapEntries.length > 0 && (
-              <div className="pill-warn rounded-xl p-3 text-xs space-y-1">
+              <div className="pill-warn space-y-1 rounded-xl p-3 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   {t("overlapsTitle")}
                 </div>
                 {overlapEntries.map(([file, ids]) => (
-                  <div key={file} className="font-mono-code text-[11px]">
+                  <div key={file} className="wrap-anywhere font-mono-code text-[11px]">
                     {file} ← {ids.join(", ")}
                   </div>
                 ))}
@@ -273,12 +294,17 @@ export function XrayView({
                       onClick={() => setSelectedFile(file.path)}
                       className="row-interactive w-full rounded-xl p-2 text-left"
                     >
-                      <div className="truncate font-mono-code text-xs text-[var(--ink-primary)]">{file.path}</div>
-                      <div className="mt-1 flex items-center justify-between text-[10px]">
-                        <Badge tone={file.scope === "allowed" ? "ok" : file.scope === "denied" ? "err" : "warn"}>
-                          {file.scope}
+                      <div title={file.path} className="truncate font-mono-code text-xs text-[var(--ink-primary)]">
+                        {file.path}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
+                        <Badge
+                          tone={file.scope === "allowed" ? "ok" : file.scope === "denied" ? "err" : "warn"}
+                          title={file.scope}
+                        >
+                          {t.state(file.scope)}
                         </Badge>
-                        <span className="font-mono-code tabular-nums">
+                        <span className="shrink-0 font-mono-code tabular-nums">
                           <span className="text-[var(--ok-ink)]">+{file.added}</span>{" "}
                           <span className="text-[var(--err-ink)]">-{file.removed}</span>
                         </span>
@@ -287,9 +313,7 @@ export function XrayView({
                   ))}
                 </div>
                 <div className="min-w-0">
-                  {activeFile && (
-                    <DiffViewer hunks={activeFile.hunks} title={activeFile.path} t={t} />
-                  )}
+                  {activeFile && <DiffViewer hunks={activeFile.hunks} title={activeFile.path} t={t} />}
                 </div>
               </div>
             )}

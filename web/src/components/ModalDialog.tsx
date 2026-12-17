@@ -13,12 +13,14 @@ export function ModalDialog({
   onClose,
   title,
   closeLabel,
+  instant = false,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   closeLabel: string;
+  instant?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -98,6 +100,7 @@ export function ModalDialog({
     <dialog
       ref={ref}
       {...({ closedby: "any" } as Record<string, string>)}
+      data-instant={instant ? "true" : undefined}
       aria-label={title}
       className="acrylic-dialog"
     >

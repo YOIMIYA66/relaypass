@@ -9,8 +9,9 @@ import {
   Search,
   ShieldCheck,
   Sun,
+  X,
 } from "lucide-react";
-import type { I18nKey } from "../i18n";
+import type { Translator } from "../i18n";
 import type { Locale, SnapshotJob, ThemeMode, ThreadSummary, ViewKey } from "../types";
 import { ModalDialog } from "./ModalDialog";
 
@@ -47,27 +48,28 @@ export function CommandPalette({
   onSelectJob: (jobId: string, view: "xray" | "lineage") => void;
   onSetLocale: (loc: Locale) => void;
   onSetTheme: (mode: ThemeMode) => void;
-  t: (k: I18nKey) => string;
+  t: Translator;
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
       setQuery("");
       setActiveIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 20);
+      setTimeout(() => inputRef.current?.focus(), 16);
     }
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const list: PaletteItem[] = [
-      { id: "v-threads", group: t("cmdViews"), label: t("navThreads"), sub: "Hub", onSelect: () => onNavigate("threads") },
-      { id: "v-inbox", group: t("cmdViews"), label: t("navInbox"), sub: "Tickets", onSelect: () => onNavigate("inbox") },
-      { id: "v-xray", group: t("cmdViews"), label: t("navXray"), sub: "Diffs & Gates", onSelect: () => onNavigate("xray") },
-      { id: "v-lineage", group: t("cmdViews"), label: t("navLineage"), sub: "Rework Timeline", onSelect: () => onNavigate("lineage") },
-      { id: "v-telemetry", group: t("cmdViews"), label: t("navTelemetry"), sub: "Metrics", onSelect: () => onNavigate("telemetry") },
+      { id: "v-threads", group: t("cmdViews"), label: t("navThreads"), sub: t("cmdSubHub"), onSelect: () => onNavigate("threads") },
+      { id: "v-inbox", group: t("cmdViews"), label: t("navInbox"), sub: t("cmdSubInbox"), onSelect: () => onNavigate("inbox") },
+      { id: "v-xray", group: t("cmdViews"), label: t("navXray"), sub: t("cmdSubXray"), onSelect: () => onNavigate("xray") },
+      { id: "v-lineage", group: t("cmdViews"), label: t("navLineage"), sub: t("cmdSubLineage"), onSelect: () => onNavigate("lineage") },
+      { id: "v-telemetry", group: t("cmdViews"), label: t("navTelemetry"), sub: t("cmdSubTelemetry"), onSelect: () => onNavigate("telemetry") },
       {
         id: "act-lang",
         group: t("cmdActions"),
@@ -77,7 +79,7 @@ export function CommandPalette({
       {
         id: "act-theme",
         group: t("cmdActions"),
-        label: theme === "dark" ? `${t("themeLight")}` : `${t("themeDark")}`,
+        label: theme === "dark" ? t("themeLight") : t("themeDark"),
         onSelect: () => onSetTheme(theme === "dark" ? "light" : "dark"),
       },
     ];
@@ -85,8 +87,8 @@ export function CommandPalette({
       list.push({
         id: `thr-${th.thread_id}`,
         group: t("cmdThreads"),
-        label: th.title,
-        sub: `${th.thread_id} · ${th.state}`,
+        label: th.title?.trim() || t("untitledThread"),
+        sub: `${th.thread_id} · ${t.state(th.state)}`,
         onSelect: () => onSelectThread(th.thread_id),
       });
     }
@@ -95,7 +97,7 @@ export function CommandPalette({
         id: `job-${job.job_id}`,
         group: t("cmdJobs"),
         label: job.job_id,
-        sub: `${job.backend || "job"} · ${job.state}`,
+        sub: `${job.backend || "—"} · ${t.state(job.state)}`,
         onSelect: () => onSelectJob(job.job_id, "xray"),
       });
     }
@@ -109,21 +111,27 @@ export function CommandPalette({
     );
   }, [jobs, locale, onNavigate, onSelectJob, onSelectThread, onSetLocale, onSetTheme, query, t, theme, threads]);
 
-  const iconFor = (id: string) => {
-    if (id === "v-threads" || id.startsWith("thr-")) return <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "v-inbox") return <Inbox className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "v-xray" || id.startsWith("job-")) return <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "v-lineage") return <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "v-telemetry") return <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "act-lang") return <Languages className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />;
-    return theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />;
-  };
-
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
 
   const safeIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-pal-idx="${safeIndex}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, safeIndex]);
+
+  const iconFor = (id: string) => {
+    if (id === "v-threads" || id.startsWith("thr-")) return <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+    if (id === "v-inbox") return <Inbox className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+    if (id === "v-xray" || id.startsWith("job-")) return <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+    if (id === "v-lineage") return <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+    if (id === "v-telemetry") return <Activity className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+    if (id === "act-lang") return <Languages className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />;
+    return theme === "dark" ? <Sun className="h-3.5 w-3.5 shrink-0" /> : <Moon className="h-3.5 w-3.5 shrink-0" />;
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (items.length === 0) return;
@@ -144,7 +152,7 @@ export function CommandPalette({
   };
 
   return (
-    <ModalDialog open={open} onClose={onClose} title={t("cmdTitle")} closeLabel={t("close")}>
+    <ModalDialog open={open} onClose={onClose} title={t("cmdTitle")} closeLabel={t("close")} instant>
       <div className="space-y-3">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
@@ -155,10 +163,23 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={t("cmdPlaceholder")}
-            className="input-acrylic w-full rounded-xl py-2 pl-9 pr-3 text-sm"
+            className="input-acrylic w-full rounded-xl py-2 pl-9 pr-8 text-sm"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+              aria-label={t("clearSearch")}
+              className="absolute right-2 top-2 inline-flex h-5 w-5 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--acrylic-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
-        <div className="scroller max-h-80 space-y-1 overflow-y-auto py-1 pr-1">
+        <div ref={listRef} className="scroller max-h-80 space-y-1 overflow-y-auto py-1 pr-1">
           {items.length === 0 ? (
             <p className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("cmdNoMatch")}</p>
           ) : (
@@ -166,6 +187,7 @@ export function CommandPalette({
               <button
                 key={item.id}
                 type="button"
+                data-pal-idx={idx}
                 data-active={idx === safeIndex}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => {
@@ -183,9 +205,7 @@ export function CommandPalette({
                     )}
                   </div>
                 </div>
-                <span className="shrink-0 text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
-                  {item.group}
-                </span>
+                <span className="shrink-0 text-[10px] font-medium text-[var(--ink-muted)]">{item.group}</span>
               </button>
             ))
           )}

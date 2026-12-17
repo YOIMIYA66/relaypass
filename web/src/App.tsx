@@ -12,10 +12,13 @@ import {
   Search,
   ShieldCheck,
   Sun,
+  X,
 } from "lucide-react";
 import { api, bootstrapSession } from "./api";
 import { Badge } from "./components/Badge";
+import { BrandLogo } from "./components/BrandLogo";
 import { CommandPalette } from "./components/CommandPalette";
+import { SegmentedControl } from "./components/SegmentedControl";
 import { createTranslator, detectInitialLocale } from "./i18n";
 import type {
   InboxTicket,
@@ -58,7 +61,8 @@ export function App() {
   const lastSseRev = useRef<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [refreshSpin, setRefreshSpin] = useState(false);
-  const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ id: number; msg: string; error?: boolean; visible: boolean } | null>(null);
+  const [toastHovered, setToastHovered] = useState(false);
   const themeMounted = useRef(false);
 
   // Shared domain data
@@ -81,14 +85,26 @@ export function App() {
   const t = useMemo(() => createTranslator(locale), [locale]);
 
   const notify = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
+    setToast({ id: Date.now(), msg, error, visible: true });
   }, []);
 
+  const dismissToast = useCallback(() => {
+    setToast((prev) => (prev ? { ...prev, visible: false } : null));
+  }, []);
+
+  // Sonner-grade toast lifecycle: pause on hover, smooth CSS exit before unmount
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
+    if (!toast.visible) {
+      const cleanup = window.setTimeout(() => setToast(null), 260);
+      return () => window.clearTimeout(cleanup);
+    }
+    if (toastHovered) return;
+    const timer = window.setTimeout(() => {
+      setToast((prev) => (prev && prev.id === toast.id ? { ...prev, visible: false } : prev));
+    }, 3200);
     return () => window.clearTimeout(timer);
-  }, [toast]);
+  }, [toast, toastHovered]);
 
   // Apply theme attribute & persist (suppress transitions for 1 frame to prevent inverted-color flash)
   useEffect(() => {
@@ -266,33 +282,61 @@ export function App() {
     { key: "telemetry", label: t("navTelemetry"), icon: Activity },
   ];
 
-  const cycleTheme = () => {
-    setTheme((prev) => (prev === "system" ? "light" : prev === "light" ? "dark" : "system"));
-  };
+  const localeOptions = useMemo(
+    () => [
+      { value: "zh" as const, label: "中文" },
+      { value: "en" as const, label: "EN" },
+    ],
+    [],
+  );
+
+  const themeOptions = useMemo(
+    () => [
+      {
+        value: "light" as const,
+        label: <Sun className="h-3.5 w-3.5" />,
+        ariaLabel: t("themeLight"),
+        title: t("themeLight"),
+      },
+      {
+        value: "system" as const,
+        label: <Monitor className="h-3.5 w-3.5" />,
+        ariaLabel: t("themeSystem"),
+        title: t("themeSystem"),
+      },
+      {
+        value: "dark" as const,
+        label: <Moon className="h-3.5 w-3.5" />,
+        ariaLabel: t("themeDark"),
+        title: t("themeDark"),
+      },
+    ],
+    [t],
+  );
 
   return (
     <div
       className={`flex h-full w-full flex-col gap-3 p-3 md:flex-row md:p-4 ${isCompact ? "compact-root" : ""}`}
     >
       {/* Left Frosted Acrylic Dock */}
-      <aside className="acrylic-rail flex shrink-0 flex-col justify-between gap-4 rounded-2xl p-3 md:w-[244px]">
+      <aside className="acrylic-rail flex shrink-0 flex-col justify-between gap-4 rounded-2xl p-3 md:w-[248px]">
         <div className="space-y-4">
-          {/* Brand header */}
-          <div className="flex items-center justify-between gap-2 px-1.5 pt-0.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white shadow-sm">
-                <span className="font-mono-code text-xs font-bold tracking-tighter">RP</span>
-              </div>
+          {/* Official Brand header */}
+          <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <BrandLogo className="h-9 w-9 rounded-[10px] shadow-sm" />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+                  <span className="truncate text-[14px] font-semibold tracking-tight text-[var(--ink-primary)]">
                     relaypass
                   </span>
-                  <span className="pill-accent rounded-md px-1.5 py-0.2 font-mono-code text-[10px] font-medium">
+                  <span className="pill-accent shrink-0 rounded-md px-1.5 py-0.2 font-mono-code text-[10px] font-medium">
                     v2.2
                   </span>
                 </div>
-                <p className="hide-in-compact truncate text-[11px] text-[var(--ink-muted)]">{t("brandSub")}</p>
+                <p className="hide-in-compact truncate text-[11px] text-[var(--ink-muted)]" title={t("brandSub")}>
+                  {t("brandSub")}
+                </p>
               </div>
             </div>
           </div>
@@ -308,19 +352,20 @@ export function App() {
                   type="button"
                   data-active={active}
                   onClick={() => setView(item.key)}
-                  className="row-interactive nav-dock-item flex items-center justify-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium md:justify-between"
+                  title={item.label}
+                  className="row-interactive nav-dock-item flex min-w-0 items-center justify-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium md:justify-between"
                 >
-                  <span className="flex items-center gap-2.5 truncate">
+                  <span className="flex min-w-0 items-center gap-2.5">
                     <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"}`} />
                     <span className="hidden truncate md:inline">{item.label}</span>
                   </span>
                   {item.count !== undefined && (
                     <span
-                      className={`hidden rounded-full px-1.5 py-0.2 text-[10px] font-semibold tabular-nums md:inline ${
+                      className={`hidden shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-semibold tabular-nums md:inline ${
                         active ? "pill-accent" : "pill-neutral"
                       }`}
                     >
-                      {item.count}
+                      {t.num(item.count, 0)}
                     </span>
                   )}
                 </button>
@@ -331,9 +376,11 @@ export function App() {
 
         {/* Tunnel & Authorized Roots Dock */}
         <div className="hide-in-compact hidden md:block">
-          <div className="acrylic-inset rounded-xl p-3 space-y-2.5">
+          <div className="acrylic-inset space-y-2.5 rounded-xl p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">{t("tunnelDockTitle")}</span>
+              <span className="truncate text-[11px] font-semibold text-[var(--ink-secondary)]">
+                {t("tunnelDockTitle")}
+              </span>
               <Badge tone={tunnel?.ready ? "ok" : tunnel?.configured ? "warn" : "neutral"}>
                 {tunnel?.ready
                   ? t("tunnelOnline")
@@ -343,13 +390,15 @@ export function App() {
               </Badge>
             </div>
             {tunnel?.task && tunnel.task !== "unavailable" && (
-              <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
-                <span>{t("tunnelTask")}</span>
-                <span className="font-mono-code text-[var(--ink-secondary)]">{tunnel.task}</span>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+                <span className="shrink-0">{t("tunnelTask")}</span>
+                <span className="truncate font-mono-code text-[var(--ink-secondary)]" title={tunnel.task}>
+                  {t.state(tunnel.task)}
+                </span>
               </div>
             )}
             <div className="space-y-1">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+              <div className="text-[11px] font-medium text-[var(--ink-muted)]">
                 {t("tunnelRoots")} ({tunnel?.roots.length ?? 0})
               </div>
               {tunnel && tunnel.roots.length > 0 ? (
@@ -358,15 +407,15 @@ export function App() {
                     <button
                       key={r.path}
                       type="button"
+                      title={r.path}
+                      data-active={threadCwd === r.path}
                       onClick={() => {
                         setThreadCwd((prev) => (prev === r.path ? "" : r.path));
                         setView("threads");
                       }}
-                      className={`row-interactive flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[11px] ${
-                        threadCwd === r.path ? "pill-accent" : "text-[var(--ink-secondary)]"
-                      }`}
+                      className="row-interactive flex w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[11px] text-[var(--ink-secondary)]"
                     >
-                      <FolderGit2 className="h-3 w-3 shrink-0" />
+                      <FolderGit2 className="h-3 w-3 shrink-0 text-[var(--accent)]" />
                       <span className="truncate font-mono-code">{r.name || r.path}</span>
                     </button>
                   ))}
@@ -383,8 +432,8 @@ export function App() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {/* Top Detached Acrylic Bar */}
         <header className="acrylic-pane flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
               {navItems.find((n) => n.key === view)?.label}
             </h1>
             <Badge tone={sseConnected ? "ok" : "warn"}>
@@ -400,58 +449,36 @@ export function App() {
               onClick={() => setPaletteOpen(true)}
               className="btn-acrylic inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs text-[var(--ink-secondary)]"
             >
-              <Search className="h-3.5 w-3.5" />
+              <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">{t("cmdTrigger")}</span>
-              <kbd className="rounded bg-[var(--acrylic-inset)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--ink-muted)]">
+              <kbd className="hidden rounded bg-[var(--acrylic-inset)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--ink-muted)] sm:inline-block">
                 Ctrl K
               </kbd>
             </button>
 
-            {/* Locale toggle */}
-            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--acrylic-inset)] p-0.5 text-[11px] font-medium">
-              <button
-                type="button"
-                onClick={() => setLocale("zh")}
-                className={`seg-btn rounded-lg px-2 py-1 ${
-                  locale === "zh" ? "pill-accent" : "text-[var(--ink-secondary)]"
-                }`}
-              >
-                中文
-              </button>
-              <button
-                type="button"
-                onClick={() => setLocale("en")}
-                className={`seg-btn rounded-lg px-2 py-1 ${
-                  locale === "en" ? "pill-accent" : "text-[var(--ink-secondary)]"
-                }`}
-              >
-                EN
-              </button>
-            </div>
+            {/* iOS Sliding Locale Switcher */}
+            <SegmentedControl
+              options={localeOptions}
+              value={locale}
+              onChange={setLocale}
+              ariaLabel={t("localeSwitchLabel")}
+              size="xs"
+            />
 
-            {/* Theme cycle button */}
-            <button
-              type="button"
-              onClick={cycleTheme}
-              title={theme === "light" ? t("themeLight") : theme === "dark" ? t("themeDark") : t("themeSystem")}
-              className="btn-acrylic inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-[var(--ink-secondary)]"
-            >
-              {theme === "light" ? (
-                <Sun className="h-3.5 w-3.5 text-[var(--accent)]" />
-              ) : theme === "dark" ? (
-                <Moon className="h-3.5 w-3.5 text-[var(--accent)]" />
-              ) : (
-                <Monitor className="h-3.5 w-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {theme === "light" ? t("themeLight") : theme === "dark" ? t("themeDark") : t("themeSystem")}
-              </span>
-            </button>
+            {/* iOS 3-Stop Sliding Theme Switcher */}
+            <SegmentedControl
+              options={themeOptions}
+              value={theme}
+              onChange={setTheme}
+              ariaLabel={t("themeSwitchLabel")}
+              size="xs"
+            />
 
             <button
               type="button"
               onClick={refreshAll}
               aria-label={t("refresh")}
+              title={t("refresh")}
               className="btn-acrylic inline-flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ink-secondary)]"
             >
               <RefreshCw
@@ -466,65 +493,65 @@ export function App() {
         <main className="min-h-0 flex-1">
           <div key={view} className="view-enter h-full min-h-0">
             {view === "threads" && (
-            <ThreadsView
-              threads={threads}
-              repos={repos}
-              selectedId={selectedThreadId}
-              onSelect={setSelectedThreadId}
-              query={threadQuery}
-              onQueryChange={setThreadQuery}
-              cwdFilter={threadCwd}
-              onCwdChange={setThreadCwd}
-              stateFilter={threadState}
-              onStateChange={setThreadState}
-              includeArchived={includeArchived}
-              onIncludeArchivedChange={setIncludeArchived}
-              onJumpJob={(jid) => {
-                setSelectedJobId(jid);
-                setView("xray");
-              }}
-              onRefresh={refreshAll}
-              onNotify={notify}
-              t={t}
-            />
-          )}
-          {view === "inbox" && (
-            <InboxView
-              statusFilter={inboxStatus}
-              onStatusFilterChange={setInboxStatus}
-              tickets={inboxTickets}
-              onJumpThread={(tid) => {
-                setSelectedThreadId(tid);
-                setView("threads");
-              }}
-              onJumpJob={(jid) => {
-                setSelectedJobId(jid);
-                setView("xray");
-              }}
-              onRefresh={refreshAll}
-              onNotify={notify}
-              t={t}
-            />
-          )}
-          {view === "xray" && (
-            <XrayView
-              jobs={jobs}
-              selectedJobId={selectedJobId}
-              onSelectJob={setSelectedJobId}
-              onRefresh={refreshAll}
-              onNotify={notify}
-              t={t}
-            />
-          )}
-          {view === "lineage" && (
-            <LineageView
-              jobs={jobs}
-              selectedJobId={selectedJobId}
-              onSelectJob={setSelectedJobId}
-              onNotify={notify}
-              t={t}
-            />
-          )}
+              <ThreadsView
+                threads={threads}
+                repos={repos}
+                selectedId={selectedThreadId}
+                onSelect={setSelectedThreadId}
+                query={threadQuery}
+                onQueryChange={setThreadQuery}
+                cwdFilter={threadCwd}
+                onCwdChange={setThreadCwd}
+                stateFilter={threadState}
+                onStateChange={setThreadState}
+                includeArchived={includeArchived}
+                onIncludeArchivedChange={setIncludeArchived}
+                onJumpJob={(jid) => {
+                  setSelectedJobId(jid);
+                  setView("xray");
+                }}
+                onRefresh={refreshAll}
+                onNotify={notify}
+                t={t}
+              />
+            )}
+            {view === "inbox" && (
+              <InboxView
+                statusFilter={inboxStatus}
+                onStatusFilterChange={setInboxStatus}
+                tickets={inboxTickets}
+                onJumpThread={(tid) => {
+                  setSelectedThreadId(tid);
+                  setView("threads");
+                }}
+                onJumpJob={(jid) => {
+                  setSelectedJobId(jid);
+                  setView("xray");
+                }}
+                onRefresh={refreshAll}
+                onNotify={notify}
+                t={t}
+              />
+            )}
+            {view === "xray" && (
+              <XrayView
+                jobs={jobs}
+                selectedJobId={selectedJobId}
+                onSelectJob={setSelectedJobId}
+                onRefresh={refreshAll}
+                onNotify={notify}
+                t={t}
+              />
+            )}
+            {view === "lineage" && (
+              <LineageView
+                jobs={jobs}
+                selectedJobId={selectedJobId}
+                onSelectJob={setSelectedJobId}
+                onNotify={notify}
+                t={t}
+              />
+            )}
             {view === "telemetry" && <TelemetryView revision={revision} onNotify={notify} t={t} />}
           </div>
         </main>
@@ -552,16 +579,26 @@ export function App() {
         t={t}
       />
 
-      {/* Toast */}
+      {/* Sonner-grade Interruptible Toast */}
       {toast && (
         <div
-          key={toast.msg}
           role="status"
-          className={`acrylic-strong toast-enter fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${
+          data-visible={toast.visible}
+          onMouseEnter={() => setToastHovered(true)}
+          onMouseLeave={() => setToastHovered(false)}
+          className={`acrylic-strong rp-toast fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs font-medium ${
             toast.error ? "pill-err" : "pill-accent"
           }`}
         >
-          {toast.msg}
+          <span className="wrap-anywhere min-w-0 flex-1">{toast.msg}</span>
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label={t("close")}
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md opacity-70 hover:opacity-100"
+          >
+            <X className="h-3 w-3" />
+          </button>
         </div>
       )}
     </div>

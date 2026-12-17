@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, CheckCircle2, ExternalLink, Inbox as InboxIcon, Scale, ShieldCheck, X } from "lucide-react";
 import { api } from "../api";
 import { Badge, stateTone } from "../components/Badge";
 import { DiffViewer } from "../components/DiffViewer";
-import { shortTime, type I18nKey } from "../i18n";
+import { SegmentedControl } from "../components/SegmentedControl";
+import { shortTime, type Translator } from "../i18n";
 import type { InboxTicket } from "../types";
 
 export function InboxView({
@@ -23,7 +24,7 @@ export function InboxView({
   onJumpJob: (jobId: string) => void;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
-  t: (k: I18nKey) => string;
+  t: Translator;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -46,6 +47,15 @@ export function InboxView({
     setRationale("");
     setPreserveText("");
   }, [selected?.id]);
+
+  const statusOptions = useMemo(
+    () => [
+      { value: "pending" as const, label: t("inboxPending") },
+      { value: "resolved" as const, label: t("inboxResolved") },
+      { value: "all" as const, label: t("inboxAll") },
+    ],
+    [t],
+  );
 
   const handleApprove = async (approve: boolean) => {
     if (!selected) return;
@@ -84,31 +94,16 @@ export function InboxView({
   };
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[350px_minmax(0,1fr)]">
-      {/* Left: Filter + Tickets */}
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[356px_minmax(0,1fr)]">
+      {/* Left: Sliding Filter + Tickets */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
-        <div className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--acrylic-inset)] p-1">
-          {(
-            [
-              ["pending", t("inboxPending")],
-              ["resolved", t("inboxResolved")],
-              ["all", t("inboxAll")],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => onStatusFilterChange(key)}
-              className={`seg-btn rounded-lg py-1.5 text-xs font-medium ${
-                statusFilter === key
-                  ? "pill-accent shadow-xs"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          options={statusOptions}
+          value={statusFilter}
+          onChange={onStatusFilterChange}
+          fullWidth
+          size="sm"
+        />
 
         <div className="scroller mt-3 flex-1 space-y-1.5 overflow-y-auto pr-1">
           {tickets.length === 0 ? (
@@ -134,14 +129,16 @@ export function InboxView({
                     )}
                     {ticket.kind === "decision" ? t("decisionKind") : t("approvalKind")}
                   </Badge>
-                  <Badge tone={stateTone(ticket.status)}>{ticket.status}</Badge>
+                  <Badge tone={stateTone(ticket.status)} title={ticket.status}>
+                    {t.state(ticket.status)}
+                  </Badge>
                 </div>
-                <div className="mt-1.5 line-clamp-2 text-[13px] font-medium text-[var(--ink-primary)]">
+                <div className="mt-1.5 line-clamp-2 text-[13px] font-medium text-[var(--ink-primary)]" title={ticket.title}>
                   {ticket.title}
                 </div>
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
                   <span className="truncate">{ticket.requested_by}</span>
-                  <span>{shortTime(ticket.resolved_at || ticket.decided_at || ticket.created_at)}</span>
+                  <span className="shrink-0">{shortTime(ticket.resolved_at || ticket.decided_at || ticket.created_at)}</span>
                 </div>
               </button>
             ))
@@ -163,21 +160,27 @@ export function InboxView({
                 <Badge tone={selected.kind === "decision" ? "accent" : "warn"}>
                   {selected.kind === "decision" ? t("decisionKind") : t("approvalKind")}
                 </Badge>
-                <Badge tone={stateTone(selected.status)}>{selected.status}</Badge>
-                {selected.action && <Badge tone="neutral">{selected.action}</Badge>}
+                <Badge tone={stateTone(selected.status)} title={selected.status}>
+                  {t.state(selected.status)}
+                </Badge>
+                {selected.action && (
+                  <Badge tone="neutral" title={selected.action}>
+                    {t.tag(selected.action)}
+                  </Badge>
+                )}
               </div>
-              <h2 className="mt-2 text-base font-semibold text-[var(--ink-primary)]">{selected.title}</h2>
+              <h2 className="wrap-anywhere mt-2 text-base font-semibold text-[var(--ink-primary)]">{selected.title}</h2>
               <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[var(--ink-muted)]">
-                <span>{selected.id}</span>
+                <span className="wrap-anywhere">{selected.id}</span>
                 <span>· {selected.requested_by}</span>
                 <span>· {shortTime(selected.created_at)}</span>
                 {selected.thread_id && (
                   <button
                     type="button"
                     onClick={() => onJumpThread(selected.thread_id!)}
-                    className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                    className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] hover:opacity-85"
                   >
-                    <ExternalLink className="h-2.5 w-2.5" />
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0" />
                     {selected.thread_id}
                   </button>
                 )}
@@ -185,9 +188,9 @@ export function InboxView({
                   <button
                     type="button"
                     onClick={() => onJumpJob(selected.job_id!)}
-                    className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                    className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] hover:opacity-85"
                   >
-                    <ExternalLink className="h-2.5 w-2.5" />
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0" />
                     {selected.job_id}
                   </button>
                 )}
@@ -196,10 +199,8 @@ export function InboxView({
 
             {selected.context_packet && (
               <div className="space-y-1.5">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  {t("contextPacket")}
-                </h3>
-                <pre className="acrylic-inset rounded-xl p-3 font-sans text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap break-words">
+                <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">{t("contextPacket")}</h3>
+                <pre className="acrylic-inset wrap-anywhere rounded-xl p-3 font-sans text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
                   {selected.context_packet}
                 </pre>
               </div>
@@ -207,16 +208,14 @@ export function InboxView({
 
             {selected.diff_excerpt && (
               <div className="space-y-1.5">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  {t("diffExcerpt")}
-                </h3>
+                <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">{t("diffExcerpt")}</h3>
                 <DiffViewer rawText={selected.diff_excerpt} title={selected.id} t={t} />
               </div>
             )}
 
             {selected.status === "pending" ? (
               selected.kind === "approval" ? (
-                <div className="acrylic-inset rounded-2xl p-4 space-y-3">
+                <div className="acrylic-inset space-y-3 rounded-2xl p-4">
                   <textarea
                     rows={3}
                     value={note}
@@ -246,7 +245,7 @@ export function InboxView({
                   </div>
                 </div>
               ) : (
-                <div className="acrylic-inset rounded-2xl p-4 space-y-3">
+                <div className="acrylic-inset space-y-3 rounded-2xl p-4">
                   {selected.options && selected.options.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {selected.options.map((opt) => (
@@ -254,7 +253,7 @@ export function InboxView({
                           key={opt}
                           type="button"
                           onClick={() => setDecisionText(opt)}
-                          className={`seg-btn rounded-xl px-3 py-1.5 text-xs font-medium ${
+                          className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
                             decisionText === opt ? "pill-accent" : "btn-acrylic"
                           }`}
                         >
@@ -282,7 +281,7 @@ export function InboxView({
                     value={preserveText}
                     onChange={(e) => setPreserveText(e.target.value)}
                     placeholder={t("preservePlaceholder")}
-                    className="input-acrylic w-full rounded-xl p-2.5 text-xs font-mono-code"
+                    className="input-acrylic w-full rounded-xl p-2.5 font-mono-code text-xs"
                   />
                   <button
                     type="button"
@@ -296,7 +295,7 @@ export function InboxView({
                 </div>
               )
             ) : (
-              <div className="acrylic-inset rounded-2xl p-4 space-y-2 text-xs">
+              <div className="acrylic-inset space-y-2 rounded-2xl p-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ink-primary)]">
                     {t("decidedBy")}: {selected.decided_by || "—"}
@@ -306,11 +305,13 @@ export function InboxView({
                   </span>
                 </div>
                 {(selected.decision || selected.decision_note) && (
-                  <div className="text-[var(--ink-primary)]">
+                  <div className="wrap-anywhere text-[var(--ink-primary)]">
                     <strong>{t("decisionResult")}:</strong> {selected.decision || selected.decision_note}
                   </div>
                 )}
-                {selected.rationale && <div className="text-[var(--ink-secondary)]">{selected.rationale}</div>}
+                {selected.rationale && (
+                  <div className="wrap-anywhere text-[var(--ink-secondary)]">{selected.rationale}</div>
+                )}
               </div>
             )}
           </div>

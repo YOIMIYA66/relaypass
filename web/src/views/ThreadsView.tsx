@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -11,14 +11,19 @@ import {
   Lock,
   MessageSquare,
   Package,
+  RotateCcw,
   Search,
   ShieldAlert,
   Unlock,
+  X,
 } from "lucide-react";
 import { api } from "../api";
+import { AcrylicSelect, type SelectOption } from "../components/AcrylicSelect";
 import { Badge, stateTone } from "../components/Badge";
 import { DiffViewer } from "../components/DiffViewer";
-import { formatBytes, shortTime, type I18nKey } from "../i18n";
+import { SegmentedControl } from "../components/SegmentedControl";
+import { ToggleSwitch } from "../components/ToggleSwitch";
+import { formatBytes, shortTime, type Translator } from "../i18n";
 import type { ArtifactPreview, RepoFilterItem, ThreadDetail, ThreadSummary } from "../types";
 
 const THREAD_STATES = [
@@ -65,7 +70,7 @@ export function ThreadsView({
   onJumpJob: (jobId: string) => void;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
-  t: (k: I18nKey) => string;
+  t: Translator;
 }) {
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -133,7 +138,8 @@ export function ThreadsView({
     try {
       await navigator.clipboard.writeText(detail.wakeup_prompt);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      onNotify(t("copied"));
+      window.setTimeout(() => setCopied(false), 1800);
     } catch {
       onNotify(detail.wakeup_prompt);
     }
@@ -168,6 +174,37 @@ export function ThreadsView({
     }
   };
 
+  const hasActiveFilters = Boolean(query.trim() || cwdFilter || stateFilter || includeArchived);
+  const resetFilters = () => {
+    onQueryChange("");
+    onCwdChange("");
+    onStateChange("");
+    onIncludeArchivedChange(false);
+  };
+
+  const repoOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("allRepos") },
+      ...repos.map((r) => ({
+        value: r.path,
+        label: r.name || r.path,
+      })),
+    ],
+    [repos, t],
+  );
+
+  const stateOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("allStates") },
+      ...THREAD_STATES.map((st) => ({
+        value: st,
+        label: t.state(st),
+        tone: stateTone(st),
+      })),
+    ],
+    [t],
+  );
+
   const isDiffArtifact = (art: ArtifactPreview) =>
     art.kind === "patch" ||
     art.name.endsWith(".patch") ||
@@ -177,11 +214,48 @@ export function ThreadsView({
   const ticketCount =
     (detail?.decisions.length ?? 0) + (detail?.approvals.length ?? 0) + (detail?.reviews.length ?? 0);
 
+  const subTabOptions = useMemo(
+    () => [
+      {
+        value: "messages" as const,
+        label: (
+          <>
+            <span>{t("tabMessages")}</span>
+            <span className="font-mono-code text-[10px] opacity-70 tabular-nums">
+              {detail?.messages.length ?? 0}
+            </span>
+          </>
+        ),
+      },
+      {
+        value: "artifacts" as const,
+        label: (
+          <>
+            <span>{t("tabArtifacts")}</span>
+            <span className="font-mono-code text-[10px] opacity-70 tabular-nums">
+              {detail?.artifacts.length ?? 0}
+            </span>
+          </>
+        ),
+      },
+      {
+        value: "tickets" as const,
+        label: (
+          <>
+            <span>{t("tabTickets")}</span>
+            <span className="font-mono-code text-[10px] opacity-70 tabular-nums">{ticketCount}</span>
+          </>
+        ),
+      },
+    ],
+    [detail?.artifacts.length, detail?.messages.length, t, ticketCount],
+  );
+
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[350px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[356px_minmax(0,1fr)]">
       {/* Left column: Filter bar + Thread list */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
-        <div className="space-y-2 pb-3 border-b border-[var(--border-subtle)]">
+        <div className="space-y-2 border-b border-[var(--border-subtle)] pb-3">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--ink-muted)]" />
             <input
@@ -189,46 +263,53 @@ export function ThreadsView({
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               placeholder={t("searchThreadsPlaceholder")}
-              className="input-acrylic w-full rounded-xl py-1.5 pl-8 pr-3 text-xs"
+              className="input-acrylic w-full rounded-xl py-1.5 pl-8 pr-7 text-xs"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => onQueryChange("")}
+                aria-label={t("clearSearch")}
+                className="absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--acrylic-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <select
+            <AcrylicSelect
+              options={repoOptions}
               value={cwdFilter}
-              onChange={(e) => onCwdChange(e.target.value)}
-              aria-label={t("allRepos")}
-              className="input-acrylic rounded-lg px-2 py-1 text-xs"
-            >
-              <option value="">{t("allRepos")}</option>
-              {repos.map((r) => (
-                <option key={r.path} value={r.path}>
-                  {r.name || r.path}
-                </option>
-              ))}
-            </select>
-            <select
-              value={stateFilter}
-              onChange={(e) => onStateChange(e.target.value)}
-              aria-label={t("allStates")}
-              className="input-acrylic rounded-lg px-2 py-1 text-xs"
-            >
-              <option value="">{t("allStates")}</option>
-              {THREAD_STATES.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label className="flex cursor-pointer items-center justify-between px-0.5 text-[11px] text-[var(--ink-secondary)]">
-            <span>{t("showArchived")}</span>
-            <input
-              type="checkbox"
-              checked={includeArchived}
-              onChange={(e) => onIncludeArchivedChange(e.target.checked)}
-              className="h-3.5 w-3.5 rounded"
+              onChange={onCwdChange}
+              ariaLabel={t("allRepos")}
             />
-          </label>
+            <AcrylicSelect
+              options={stateOptions}
+              value={stateFilter}
+              onChange={onStateChange}
+              ariaLabel={t("allStates")}
+              align="right"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="min-w-0 flex-1">
+              <ToggleSwitch
+                checked={includeArchived}
+                onChange={onIncludeArchivedChange}
+                label={t("showArchived")}
+              />
+            </div>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="btn-acrylic inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                {t("resetFilters")}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="scroller mt-2 flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -237,11 +318,22 @@ export function ThreadsView({
               <MessageSquare className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
               <div className="text-xs font-medium text-[var(--ink-secondary)]">{t("noThreads")}</div>
               <div className="mt-1 text-[11px] text-[var(--ink-muted)]">{t("noThreadsHint")}</div>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="btn-acrylic mt-3 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t("resetFilters")}
+                </button>
+              )}
             </div>
           ) : (
             threads.map((th) => {
               const active = th.thread_id === selectedId;
               const pending = (th.pending_decisions || 0) + (th.pending_approvals || 0);
+              const titleText = th.title?.trim() || t("untitledThread");
               return (
                 <button
                   key={th.thread_id}
@@ -251,18 +343,24 @@ export function ThreadsView({
                   className="row-interactive w-full rounded-xl p-2.5 text-left"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span className="line-clamp-2 text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
-                      {th.title}
+                    <span
+                      className="min-w-0 line-clamp-2 text-[13px] font-medium leading-snug text-[var(--ink-primary)]"
+                      title={titleText}
+                    >
+                      {titleText}
                     </span>
-                    <Badge tone={stateTone(th.state)} className="shrink-0">
-                      {th.state}
+                    <Badge tone={stateTone(th.state)} title={th.state}>
+                      {t.state(th.state)}
                     </Badge>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
                     {th.repo_name && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--acrylic-inset)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
-                        <FolderGit2 className="h-2.5 w-2.5" />
-                        {th.repo_name}
+                      <span
+                        title={th.cwd || th.repo_name}
+                        className="inline-flex max-w-full items-center gap-1 rounded-md bg-[var(--acrylic-inset)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
+                      >
+                        <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
+                        <span className="truncate">{th.repo_name}</span>
                       </span>
                     )}
                     {th.archived && <Badge tone="neutral">{t("archivedTag")}</Badge>}
@@ -272,11 +370,11 @@ export function ThreadsView({
                     <div className="flex items-center gap-2.5">
                       <span className="inline-flex items-center gap-1">
                         <MessageSquare className="h-3 w-3" />
-                        {th.messages_count ?? 0}
+                        {t.num(th.messages_count ?? 0, 0)}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Package className="h-3 w-3" />
-                        {th.artifacts_count ?? 0}
+                        {t.num(th.artifacts_count ?? 0, 0)}
                       </span>
                     </div>
                     <span>{shortTime(th.updated_at)}</span>
@@ -301,26 +399,34 @@ export function ThreadsView({
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-semibold tracking-tight text-[var(--ink-primary)]">
-                    {detail.title}
+                  <h2 className="wrap-anywhere text-base font-semibold tracking-tight text-[var(--ink-primary)]">
+                    {detail.title?.trim() || t("untitledThread")}
                   </h2>
-                  <Badge tone={stateTone(detail.state)}>{detail.state}</Badge>
+                  <Badge tone={stateTone(detail.state)} title={detail.state}>
+                    {t.state(detail.state)}
+                  </Badge>
                   {detail.archived && <Badge tone="neutral">{t("archivedTag")}</Badge>}
-                  {detail.exec_state && <Badge tone={stateTone(detail.exec_state)}>exec: {detail.exec_state}</Badge>}
+                  {detail.exec_state && (
+                    <Badge tone={stateTone(detail.exec_state)} title={detail.exec_state}>
+                      {t("execPrefix")}: {t.state(detail.exec_state)}
+                    </Badge>
+                  )}
                 </div>
                 {detail.goal && (
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">{detail.goal}</p>
+                  <p className="wrap-anywhere mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    {detail.goal}
+                  </p>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[var(--ink-muted)]">
-                  <span>{detail.thread_id}</span>
-                  {detail.cwd && <span>· {detail.cwd}</span>}
+                  <span className="wrap-anywhere">{detail.thread_id}</span>
+                  {detail.cwd && <span className="wrap-anywhere">· {detail.cwd}</span>}
                   {detail.job_id && (
                     <button
                       type="button"
                       onClick={() => onJumpJob(detail.job_id!)}
                       className="pill-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] hover:opacity-85"
                     >
-                      <ExternalLink className="h-2.5 w-2.5" />
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0" />
                       {t("linkedJob")}: {detail.job_id}
                     </button>
                   )}
@@ -333,7 +439,10 @@ export function ThreadsView({
                   onClick={handleCopyWakeup}
                   className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                 >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span className="copy-morph-wrap" aria-hidden="true">
+                    <Copy className="copy-morph-icon h-3.5 w-3.5" data-shown={!copied} />
+                    <Check className="copy-morph-icon h-3.5 w-3.5" data-shown={copied} />
+                  </span>
                   {copied ? t("copied") : t("copyWakeup")}
                 </button>
                 <button
@@ -364,42 +473,23 @@ export function ThreadsView({
             {/* Must preserve strip */}
             {detail.must_preserve.length > 0 && (
               <div className="acrylic-inset rounded-xl px-3 py-2">
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                <div className="mb-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
                   {t("mustPreserve")}
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--ink-secondary)]">
                   {detail.must_preserve.map((item, idx) => (
                     <li key={idx} className="flex items-start gap-1.5">
-                      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[var(--accent)]" />
-                      <span>{item}</span>
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                      <span className="wrap-anywhere">{item}</span>
                     </li>
                   ))}
                 </ul>
               </div>
             )}
 
-            {/* Sub-tabs */}
-            <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] pb-2">
-              {(
-                [
-                  ["messages", `${t("tabMessages")} (${detail.messages.length})`],
-                  ["artifacts", `${t("tabArtifacts")} (${detail.artifacts.length})`],
-                  ["tickets", `${t("tabTickets")} (${ticketCount})`],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSubTab(key)}
-                  className={`seg-btn rounded-xl px-3 py-1.5 text-xs font-medium ${
-                    subTab === key
-                      ? "pill-accent"
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--acrylic-hover)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            {/* Sliding iOS Sub-tabs */}
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
+              <SegmentedControl options={subTabOptions} value={subTab} onChange={setSubTab} size="sm" />
             </div>
 
             {/* Tab content */}
@@ -412,28 +502,53 @@ export function ThreadsView({
                     detail.messages.map((msg) => (
                       <article key={msg.message_id} className="acrylic-inset rounded-xl p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-xs font-semibold text-[var(--ink-primary)]">{msg.sender}</span>
-                            <Badge tone={msg.role === "reviewer" ? "warn" : msg.role === "architect" ? "accent" : "neutral"}>
-                              {msg.role}
+                            <Badge
+                              tone={msg.role === "reviewer" ? "warn" : msg.role === "architect" ? "accent" : "neutral"}
+                              title={msg.role}
+                            >
+                              {t.tag(msg.role)}
                             </Badge>
-                            <Badge tone="neutral">{msg.kind}</Badge>
+                            <Badge tone="neutral" title={msg.kind}>
+                              {t.tag(msg.kind)}
+                            </Badge>
                             <span className="font-mono-code text-[10px] text-[var(--ink-muted)]">#{msg.seq}</span>
                           </div>
                           <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                             {shortTime(msg.created_at)}
                           </span>
                         </div>
-                        <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-[var(--ink-primary)]">
+                        <pre className="wrap-anywhere whitespace-pre-wrap font-sans text-xs leading-relaxed text-[var(--ink-primary)]">
                           {msg.body}
                         </pre>
                         {msg.artifact_refs.length > 0 && (
                           <div className="mt-2 flex flex-wrap gap-1.5">
-                            {msg.artifact_refs.map((ref) => (
-                              <span key={ref} className="pill-neutral rounded-md px-2 py-0.5 font-mono-code text-[10px]">
-                                {ref}
-                              </span>
-                            ))}
+                            {msg.artifact_refs.map((ref) => {
+                              const linked = detail.artifacts.some((a) => a.artifact_id === ref);
+                              return linked ? (
+                                <button
+                                  key={ref}
+                                  type="button"
+                                  title={t("openArtifactHint")}
+                                  onClick={() => {
+                                    setSelectedArtifactId(ref);
+                                    setSubTab("artifacts");
+                                  }}
+                                  className="pill-accent inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono-code text-[10px] hover:opacity-85"
+                                >
+                                  <FileCode2 className="h-2.5 w-2.5 shrink-0" />
+                                  {ref}
+                                </button>
+                              ) : (
+                                <span
+                                  key={ref}
+                                  className="pill-neutral rounded-md px-2 py-0.5 font-mono-code text-[10px]"
+                                >
+                                  {ref}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </article>
@@ -443,7 +558,7 @@ export function ThreadsView({
               )}
 
               {subTab === "artifacts" && (
-                <div className="grid grid-cols-1 gap-3 xl:grid-cols-[216px_minmax(0,1fr)]">
+                <div className="grid grid-cols-1 gap-3 xl:grid-cols-[220px_minmax(0,1fr)]">
                   <div className="space-y-1.5">
                     {detail.artifacts.length === 0 ? (
                       <p className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("noArtifacts")}</p>
@@ -457,11 +572,16 @@ export function ThreadsView({
                           className="row-interactive w-full rounded-xl p-2.5 text-left"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono-code text-xs font-medium text-[var(--ink-primary)]">
+                            <span
+                              title={art.name}
+                              className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono-code text-xs font-medium text-[var(--ink-primary)]"
+                            >
                               <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                               <span className="truncate">{art.name}</span>
                             </span>
-                            <Badge tone="accent">{art.kind}</Badge>
+                            <Badge tone="accent" title={art.kind}>
+                              {t.tag(art.kind)}
+                            </Badge>
                           </div>
                           {art.summary && (
                             <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-secondary)]">{art.summary}</p>
@@ -503,7 +623,7 @@ export function ThreadsView({
                         ) : isDiffArtifact(artifactPreview) ? (
                           <DiffViewer rawText={artifactPreview.content} title={artifactPreview.name} t={t} />
                         ) : (
-                          <pre className="acrylic-inset scroller max-h-[520px] overflow-auto rounded-xl p-3 font-mono-code text-[12px] leading-5 text-[var(--ink-primary)] whitespace-pre-wrap break-words">
+                          <pre className="acrylic-inset scroller wrap-anywhere max-h-[520px] overflow-auto rounded-xl p-3 font-mono-code text-[12px] leading-5 text-[var(--ink-primary)] whitespace-pre-wrap">
                             {artifactPreview.content}
                           </pre>
                         )}
@@ -520,45 +640,62 @@ export function ThreadsView({
                   ) : (
                     <>
                       {detail.decisions.map((dec) => (
-                        <div key={dec.decision_id} className="acrylic-inset rounded-xl p-3 space-y-1.5">
+                        <div key={dec.decision_id} className="acrylic-inset space-y-1.5 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[var(--ink-primary)]">{dec.question}</span>
-                            <Badge tone={stateTone(dec.status)}>{dec.status}</Badge>
+                            <span className="wrap-anywhere text-xs font-semibold text-[var(--ink-primary)]">
+                              {dec.question}
+                            </span>
+                            <Badge tone={stateTone(dec.status)} title={dec.status}>
+                              {t.state(dec.status)}
+                            </Badge>
                           </div>
                           {dec.decision && (
-                            <div className="text-xs text-[var(--ink-secondary)]">
-                              <strong className="text-[var(--ink-primary)]">{t("decisionResult")}:</strong> {dec.decision}
+                            <div className="wrap-anywhere text-xs text-[var(--ink-secondary)]">
+                              <strong className="text-[var(--ink-primary)]">{t("decisionResult")}:</strong>{" "}
+                              {dec.decision}
                             </div>
                           )}
-                          {dec.rationale && <div className="text-[11px] text-[var(--ink-muted)]">{dec.rationale}</div>}
+                          {dec.rationale && (
+                            <div className="wrap-anywhere text-[11px] text-[var(--ink-muted)]">{dec.rationale}</div>
+                          )}
                         </div>
                       ))}
                       {detail.approvals.map((apr) => (
-                        <div key={apr.approval_id} className="acrylic-inset rounded-xl p-3 space-y-1">
+                        <div key={apr.approval_id} className="acrylic-inset space-y-1 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[var(--ink-primary)]">
-                              [{apr.action}] {apr.summary}
+                            <span className="wrap-anywhere text-xs font-semibold text-[var(--ink-primary)]">
+                              [{t.tag(apr.action)}] {apr.summary}
                             </span>
-                            <Badge tone={stateTone(apr.status)}>{apr.status}</Badge>
+                            <Badge tone={stateTone(apr.status)} title={apr.status}>
+                              {t.state(apr.status)}
+                            </Badge>
                           </div>
                           {apr.decision_note && (
-                            <div className="text-[11px] text-[var(--ink-secondary)]">{apr.decision_note}</div>
+                            <div className="wrap-anywhere text-[11px] text-[var(--ink-secondary)]">
+                              {apr.decision_note}
+                            </div>
                           )}
                         </div>
                       ))}
                       {detail.reviews.map((rev) => (
-                        <div key={rev.review_id} className="acrylic-inset rounded-xl p-3 space-y-1.5">
+                        <div key={rev.review_id} className="acrylic-inset space-y-1.5 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-[var(--ink-primary)]">
                               {t("externalReviewVerdict")} · {rev.reviewer}
                             </span>
-                            <Badge tone={stateTone(rev.verdict)}>{rev.verdict}</Badge>
+                            <Badge tone={stateTone(rev.verdict)} title={rev.verdict}>
+                              {t.state(rev.verdict)}
+                            </Badge>
                           </div>
-                          {rev.summary && <p className="text-xs text-[var(--ink-secondary)]">{rev.summary}</p>}
+                          {rev.summary && (
+                            <p className="wrap-anywhere text-xs text-[var(--ink-secondary)]">{rev.summary}</p>
+                          )}
                           {rev.blocking_findings.length > 0 && (
                             <ul className="space-y-1 text-xs text-[var(--err-ink)]">
                               {rev.blocking_findings.map((f, idx) => (
-                                <li key={idx}>• {f}</li>
+                                <li key={idx} className="wrap-anywhere">
+                                  • {f}
+                                </li>
                               ))}
                             </ul>
                           )}

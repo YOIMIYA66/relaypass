@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Flame, GitBranch, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import { Badge, stateTone } from "../components/Badge";
-import { formatDuration, shortTime, type I18nKey } from "../i18n";
+import { formatDuration, shortTime, type Translator } from "../i18n";
 import type { JobLineageResponse, SnapshotJob } from "../types";
 
 export function LineageView({
@@ -16,7 +16,7 @@ export function LineageView({
   selectedJobId: string | null;
   onSelectJob: (id: string) => void;
   onNotify: (msg: string, isError?: boolean) => void;
-  t: (k: I18nKey) => string;
+  t: Translator;
 }) {
   const [lineage, setLineage] = useState<JobLineageResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -54,7 +54,7 @@ export function LineageView({
     v === true ? t("yes") : v === false ? t("no") : t("unknown");
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[308px_minmax(0,1fr)]">
       {/* Left: Job list */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3">
         <div className="scroller flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -74,14 +74,19 @@ export function LineageView({
                 className="row-interactive w-full rounded-xl p-2.5 text-left"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-mono-code text-xs font-semibold text-[var(--ink-primary)]">
+                  <span
+                    title={job.job_id}
+                    className="min-w-0 truncate font-mono-code text-xs font-semibold text-[var(--ink-primary)]"
+                  >
                     {job.job_id}
                   </span>
-                  <Badge tone={stateTone(job.state)}>{job.state}</Badge>
+                  <Badge tone={stateTone(job.state)} title={job.state}>
+                    {t.state(job.state)}
+                  </Badge>
                 </div>
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
-                  <span>{job.backend || "—"}</span>
-                  <span>{shortTime(job.updated_at || job.created_at)}</span>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <span className="truncate">{job.backend || "—"}</span>
+                  <span className="shrink-0">{shortTime(job.updated_at || job.created_at)}</span>
                 </div>
               </button>
             ))
@@ -100,10 +105,10 @@ export function LineageView({
           <div key={lineage.job_id} className="panel-enter scroller flex-1 space-y-4 overflow-y-auto pr-1">
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
               {[
-                [t("lineageTotalRounds"), String(lineage.summary.total_rounds)],
-                [t("lineageRework"), String(lineage.summary.rework_rounds)],
+                [t("lineageTotalRounds"), t.num(lineage.summary.total_rounds, 0)],
+                [t("lineageRework"), t.num(lineage.summary.rework_rounds, 0)],
                 [t("lineageFirstPass"), firstPassLabel(lineage.summary.first_pass)],
-                [t("lineageExternalReviews"), String(lineage.summary.external_reviews_count)],
+                [t("lineageExternalReviews"), t.num(lineage.summary.external_reviews_count, 0)],
               ].map(([label, val]) => (
                 <div key={label} className="acrylic-inset rounded-xl p-3">
                   <div className="text-[11px] text-[var(--ink-muted)]">{label}</div>
@@ -115,8 +120,12 @@ export function LineageView({
               <div className="acrylic-inset rounded-xl p-3">
                 <div className="text-[11px] text-[var(--ink-muted)]">{t("lineageFinalState")}</div>
                 <div className="mt-1.5">
-                  <Badge tone={stateTone(lineage.summary.final_state)} className="max-w-full truncate">
-                    {lineage.summary.final_state || "—"}
+                  <Badge
+                    tone={stateTone(lineage.summary.final_state)}
+                    title={lineage.summary.final_state || undefined}
+                    className="max-w-full truncate"
+                  >
+                    {t.state(lineage.summary.final_state)}
                   </Badge>
                 </div>
               </div>
@@ -124,12 +133,12 @@ export function LineageView({
 
             {lineage.must_preserve.length > 0 && (
               <div className="acrylic-inset rounded-xl px-3 py-2.5">
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  {t("mustPreserve")}
-                </div>
+                <div className="mb-1 text-[11px] font-semibold text-[var(--ink-secondary)]">{t("mustPreserve")}</div>
                 <ul className="space-y-1 text-xs text-[var(--ink-secondary)]">
                   {lineage.must_preserve.map((pin, idx) => (
-                    <li key={idx}>• {pin}</li>
+                    <li key={idx} className="wrap-anywhere">
+                      • {pin}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -141,11 +150,13 @@ export function LineageView({
                   <span className="absolute -left-[18px] top-4 h-2.5 w-2.5 rounded-full border-2 border-[var(--acrylic-strong)] bg-[var(--accent)]" />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone={stateTone(stage.kind)}>
-                        {stage.kind}
+                      <Badge tone={stateTone(stage.kind)} title={stage.kind}>
+                        {t.tag(stage.kind)}
                         {stage.round !== null ? ` #${stage.round}` : ""}
                       </Badge>
-                      <Badge tone={stateTone(stage.status)}>{stage.status}</Badge>
+                      <Badge tone={stateTone(stage.status)} title={stage.status}>
+                        {t.state(stage.status)}
+                      </Badge>
                       {stage.warm_rereview && (
                         <Badge tone="accent">
                           <Flame className="h-2.5 w-2.5" />
@@ -166,34 +177,44 @@ export function LineageView({
                       )}
                     </div>
                     <div className="flex items-center gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
-                      {stage.duration_ms !== null && <span>{formatDuration(stage.duration_ms)}</span>}
+                      {stage.duration_ms !== null && <span>{formatDuration(stage.duration_ms, t.locale)}</span>}
                       <span>{shortTime(stage.timestamp)}</span>
                     </div>
                   </div>
                   {stage.summary && (
-                    <p className="mt-2 text-xs leading-relaxed text-[var(--ink-primary)]">{stage.summary}</p>
+                    <p className="wrap-anywhere mt-2 text-xs leading-relaxed text-[var(--ink-primary)]">
+                      {stage.summary}
+                    </p>
                   )}
                   {stage.verification && (
-                    <div className="mt-1.5 text-[11px] text-[var(--ink-secondary)]">Verify: {stage.verification}</div>
+                    <div className="wrap-anywhere mt-1.5 text-[11px] text-[var(--ink-secondary)]">
+                      {t("verifyPrefix")}: {stage.verification}
+                    </div>
                   )}
                   {stage.gate_violations.length > 0 && (
                     <ul className="mt-2 space-y-0.5 text-xs text-[var(--err-ink)]">
                       {stage.gate_violations.map((v, i) => (
-                        <li key={i}>• {v}</li>
+                        <li key={i} className="wrap-anywhere">
+                          • {v}
+                        </li>
                       ))}
                     </ul>
                   )}
                   {stage.blocking.length > 0 && (
                     <ul className="mt-2 space-y-0.5 text-xs text-[var(--err-ink)]">
                       {stage.blocking.map((b, i) => (
-                        <li key={i}>• [BLOCKING] {b}</li>
+                        <li key={i} className="wrap-anywhere">
+                          • [{t("blockingTag")}] {b}
+                        </li>
                       ))}
                     </ul>
                   )}
                   {stage.advisory.length > 0 && (
                     <ul className="mt-1.5 space-y-0.5 text-[11px] text-[var(--ink-muted)]">
                       {stage.advisory.map((a, i) => (
-                        <li key={i}>• {a}</li>
+                        <li key={i} className="wrap-anywhere">
+                          • {a}
+                        </li>
                       ))}
                     </ul>
                   )}
