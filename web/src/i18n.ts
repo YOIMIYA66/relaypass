@@ -39,6 +39,12 @@ const zh = {
   reopenThread: "重新打开",
   archiveThread: "归档",
   restoreThread: "取消归档",
+  closeAndArchive: "关闭并归档",
+  archiveStale: "清理过期",
+  archiveStaleHint: "仅软归档无待决决策、无待审批且无运行中任务的线程（随时可恢复）。",
+  archiveStaleEmpty: "当前条件下没有可归档的过期线程。",
+  archiveStaleChecking: "正在统计…",
+  archiveStaleCancel: "取消",
   tabMessages: "协作消息",
   tabArtifacts: "结构化产物",
   tabTickets: "关联单据",
@@ -210,6 +216,12 @@ const en: Record<I18nKey, string> = {
   reopenThread: "Reopen",
   archiveThread: "Archive",
   restoreThread: "Unarchive",
+  closeAndArchive: "Close & archive",
+  archiveStale: "Archive stale",
+  archiveStaleHint: "Soft-archives threads with no pending decisions, approvals, or active jobs (reversible).",
+  archiveStaleEmpty: "No stale threads match this filter.",
+  archiveStaleChecking: "Checking…",
+  archiveStaleCancel: "Cancel",
   tabMessages: "Messages",
   tabArtifacts: "Artifacts",
   tabTickets: "Tickets",
@@ -527,6 +539,9 @@ export interface Translator {
   cost: (value: number | null | undefined) => string;
   stuck: (minutes: number) => string;
   elapsed: (minutes: number | null) => string;
+  pruneMatched: (count: number) => string;
+  pruneDone: (count: number) => string;
+  pruneMore: (count: number) => string;
 }
 
 export function createTranslator(locale: Locale): Translator {
@@ -575,6 +590,11 @@ export function createTranslator(locale: Locale): Translator {
     }
     return `${m}m`;
   };
+  fn.pruneMatched = (count) =>
+    locale === "zh" ? `将关闭并归档 ${count} 条过期线程` : `${count} stale thread${count === 1 ? "" : "s"} ready to archive`;
+  fn.pruneDone = (count) =>
+    locale === "zh" ? `已关闭并归档 ${count} 条线程` : `Closed & archived ${count} thread${count === 1 ? "" : "s"}`;
+  fn.pruneMore = (count) => (locale === "zh" ? `另有 ${count} 条…` : `+${count} more…`);
   return fn;
 }
 

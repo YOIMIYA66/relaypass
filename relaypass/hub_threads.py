@@ -392,3 +392,83 @@ class ThreadStore:
                      "must_preserve_json": _dumps(merged), "updated_at": utc_now()})
         return self.get_thread(thread_id, include_details=False)
 
+    def prune_threads(
+        self,
+        *,
+        older_than_days: int = 7,
+        cwd: str | None = None,
+        close: bool = True,
+        dry_run: bool = False,
+        actor: str = "coordinator",
+        exclude_job_ids: set[str] | frozenset[str] | None = None,
+    ) -> dict[str, Any]:
+        """Soft-archive stale threads with no pending tickets or active linked jobs."""
+        days = _require_int(older_than_days, "older_than_days", 1)
+        if days > 3650:
+            raise RelayError("invalid_args", "older_than_days must be <= 3650")
+        if type(close) is not bool or type(dry_run) is not bool:
+            raise RelayError("invalid_args", "close and dry_run must be booleans")
+        _require_text(actor, "actor")
+        clauses = [
+            "t.archived=0",
+            "t.state NOT IN ('waiting_decision', 'waiting_approval')",
+            "NOT EXISTS (SELECT 1 FROM decisions d WHERE d.thread_id=t.thread_id AND d.status='pending')",
+            "NOT EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id=t.thread_id AND a.status='pending')",
+        ]
+        params: list[Any] = []
+        if cwd is not None:
+            target = _canonical(_require_text(cwd, "cwd"))
+            if not target:
+                raise RelayError("invalid_args", "invalid working directory")
+            clauses.append("canonical(t.cwd)=?")
+            params.append(target)
+        now_dt = datetime.now(timezone.utc)
+        cutoff = now_dt - timedelta(days=days)
+        now_iso = now_dt.isoformat(timespec="microseconds")
+        excluded = set(exclude_job_ids or ())
+        sql = "SELECT t.* FROM threads t" + _where(clauses) + " ORDER BY t.updated_at ASC, t.rowid ASC"
+        matched: list[dict[str, Any]] = []
+        with self._connect(write=not dry_run) as conn:
+            conn.create_function("canonical", 1, _canonical)
+            for row in conn.execute(sql, tuple(params)).fetchall():
+                if row["job_id"] and row["job_id"] in excluded:
+                    continue
+                updated_dt = _parse_utc(row["updated_at"])
+                if updated_dt is None or updated_dt > cutoff:
+                    continue
+                matched.append({
+                    "thread_id": row["thread_id"],
+                    "title": row["title"],
+                    "state": "closed" if (close and not dry_run) else row["state"],
+                    "cwd": row["cwd"],
+                    "updated_at": row["updated_at"],
+                })
+                if not dry_run:
+                    values: dict[str, Any] = {
+                        "archived": 1,
+                        "archived_at": row["archived_at"] or now_iso,
+                        "updated_at": now_iso,
+                    }
+                    if close:
+                        values["state"] = "closed"
+                    _update(conn, "threads", "thread_id", row["thread_id"], values)
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "older_than_days": days,
+            "close": close,
+            "cutoff": cutoff.isoformat(),
+            "count": len(matched),
+            "threads": matched,
+        }
+
+
+def _parse_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
