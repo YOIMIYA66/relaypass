@@ -3,7 +3,9 @@ import { Check, CheckCircle2, ExternalLink, Inbox as InboxIcon, Scale, ShieldChe
 import { api } from "../api";
 import { Badge, stateTone } from "../components/Badge";
 import { DiffViewer } from "../components/DiffViewer";
+import { EvidenceBadge } from "../components/EvidenceBadge";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { checkDecisionEvidence } from "../evidence";
 import { shortTime, type Translator } from "../i18n";
 import type { InboxTicket } from "../types";
 
@@ -11,6 +13,9 @@ export function InboxView({
   statusFilter,
   onStatusFilterChange,
   tickets,
+  selectedTicketId,
+  onSelectTicket,
+  knownJobIds,
   onJumpThread,
   onJumpJob,
   onRefresh,
@@ -20,13 +25,18 @@ export function InboxView({
   statusFilter: "pending" | "resolved" | "all";
   onStatusFilterChange: (s: "pending" | "resolved" | "all") => void;
   tickets: InboxTicket[];
+  selectedTicketId?: string | null;
+  onSelectTicket?: (id: string | null) => void;
+  knownJobIds?: ReadonlySet<string>;
   onJumpThread: (threadId: string) => void;
   onJumpJob: (jobId: string) => void;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
   t: Translator;
 }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
+  const selectedId = selectedTicketId !== undefined ? selectedTicketId : internalSelectedId;
+  const setSelectedId = onSelectTicket ?? setInternalSelectedId;
   const [note, setNote] = useState("");
   const [decisionText, setDecisionText] = useState("");
   const [rationale, setRationale] = useState("");
@@ -38,7 +48,7 @@ export function InboxView({
     if (!selectedId || !tickets.some((item) => item.id === selectedId)) {
       setSelectedId(tickets[0]?.id ?? null);
     }
-  }, [tickets, selectedId]);
+  }, [tickets, selectedId, setSelectedId]);
 
   const selected = tickets.find((item) => item.id === selectedId) ?? null;
 
@@ -130,9 +140,18 @@ export function InboxView({
                     )}
                     {ticket.kind === "decision" ? t("decisionKind") : t("approvalKind")}
                   </Badge>
-                  <Badge tone={stateTone(ticket.status)} title={ticket.status}>
-                    {t.state(ticket.status)}
-                  </Badge>
+                  <div className="flex items-center gap-1">
+                    {ticket.kind === "decision" && (
+                      <EvidenceBadge
+                        check={checkDecisionEvidence(ticket, { knownJobIds })}
+                        t={t}
+                        className="px-1.5 py-0 text-[10px]"
+                      />
+                    )}
+                    <Badge tone={stateTone(ticket.status)} title={ticket.status}>
+                      {t.state(ticket.status)}
+                    </Badge>
+                  </div>
                 </div>
                 <div className="mt-2 line-clamp-2 text-[13.5px] font-medium leading-snug text-[var(--ink-primary)]" title={ticket.title}>
                   {ticket.title}
@@ -168,6 +187,9 @@ export function InboxView({
                   <Badge tone="neutral" title={selected.action}>
                     {t.tag(selected.action)}
                   </Badge>
+                )}
+                {selected.kind === "decision" && (
+                  <EvidenceBadge check={checkDecisionEvidence(selected, { knownJobIds })} t={t} />
                 )}
               </div>
               <h2 className="wrap-anywhere mt-2 text-[17px] font-semibold text-[var(--ink-primary)]">{selected.title}</h2>

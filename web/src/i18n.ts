@@ -152,6 +152,17 @@ const zh = {
   externalReviewVerdict: "外部审查",
   archivedTag: "已归档",
   openArtifactHint: "点击查看产物",
+  attnTitle: "待关注",
+  attnDecision: "待决",
+  attnApproval: "待批",
+  attnFailure: "失败",
+  attnReview: "待审",
+  staleBadge: "缓存快照",
+  staleHint: "最近一次刷新失败，当前保留上一次成功的数据",
+  evidenceUncited: "未引用证据",
+  evidenceUncitedHint: "未检测到 job_id、artifact_id、seq 或文件路径引用",
+  evidenceUnverified: "待核验",
+  evidenceUnverifiedHint: "以下引用未在当前已知记录或变更文件中匹配到",
 } as const;
 
 export type I18nKey = keyof typeof zh;
@@ -308,6 +319,17 @@ const en: Record<I18nKey, string> = {
   externalReviewVerdict: "External Review",
   archivedTag: "Archived",
   openArtifactHint: "Click to preview artifact",
+  attnTitle: "Attention",
+  attnDecision: "Decision",
+  attnApproval: "Approval",
+  attnFailure: "Failed",
+  attnReview: "Review",
+  staleBadge: "Stale",
+  staleHint: "Last refresh failed; displaying the last good snapshot",
+  evidenceUncited: "Uncited",
+  evidenceUncitedHint: "No job_id, artifact_id, seq, or file path reference detected",
+  evidenceUnverified: "Unverified",
+  evidenceUnverifiedHint: "Referenced item not found in current records or diff",
 };
 
 const STATE_LABELS: Record<Locale, Record<string, string>> = {
@@ -495,6 +517,7 @@ export interface Translator {
   rounds: (count: number) => string;
   credits: (value: number | null | undefined) => string;
   cost: (value: number | null | undefined) => string;
+  stuck: (minutes: number) => string;
 }
 
 export function createTranslator(locale: Locale): Translator {
@@ -522,6 +545,16 @@ export function createTranslator(locale: Locale): Translator {
   fn.cost = (value) => {
     if (value === null || value === undefined || !Number.isFinite(value)) return "—";
     return `$${value.toFixed(4)}`;
+  };
+  fn.stuck = (minutes) => {
+    const m = Math.max(0, Math.floor(minutes));
+    if (m >= 60) {
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      const dur = rem > 0 ? `${h}h${rem}m` : `${h}h`;
+      return locale === "zh" ? `停滞 ${dur}` : `Stuck ${dur}`;
+    }
+    return locale === "zh" ? `停滞 ${m}m` : `Stuck ${m}m`;
   };
   return fn;
 }

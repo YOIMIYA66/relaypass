@@ -18,13 +18,16 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { getStuckMinutes } from "../attention";
 import { AcrylicSelect, type SelectOption } from "../components/AcrylicSelect";
 import { Badge, stateTone } from "../components/Badge";
 import { DiffViewer } from "../components/DiffViewer";
+import { EvidenceBadge } from "../components/EvidenceBadge";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { ToggleSwitch } from "../components/ToggleSwitch";
+import { checkDecisionEvidence, checkFindingEvidence } from "../evidence";
 import { formatBytes, shortTime, type Translator } from "../i18n";
-import type { ArtifactPreview, RepoFilterItem, ThreadDetail, ThreadSummary } from "../types";
+import type { ArtifactPreview, RepoFilterItem, SnapshotJob, ThreadDetail, ThreadSummary } from "../types";
 
 const THREAD_STATES = [
   "open",
@@ -40,6 +43,8 @@ const THREAD_STATES = [
 export function ThreadsView({
   threads,
   repos,
+  jobs,
+  nowMs,
   selectedId,
   onSelect,
   query,
@@ -57,6 +62,8 @@ export function ThreadsView({
 }: {
   threads: ThreadSummary[];
   repos: RepoFilterItem[];
+  jobs?: readonly SnapshotJob[];
+  nowMs?: number;
   selectedId: string | null;
   onSelect: (id: string) => void;
   query: string;
@@ -80,6 +87,25 @@ export function ThreadsView({
   const [loadingArtifact, setLoadingArtifact] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+
+  const jobMap = useMemo(() => new Map((jobs ?? []).map((j) => [j.job_id, j])), [jobs]);
+  const knownJobIds = useMemo(() => (jobs ? new Set(jobs.map((j) => j.job_id)) : undefined), [jobs]);
+  const knownArtifactIds = useMemo(
+    () => (detail ? new Set(detail.artifacts.map((a) => a.artifact_id)) : undefined),
+    [detail],
+  );
+  const maxSeq = useMemo(
+    () => (detail ? detail.messages.reduce((m, msg) => Math.max(m, msg.seq), 0) : undefined),
+    [detail],
+  );
+  const detailStuckMin = useMemo(() => {
+    if (!detail) return null;
+    const linked = detail.job_id ? jobMap.get(detail.job_id) : undefined;
+    if (linked) {
+      return getStuckMinutes(linked.state, linked.updated_at || linked.created_at, nowMs);
+    }
+    return getStuckMinutes(detail.exec_state, detail.updated_at, nowMs);
+  }, [detail, jobMap, nowMs]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -420,6 +446,7 @@ export function ThreadsView({
                       {t("execPrefix")}: {t.state(detail.exec_state)}
                     </Badge>
                   )}
+                  {detailStuckMin !== null && <Badge tone="err">{t.stuck(detailStuckMin)}</Badge>}
                 </div>
                 {detail.goal && (
                   <p className="wrap-anywhere mt-1.5 text-[13.5px] leading-relaxed text-[var(--ink-secondary)]">
@@ -658,9 +685,15 @@ export function ThreadsView({
                             <span className="wrap-anywhere text-[13.5px] font-semibold text-[var(--ink-primary)]">
                               {dec.question}
                             </span>
-                            <Badge tone={stateTone(dec.status)} title={dec.status}>
-                              {t.state(dec.status)}
-                            </Badge>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <EvidenceBadge
+                                check={checkDecisionEvidence(dec, { knownJobIds, knownArtifactIds, maxSeq })}
+                                t={t}
+                              />
+                              <Badge tone={stateTone(dec.status)} title={dec.status}>
+                                {t.state(dec.status)}
+                              </Badge>
+                            </div>
                           </div>
                           {dec.decision && (
                             <div className="wrap-anywhere text-[13px] text-[var(--ink-secondary)]">
@@ -703,15 +736,24 @@ export function ThreadsView({
                           {rev.summary && (
                             <p className="wrap-anywhere text-[13px] leading-relaxed text-[var(--ink-secondary)]">{rev.summary}</p>
                           )}
-                          {rev.blocking_findings.length > 0 && (
-                            <ul className="space-y-1 text-[13px] text-[var(--err-ink)]">
-                              {rev.blocking_findings.map((f, idx) => (
-                                <li key={idx} className="wrap-anywhere">
-                                  • {f}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
+                          {rev.blocking_findings.length > 0 && (() => {
+                            const revPaths = jobMap.get(rev.job_id)?.touched_files;
+                            const revCtx = { knownJobIds, knownArtifactIds, maxSeq, knownPaths: revPaths };
+                            return (
+                              <ul className="space-y-1 text-[13px] text-[var(--err-ink)]">
+                                {rev.blocking_findings.map((f, idx) => (
+                                  <li key={idx} className="wrap-anywhere flex flex-wrap items-start gap-1.5">
+                                    <span className="min-w-0 flex-1">• {f}</span>
+                                    <EvidenceBadge
+                                      check={checkFindingEvidence(f, revCtx)}
+                                      t={t}
+                                      className="mt-0.5 px-1.5 py-0 text-[10px]"
+                                    />
+                                  </li>
+                                ))}
+                              </ul>
+                            );
+                          })()}
                         </div>
                       ))}
                     </>

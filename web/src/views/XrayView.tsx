@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,14 +9,18 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api } from "../api";
+import { getStuckMinutes } from "../attention";
 import { Badge, stateTone } from "../components/Badge";
 import { DiffViewer } from "../components/DiffViewer";
+import { EvidenceBadge } from "../components/EvidenceBadge";
 import { ModalDialog } from "../components/ModalDialog";
+import { checkFindingEvidence } from "../evidence";
 import { shortTime, type Translator } from "../i18n";
 import type { JobXrayResponse, SnapshotJob } from "../types";
 
 export function XrayView({
   jobs,
+  nowMs,
   selectedJobId,
   onSelectJob,
   onRefresh,
@@ -24,6 +28,7 @@ export function XrayView({
   t,
 }: {
   jobs: SnapshotJob[];
+  nowMs?: number;
   selectedJobId: string | null;
   onSelectJob: (id: string) => void;
   onRefresh: () => void;
@@ -71,6 +76,11 @@ export function XrayView({
 
   const activeFile = xray?.files.find((f) => f.path === selectedFile) ?? xray?.files[0] ?? null;
   const overlapEntries = Object.entries(xray?.overlaps ?? {});
+  const knownJobIds = useMemo(() => new Set(jobs.map((j) => j.job_id)), [jobs]);
+  const xrayEvidenceCtx = useMemo(
+    () => ({ knownJobIds, knownPaths: xray ? xray.files.map((f) => f.path) : undefined }),
+    [knownJobIds, xray],
+  );
 
   const handleConfirmAction = async () => {
     if (!selectedJobId || !confirmKind) return;
@@ -118,9 +128,19 @@ export function XrayView({
                   >
                     {job.job_id}
                   </span>
-                  <Badge tone={stateTone(job.state)} title={job.state}>
-                    {t.state(job.state)}
-                  </Badge>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {(() => {
+                      const sm = getStuckMinutes(job.state, job.updated_at || job.created_at, nowMs);
+                      return sm !== null ? (
+                        <Badge tone="err" className="px-1.5 py-0 text-[10px]">
+                          {t.stuck(sm)}
+                        </Badge>
+                      ) : null;
+                    })()}
+                    <Badge tone={stateTone(job.state)} title={job.state}>
+                      {t.state(job.state)}
+                    </Badge>
+                  </div>
                 </div>
                 {job.task && (
                   <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-secondary)]">{job.task}</p>
@@ -234,10 +254,15 @@ export function XrayView({
                   {xray.reviews.blocking.length > 0 && (
                     <div>
                       <div className="text-[11px] font-semibold text-[var(--err-ink)]">{t("blockingFindings")}</div>
-                      <ul className="mt-1 space-y-0.5 text-[var(--err-ink)]">
+                      <ul className="mt-1 space-y-1 text-[var(--err-ink)]">
                         {xray.reviews.blocking.map((item, i) => (
-                          <li key={i} className="wrap-anywhere">
-                            • {item}
+                          <li key={i} className="wrap-anywhere flex flex-wrap items-start gap-1.5">
+                            <span className="min-w-0 flex-1">• {item}</span>
+                            <EvidenceBadge
+                              check={checkFindingEvidence(item, xrayEvidenceCtx)}
+                              t={t}
+                              className="mt-0.5 px-1.5 py-0 text-[10px]"
+                            />
                           </li>
                         ))}
                       </ul>
@@ -248,10 +273,15 @@ export function XrayView({
                       <div className="text-[11px] font-semibold text-[var(--ink-secondary)]">
                         {t("advisoryFindings")}
                       </div>
-                      <ul className="mt-1 space-y-0.5 text-[var(--ink-secondary)]">
+                      <ul className="mt-1 space-y-1 text-[var(--ink-secondary)]">
                         {xray.reviews.advisory.map((item, i) => (
-                          <li key={i} className="wrap-anywhere">
-                            • {item}
+                          <li key={i} className="wrap-anywhere flex flex-wrap items-start gap-1.5">
+                            <span className="min-w-0 flex-1">• {item}</span>
+                            <EvidenceBadge
+                              check={checkFindingEvidence(item, xrayEvidenceCtx)}
+                              t={t}
+                              className="mt-0.5 px-1.5 py-0 text-[10px]"
+                            />
                           </li>
                         ))}
                       </ul>

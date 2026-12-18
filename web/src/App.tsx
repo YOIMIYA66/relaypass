@@ -17,6 +17,8 @@ import {
   X,
 } from "lucide-react";
 import { api, bootstrapSession } from "./api";
+import { buildAttentionItems, isActiveJobState, type AttentionItem } from "./attention";
+import { AttentionStrip } from "./components/AttentionStrip";
 import { Badge } from "./components/Badge";
 import { BrandLogo } from "./components/BrandLogo";
 import { CommandPalette } from "./components/CommandPalette";
@@ -78,7 +80,15 @@ export function App() {
 
   const [inboxStatus, setInboxStatus] = useState<"pending" | "resolved" | "all">("pending");
   const [inboxTickets, setInboxTickets] = useState<InboxTicket[]>([]);
+  const [pendingTickets, setPendingTickets] = useState<InboxTicket[]>([]);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [pendingInboxCount, setPendingInboxCount] = useState(0);
+  const [staleSources, setStaleSources] = useState<{ core: string | null; threads: string | null; inbox: string | null }>({
+    core: null,
+    threads: null,
+    inbox: null,
+  });
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [jobs, setJobs] = useState<SnapshotJob[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
@@ -221,19 +231,31 @@ export function App() {
     };
   }, [ready]);
 
-  // Load snapshot & tunnel status
+  // Load snapshot & tunnel status (keep last-good data on transient errors)
   const loadCore = useCallback(async () => {
     if (!ready) return;
-    try {
-      const [snap, tun] = await Promise.all([api.snapshot(), api.tunnel()]);
+    const [snapRes, tunRes] = await Promise.allSettled([api.snapshot(), api.tunnel()]);
+    if (snapRes.status === "fulfilled") {
+      const snap = snapRes.value;
       setJobs(snap.jobs);
+      setPendingTickets(snap.inbox);
       setPendingInboxCount(snap.inbox.length);
-      setTunnel(tun);
+      setStaleSources((prev) => (prev.core ? { ...prev, core: null } : prev));
       setSelectedJobId((prev) =>
         prev && snap.jobs.some((j) => j.job_id === prev) ? prev : (snap.jobs[0]?.job_id ?? null),
       );
-    } catch (err) {
-      notify((err as Error).message, true);
+    } else {
+      const msg = snapRes.reason instanceof Error ? snapRes.reason.message : String(snapRes.reason);
+      setStaleSources((prev) => ({ ...prev, core: msg }));
+      notify(msg, true);
+    }
+    if (tunRes.status === "fulfilled") {
+      setTunnel(tunRes.value);
+    } else {
+      const msg = tunRes.reason instanceof Error ? tunRes.reason.message : String(tunRes.reason);
+      if (snapRes.status === "fulfilled") {
+        notify(msg, true);
+      }
     }
   }, [ready, notify]);
 
@@ -249,11 +271,14 @@ export function App() {
       });
       setThreads(res.threads);
       setRepos(res.repos);
+      setStaleSources((prev) => (prev.threads ? { ...prev, threads: null } : prev));
       setSelectedThreadId((prev) =>
         prev && res.threads.some((th) => th.thread_id === prev) ? prev : (res.threads[0]?.thread_id ?? null),
       );
     } catch (err) {
-      notify((err as Error).message, true);
+      const msg = (err as Error).message;
+      setStaleSources((prev) => ({ ...prev, threads: msg }));
+      notify(msg, true);
     }
   }, [ready, threadQuery, threadCwd, threadState, includeArchived, notify]);
 
@@ -262,10 +287,50 @@ export function App() {
     try {
       const res = await api.inbox(inboxStatus);
       setInboxTickets(res.inbox);
+      setStaleSources((prev) => (prev.inbox ? { ...prev, inbox: null } : prev));
     } catch (err) {
-      notify((err as Error).message, true);
+      const msg = (err as Error).message;
+      setStaleSources((prev) => ({ ...prev, inbox: msg }));
+      notify(msg, true);
     }
   }, [ready, inboxStatus, notify]);
+
+  // Refresh clock every 30s only while an active job is running so stuck badges stay live
+  const hasActiveJobs = useMemo(() => jobs.some((j) => isActiveJobState(j.state)), [jobs]);
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [hasActiveJobs]);
+
+  const knownJobIds = useMemo(() => new Set(jobs.map((j) => j.job_id)), [jobs]);
+  const attention = useMemo(
+    () => buildAttentionItems({ tickets: pendingTickets, jobs, threads, nowMs }),
+    [pendingTickets, jobs, threads, nowMs],
+  );
+  const staleReason = staleSources.core || staleSources.threads || staleSources.inbox;
+  const isStale = Boolean(staleReason);
+
+  const handleAttentionSelect = useCallback(
+    (item: AttentionItem) => {
+      if (item.target.view === "inbox") {
+        if (inboxStatus !== "pending") {
+          setInboxTickets(pendingTickets);
+          setInboxStatus("pending");
+        }
+        setSelectedTicketId(item.target.ticketId);
+        setView("inbox");
+      } else if (item.target.view === "xray") {
+        setSelectedJobId(item.target.jobId);
+        setView("xray");
+      } else {
+        setSelectedThreadId(item.target.threadId);
+        setView("threads");
+      }
+    },
+    [inboxStatus, pendingTickets],
+  );
 
   useEffect(() => {
     loadCore();
@@ -460,6 +525,11 @@ export function App() {
               {sseConnected ? <span className="live-dot" aria-hidden="true" /> : <Radio className="h-2.5 w-2.5" />}
               {sseConnected ? t("sseLive") : t("sseOffline")}
             </Badge>
+            {isStale && (
+              <Badge tone="warn" title={`${t("staleHint")} (${staleReason})`}>
+                {t("staleBadge")}
+              </Badge>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -509,6 +579,8 @@ export function App() {
           </div>
         </header>
 
+        <AttentionStrip items={attention.items} total={attention.total} onSelect={handleAttentionSelect} t={t} />
+
         {/* Active View Surface */}
         <main className="min-h-0 flex-1">
           <div key={view} className="view-enter h-full min-h-0">
@@ -516,6 +588,8 @@ export function App() {
               <ThreadsView
                 threads={threads}
                 repos={repos}
+                jobs={jobs}
+                nowMs={nowMs}
                 selectedId={selectedThreadId}
                 onSelect={setSelectedThreadId}
                 query={threadQuery}
@@ -540,6 +614,9 @@ export function App() {
                 statusFilter={inboxStatus}
                 onStatusFilterChange={setInboxStatus}
                 tickets={inboxTickets}
+                selectedTicketId={selectedTicketId}
+                onSelectTicket={setSelectedTicketId}
+                knownJobIds={knownJobIds}
                 onJumpThread={(tid) => {
                   setSelectedThreadId(tid);
                   setView("threads");
@@ -556,6 +633,7 @@ export function App() {
             {view === "xray" && (
               <XrayView
                 jobs={jobs}
+                nowMs={nowMs}
                 selectedJobId={selectedJobId}
                 onSelectJob={setSelectedJobId}
                 onRefresh={refreshAll}
