@@ -137,6 +137,37 @@ class WorkbenchTelemetryTests(unittest.TestCase):
             "GATE_PASSED", "FAIL", "VERIFY_FAILED", "VERIFY_PASSED", "UNKNOWN",
         ])
 
+    def test_parallel_reviewers_share_review_group(self) -> None:
+        self._job("parallel-review", rounds=[
+            {"kind": "worker", "round_index": 1, "timestamp": "2000-01-01T00:00:00+00:00",
+             "gate": {"passed": True}},
+            {"kind": "reviewer", "round_index": 2, "timestamp": "2000-01-01T00:01:00+00:00",
+             "verdict": "PASS"},
+            {"kind": "reviewer", "round_index": 3, "timestamp": "2000-01-01T00:02:00+00:00",
+             "verdict": "PASS"},
+        ])
+        stages = build_job_lineage(self.store, self.hub, "parallel-review")["timeline"]
+        self.assertEqual([row["kind"] for row in stages], ["worker", "reviewer", "reviewer"])
+        self.assertIsNone(stages[0]["review_group"])
+        self.assertIsNotNone(stages[1]["review_group"])
+        self.assertEqual(stages[1]["review_group"], stages[2]["review_group"])
+
+    def test_fix_starts_new_review_group(self) -> None:
+        self._job("fix-group", rounds=[
+            {"kind": "worker", "round_index": 1, "timestamp": "2000-01-01T00:00:00+00:00",
+             "gate": {"passed": True}},
+            {"kind": "reviewer", "round_index": 2, "timestamp": "2000-01-01T00:01:00+00:00",
+             "verdict": "PASS"},
+            {"kind": "fix", "round_index": 3, "timestamp": "2000-01-01T00:02:00+00:00",
+             "gate": {"passed": True}},
+            {"kind": "reviewer", "round_index": 4, "timestamp": "2000-01-01T00:03:00+00:00",
+             "verdict": "PASS"},
+        ])
+        stages = build_job_lineage(self.store, self.hub, "fix-group")["timeline"]
+        self.assertEqual([row["kind"] for row in stages], ["worker", "reviewer", "fix", "rereview"])
+        self.assertIsNone(stages[2]["review_group"])
+        self.assertEqual(stages[3]["review_group"], stages[1]["review_group"] + 1)
+
     def test_empty_telemetry_does_not_convert_unrecorded_metrics_to_zero(self) -> None:
         result = build_ui_telemetry(self.store)
         self.assertEqual(result["window_days"], 30)

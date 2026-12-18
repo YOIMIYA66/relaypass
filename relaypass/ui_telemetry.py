@@ -107,7 +107,8 @@ def _verify_text(verify: dict[str, Any], bounds: _Bounds) -> str:
 
 
 def _stage(
-    row: dict[str, Any], kind: str, bounds: _Bounds, index: int | None = None
+    row: dict[str, Any], kind: str, bounds: _Bounds, index: int | None = None,
+    review_group: int | None = None,
 ) -> dict[str, Any]:
     gate = _mapping(row.get("gate"))
     parsed = _mapping(row.get("parsed"))
@@ -132,7 +133,7 @@ def _stage(
         summary = row.get("decision") or row.get("question")
     blocking, advisory = _findings({**parsed, **row}, bounds)
     return {
-        "round": index, "kind": kind, "timestamp": bounds.text(stamp, 64),
+        "round": index, "kind": kind, "review_group": review_group, "timestamp": bounds.text(stamp, 64),
         "backend": bounds.text(row.get("backend"), 128), "model": bounds.text(row.get("model"), 160),
         "duration_ms": _number(row.get("duration_ms")), "status": status or "UNKNOWN",
         "resumed_session": resumed or warm, "warm_rereview": warm,
@@ -148,6 +149,8 @@ def _round_stages(
     stages: list[dict[str, Any]] = []
     previous = _mapping(job.get("last_review"))
     workers = reviews = rework = 0
+    wave_id = 0
+    saw_fix_since_review = False
     start = max(0, len(rounds) - _ROUNDS)
     if start:
         bounds.truncated = True
@@ -156,26 +159,33 @@ def _round_stages(
         index = row.get("round_index")
         if type(index) is not int or not 1 <= index < 2**53:
             index = position
+        group: int | None = None
         if role in _WORK:
             is_fix = workers > 0 or role == "fix"
             rework += int(is_fix)
             workers += 1
+            wave_id += 1
+            saw_fix_since_review = is_fix
             kind = "fix" if is_fix else "worker"
         elif role in _REVIEW:
             # The runner records resume on last_review, not on every persisted round.
             if previous.get("source") != "external" and previous.get("round_index") == index:
                 row = {**previous, **row}
             warm = any(row.get(key) is True for key in ("resumed", "warm_rereview", "resumed_session"))
-            kind = "rereview" if reviews or warm or role in ("rereview", "re-review") else "reviewer"
+            rereview = warm or role in ("rereview", "re-review") or (reviews > 0 and saw_fix_since_review)
+            kind = "rereview" if rereview else "reviewer"
             reviews += 1
+            saw_fix_since_review = False
+            group = wave_id or 1
         elif role == "review_clarify":
             kind = "reviewer"  # Trailer clarification is not another fix/re-review cycle.
+            group = wave_id or 1
         elif role == "verify":
             kind = "verify"
         else:
             kind = "unknown"
         if position > start:
-            stages.append(_stage(row, kind, bounds, index))
+            stages.append(_stage(row, kind, bounds, index, group))
     latest = _mapping(job.get("last_verify"))
     if latest and not any(stage["verify_passed"] is not None for stage in stages):
         # Only a job-level snapshot may exist; do not attribute it to a guessed worker.

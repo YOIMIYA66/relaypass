@@ -236,6 +236,7 @@ export interface JobXrayResponse {
 export interface LineageStage {
   round: number | null;
   kind: string;
+  review_group?: number | null;
   timestamp: string;
   backend: string;
   model: string;

@@ -1,9 +1,101 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Flame, GitBranch, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import { Badge, stateTone } from "../components/Badge";
+import { LineageDag } from "../components/LineageDag";
 import { formatDuration, shortTime, type Translator } from "../i18n";
-import type { JobLineageResponse, SnapshotJob } from "../types";
+import { groupLineageWaves } from "../lineage";
+import type { JobLineageResponse, LineageStage, SnapshotJob } from "../types";
+
+function StageCard({
+  stage,
+  t,
+  id,
+  marker = true,
+}: {
+  stage: LineageStage;
+  t: Translator;
+  id?: string;
+  marker?: boolean;
+}) {
+  return (
+    <article id={id} className="acrylic-inset acrylic-card-hover relative rounded-2xl p-4">
+      {marker && (
+        <span className="absolute -left-[18px] top-4 h-2.5 w-2.5 rounded-full border-2 border-[var(--acrylic-strong)] bg-[var(--accent)]" />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone={stateTone(stage.kind)} title={stage.kind}>
+            {t.tag(stage.kind)}
+            {stage.round !== null ? ` #${stage.round}` : ""}
+          </Badge>
+          <Badge tone={stateTone(stage.status)} title={stage.status}>
+            {t.state(stage.status)}
+          </Badge>
+          {stage.warm_rereview && (
+            <Badge tone="accent">
+              <Flame className="h-2.5 w-2.5" />
+              {t("warmRereview")}
+            </Badge>
+          )}
+          {stage.resumed_session && !stage.warm_rereview && (
+            <Badge tone="neutral">
+              <RefreshCw className="h-2.5 w-2.5" />
+              {t("resumedSession")}
+            </Badge>
+          )}
+          {stage.backend && (
+            <span className="font-mono-code text-[11px] text-[var(--ink-secondary)]">
+              {stage.backend}
+              {stage.model ? ` / ${stage.model}` : ""}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+          {stage.duration_ms !== null && <span>{formatDuration(stage.duration_ms, t.locale)}</span>}
+          <span>{shortTime(stage.timestamp)}</span>
+        </div>
+      </div>
+      {stage.summary && (
+        <p className="wrap-anywhere mt-2 text-[13.5px] leading-[1.65] text-[var(--ink-primary)]">
+          {stage.summary}
+        </p>
+      )}
+      {stage.verification && (
+        <div className="wrap-anywhere mt-1.5 text-xs text-[var(--ink-secondary)]">
+          {t("verifyPrefix")}: {stage.verification}
+        </div>
+      )}
+      {stage.gate_violations.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-[13px] text-[var(--err-ink)]">
+          {stage.gate_violations.map((v, i) => (
+            <li key={i} className="wrap-anywhere">
+              • {v}
+            </li>
+          ))}
+        </ul>
+      )}
+      {stage.blocking.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-[13px] text-[var(--err-ink)]">
+          {stage.blocking.map((b, i) => (
+            <li key={i} className="wrap-anywhere">
+              • [{t("blockingTag")}] {b}
+            </li>
+          ))}
+        </ul>
+      )}
+      {stage.advisory.length > 0 && (
+        <ul className="mt-1.5 space-y-0.5 text-xs text-[var(--ink-muted)]">
+          {stage.advisory.map((a, i) => (
+            <li key={i} className="wrap-anywhere">
+              • {a}
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
 
 export function LineageView({
   jobs,
@@ -52,6 +144,8 @@ export function LineageView({
 
   const firstPassLabel = (v: boolean | null) =>
     v === true ? t("yes") : v === false ? t("no") : t("unknown");
+
+  const waves = useMemo(() => groupLineageWaves(lineage?.timeline ?? []), [lineage]);
 
   return (
     <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[308px_minmax(0,1fr)]">
@@ -158,82 +252,27 @@ export function LineageView({
               </div>
             )}
 
+            <LineageDag waves={waves} t={t} />
+
             <div className="relative space-y-3 pl-5 before:absolute before:bottom-2 before:left-2 before:top-2 before:w-px before:bg-[var(--border-strong)]">
-              {lineage.timeline.map((stage, idx) => (
-                <article key={idx} className="acrylic-inset acrylic-card-hover relative rounded-2xl p-4">
-                  <span className="absolute -left-[18px] top-4 h-2.5 w-2.5 rounded-full border-2 border-[var(--acrylic-strong)] bg-[var(--accent)]" />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone={stateTone(stage.kind)} title={stage.kind}>
-                        {t.tag(stage.kind)}
-                        {stage.round !== null ? ` #${stage.round}` : ""}
-                      </Badge>
-                      <Badge tone={stateTone(stage.status)} title={stage.status}>
-                        {t.state(stage.status)}
-                      </Badge>
-                      {stage.warm_rereview && (
-                        <Badge tone="accent">
-                          <Flame className="h-2.5 w-2.5" />
-                          {t("warmRereview")}
-                        </Badge>
-                      )}
-                      {stage.resumed_session && !stage.warm_rereview && (
-                        <Badge tone="neutral">
-                          <RefreshCw className="h-2.5 w-2.5" />
-                          {t("resumedSession")}
-                        </Badge>
-                      )}
-                      {stage.backend && (
-                        <span className="font-mono-code text-[11px] text-[var(--ink-secondary)]">
-                          {stage.backend}
-                          {stage.model ? ` / ${stage.model}` : ""}
-                        </span>
-                      )}
+              {waves.map((wave) =>
+                wave.kind === "single" ? (
+                  <StageCard key={wave.id} id={wave.id} stage={wave.stage} t={t} />
+                ) : (
+                  <div key={wave.id} id={wave.id} className="relative space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                      <GitBranch className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+                      <span>{t("lineageParallelReview")}</span>
+                      <Badge tone="accent">×{wave.stages.length}</Badge>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
-                      {stage.duration_ms !== null && <span>{formatDuration(stage.duration_ms, t.locale)}</span>}
-                      <span>{shortTime(stage.timestamp)}</span>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {wave.stages.map((stage, idx) => (
+                        <StageCard key={idx} stage={stage} t={t} marker={false} />
+                      ))}
                     </div>
                   </div>
-                  {stage.summary && (
-                    <p className="wrap-anywhere mt-2 text-[13.5px] leading-[1.65] text-[var(--ink-primary)]">
-                      {stage.summary}
-                    </p>
-                  )}
-                  {stage.verification && (
-                    <div className="wrap-anywhere mt-1.5 text-xs text-[var(--ink-secondary)]">
-                      {t("verifyPrefix")}: {stage.verification}
-                    </div>
-                  )}
-                  {stage.gate_violations.length > 0 && (
-                    <ul className="mt-2 space-y-0.5 text-[13px] text-[var(--err-ink)]">
-                      {stage.gate_violations.map((v, i) => (
-                        <li key={i} className="wrap-anywhere">
-                          • {v}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {stage.blocking.length > 0 && (
-                    <ul className="mt-2 space-y-0.5 text-[13px] text-[var(--err-ink)]">
-                      {stage.blocking.map((b, i) => (
-                        <li key={i} className="wrap-anywhere">
-                          • [{t("blockingTag")}] {b}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {stage.advisory.length > 0 && (
-                    <ul className="mt-1.5 space-y-0.5 text-xs text-[var(--ink-muted)]">
-                      {stage.advisory.map((a, i) => (
-                        <li key={i} className="wrap-anywhere">
-                          • {a}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </article>
-              ))}
+                ),
+              )}
             </div>
           </div>
         )}
