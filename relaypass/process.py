@@ -556,7 +556,12 @@ def file_lock(lock_path: Path, *, timeout: float = 15.0, stale_after: float = 30
     while True:
         with _guard_lock(guard_path, deadline=deadline):
             if not lock_path.exists() or _try_evict_stale(lock_path, stale_after):
-                meta = json.dumps({"pid": os.getpid(), "created": time.time(), "token": token}).encode("utf-8")
+                pid = os.getpid()
+                payload: dict[str, Any] = {"pid": pid, "created": time.time(), "token": token}
+                born = get_process_born(pid)
+                if born is not None:
+                    payload["born"] = born
+                meta = json.dumps(payload).encode("utf-8")
                 try:
                     fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 except FileExistsError:
@@ -595,7 +600,13 @@ def _try_evict_stale(lock_path: Path, stale_after: float) -> bool:
         info = json.loads(raw)
         pid = info.get("pid")
         created = float(info.get("created", 0))
-        stale = (isinstance(pid, int) and not pid_alive(pid)) or (time.time() - created > stale_after)
+        born = info.get("born")
+        stale = time.time() - created > stale_after
+        if not stale and isinstance(pid, int) and not isinstance(pid, bool):
+            if not pid_alive(pid):
+                stale = True
+            elif born is not None and not same_born(born, get_process_born(pid)):
+                stale = True
     except (ValueError, TypeError):
         # Partially written or unreadable: only evict if older than 5 seconds.
         try:

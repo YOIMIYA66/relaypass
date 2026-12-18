@@ -84,6 +84,43 @@ def test_try_evict_stale_claims_atomically_and_spares_fresh_locks(tmp_path: Path
     assert _try_evict_stale(lock, 300.0) is True
 
 
+def test_file_lock_evicts_reused_pid_with_mismatched_born_even_when_stale_after_inf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import math
+    from relaypass import process as process_mod
+
+    lock = tmp_path / "supervisor.lock"
+    monkeypatch.setattr(process_mod, "get_process_born", lambda pid: 1000 if pid == os.getpid() else 2000)
+    monkeypatch.setattr(process_mod, "pid_alive", lambda pid: True)
+
+    with file_lock(lock, timeout=1.0, stale_after=math.inf):
+        meta = json.loads(lock.read_text(encoding="utf-8"))
+        assert meta["pid"] == os.getpid()
+        assert meta["born"] == 1000
+
+    # Same live PID, matching born -> must NOT be evicted even with stale_after=inf.
+    lock.write_text(json.dumps({"pid": 1692, "created": time.time(), "token": "t1", "born": 2000}), encoding="utf-8")
+    assert _try_evict_stale(lock, math.inf) is False
+    assert lock.exists()
+
+    # Same live PID reused by a newer process (different born) -> evicted.
+    lock.write_text(json.dumps({"pid": 1692, "created": time.time(), "token": "t2", "born": 1500}), encoding="utf-8")
+    assert _try_evict_stale(lock, math.inf) is True
+    assert not lock.exists()
+
+    # Same live PID reused by an inaccessible/system process (born returns None) -> evicted.
+    monkeypatch.setattr(process_mod, "get_process_born", lambda _pid: None)
+    lock.write_text(json.dumps({"pid": 1692, "created": time.time(), "token": "t3", "born": 1500}), encoding="utf-8")
+    assert _try_evict_stale(lock, math.inf) is True
+    assert not lock.exists()
+
+    # Legacy lock without born stays protected while PID is alive and within stale_after.
+    lock.write_text(json.dumps({"pid": 1692, "created": time.time(), "token": "t4"}), encoding="utf-8")
+    assert _try_evict_stale(lock, math.inf) is False
+    lock.unlink()
+
+
 def test_file_lock_thread_race_mutual_exclusion_and_stale_contention(tmp_path: Path):
     import threading
 
