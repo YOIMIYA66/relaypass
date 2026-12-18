@@ -40,6 +40,24 @@ export interface ThreadSummary {
   pending_approvals: number;
 }
 
+export interface ThreadPruneItem {
+  thread_id: string;
+  title: string;
+  state: string;
+  cwd: string | null;
+  updated_at: string;
+}
+
+export interface ThreadPruneResult {
+  ok: boolean;
+  dry_run: boolean;
+  older_than_days: number;
+  close: boolean;
+  cutoff: string;
+  count: number;
+  threads: ThreadPruneItem[];
+}
+
 export interface HubMessage {
   message_id: string;
   seq: number;

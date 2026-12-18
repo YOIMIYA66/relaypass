@@ -225,3 +225,68 @@ def test_do_not_follow_linked_database(hub: HubStore, tmp_path: Path) -> None:
     with pytest.raises(RelayError) as exc:
         HubStore(linked)
     assert exc.value.code == "unsafe_path"
+
+
+def test_thread_close_archive_and_prune(hub: HubStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    def age(tid: str, days: int) -> None:
+        stamp = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="microseconds")
+        with hub._connect(write=True) as conn:
+            conn.execute("UPDATE threads SET updated_at=? WHERE thread_id=?", (stamp, tid))
+
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    stale = hub.create_thread(title="stale", cwd=str(repo_a))["thread_id"]
+    stale_b = hub.create_thread(title="stale-b", cwd=str(repo_b))["thread_id"]
+    fresh = hub.create_thread(title="fresh", cwd=str(repo_a))["thread_id"]
+    wait_dec = hub.create_thread(title="wait-dec", cwd=str(repo_a))["thread_id"]
+    hub.request_decision(wait_dec, question="q?", requested_by="tester")
+    wait_app = hub.create_thread(title="wait-app", cwd=str(repo_a))["thread_id"]
+    hub.request_approval(thread_id=wait_app, action="apply", summary="s", payload={})
+    active_job = hub.create_thread(title="active-job", cwd=str(repo_a), job_id="job-live")["thread_id"]
+    bad_ts = hub.create_thread(title="bad-ts", cwd=str(repo_a))["thread_id"]
+    for tid in (stale, stale_b, wait_dec, wait_app, active_job):
+        age(tid, 10)
+    age(fresh, 1)
+    with hub._connect(write=True) as conn:
+        conn.execute("UPDATE threads SET updated_at=? WHERE thread_id=?", ("not-a-timestamp", bad_ts))
+
+    preview = hub.prune_threads(older_than_days=7, cwd=str(repo_a), dry_run=True, exclude_job_ids={"job-live"})
+    assert preview["dry_run"] is True and preview["count"] == 1
+    assert [t["thread_id"] for t in preview["threads"]] == [stale]
+    assert hub.get_thread(stale)["archived"] is False and hub.get_thread(stale)["state"] == "open"
+
+    kept = hub.prune_threads(older_than_days=7, cwd=str(repo_a), close=False, dry_run=False, exclude_job_ids={"job-live"})
+    assert kept["count"] == 1
+    assert hub.get_thread(stale)["archived"] is True and hub.get_thread(stale)["state"] == "open"
+    assert hub.get_thread(wait_dec)["archived"] is False
+    assert hub.get_thread(wait_app)["archived"] is False
+    assert hub.get_thread(active_job)["archived"] is False
+    assert hub.get_thread(fresh)["archived"] is False
+    assert hub.get_thread(bad_ts)["archived"] is False
+
+    for bad_kwargs in (
+        {"older_than_days": 0},
+        {"older_than_days": True},
+        {"older_than_days": 3651},
+        {"close": "yes"},
+        {"dry_run": 1},
+    ):
+        with pytest.raises(RelayError):
+            hub.prune_threads(**bad_kwargs)  # type: ignore[arg-type]
+
+    def cli(*tokens: str) -> dict[str, object]:
+        assert main(["hub", *tokens, "--state-dir", str(hub.root)]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    dry = cli("thread-prune", "--older-than-days", "7", "--cwd", str(repo_b), "--dry-run")
+    assert dry["count"] == 1
+    done = cli("thread-prune", "--older-than-days", "7", "--cwd", str(repo_b))
+    assert done["count"] == 1
+    assert hub.get_thread(stale_b)["archived"] is True and hub.get_thread(stale_b)["state"] == "closed"
+
+    one_click = cli("thread-close", fresh, "--archive")
+    assert one_click["state"] == "closed" and one_click["archived"] is True

@@ -282,6 +282,40 @@ def thread_action(hub: HubStore, ident: str, verb: str, body: dict[str, Any]) ->
         row = hub.update_thread(ident, archived=body["archived"], actor="local_user")
     elif verb == "state" and body.get("state") in ("open", "closed"):
         row = hub.update_thread(ident, state=body["state"], actor="local_user")
+    elif verb == "close-archive" and not body:
+        row = hub.update_thread(ident, state="closed", archived=True, actor="local_user")
     else:
         raise RelayError("invalid_args", "Expected an archive boolean or an open/closed state.")
     return _project(row, ("thread_id", "state", "archived", "archived_at", "updated_at"))
+
+
+_PRUNE_FIELDS = frozenset({"older_than_days", "cwd", "dry_run", "close"})
+
+
+def prune_threads_action(store: JobStore, hub: HubStore, body: dict[str, Any]) -> dict[str, Any]:
+    if body.keys() - _PRUNE_FIELDS:
+        raise RelayError("invalid_args", "Unexpected prune fields.")
+    days = body.get("older_than_days", 7)
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 3650:
+        raise RelayError("invalid_args", "older_than_days must be an integer between 1 and 3650.")
+    dry_run = body.get("dry_run", False)
+    close = body.get("close", True)
+    if type(dry_run) is not bool or type(close) is not bool:
+        raise RelayError("invalid_args", "dry_run and close must be booleans.")
+    raw_cwd = body.get("cwd")
+    if raw_cwd is not None and not isinstance(raw_cwd, str):
+        raise RelayError("invalid_args", "cwd must be a string.")
+    cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+    try:
+        active_ids = set(store.active_slots())
+    except OSError:
+        active_ids = set()
+    result = hub.prune_threads(
+        older_than_days=days,
+        cwd=cwd,
+        close=close,
+        dry_run=dry_run,
+        actor="local_user",
+        exclude_job_ids=active_ids,
+    )
+    return {key: _safe(value) for key, value in result.items()}

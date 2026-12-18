@@ -7,6 +7,7 @@ import type {
   SnapshotResponse,
   TelemetryResponse,
   ThreadDetail,
+  ThreadPruneResult,
   ThreadSummary,
   TunnelStatus,
 } from "./types";
@@ -128,6 +129,10 @@ export const api = {
     requestJson(`/api/threads/${encodeURIComponent(threadId)}/archive`, { body: { archived } }),
   setThreadState: (threadId: string, state: "open" | "closed") =>
     requestJson(`/api/threads/${encodeURIComponent(threadId)}/state`, { body: { state } }),
+  closeAndArchiveThread: (threadId: string) =>
+    requestJson(`/api/threads/${encodeURIComponent(threadId)}/close-archive`, { body: {} }),
+  pruneThreads: (params: { older_than_days: number; cwd?: string; dry_run?: boolean; close?: boolean }) =>
+    requestJson<ThreadPruneResult>("/api/threads/prune", { body: params }),
   approveTicket: (approvalId: string, note: string) =>
     requestJson(`/api/approvals/${encodeURIComponent(approvalId)}/approve`, { body: { note } }),
   rejectTicket: (approvalId: string, reason: string) =>

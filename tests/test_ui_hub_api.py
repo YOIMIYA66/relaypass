@@ -191,3 +191,32 @@ def test_revision_independent_of_timestamp_resolution(server: _WorkbenchServer) 
         hub.put_artifact(tid, name="note", content="test")
         revisions.add(compute_state_revision(server.store, hub))
         assert len(revisions) == 5
+
+
+def test_close_archive_and_prune_endpoints(server: _WorkbenchServer) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    hub = server.hub
+    t_one = hub.create_thread(title="one")["thread_id"]
+    t_old = hub.create_thread(title="old")["thread_id"]
+    t_busy = hub.create_thread(title="busy", job_id="job-active")["thread_id"]
+    old_stamp = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat(timespec="microseconds")
+    with hub._connect(write=True) as conn:
+        conn.execute("UPDATE threads SET updated_at=? WHERE thread_id IN (?, ?)", (old_stamp, t_old, t_busy))
+
+    res = request(server, f"/api/threads/{t_one}/close-archive", {})
+    assert res["state"] == "closed" and res["archived"] is True
+    request(server, f"/api/threads/{t_one}/close-archive", {"extra": 1}, expected=400)
+
+    request(server, "/api/threads/prune", {"older_than_days": 7}, expected=403, auth=False)
+    request(server, "/api/threads/prune", {"older_than_days": 7, "nope": True}, expected=400)
+    request(server, "/api/threads/prune", {"older_than_days": True}, expected=400)
+
+    with patch.object(server.store, "active_slots", return_value={"job-active": {}}):
+        preview = request(server, "/api/threads/prune", {"older_than_days": 7, "dry_run": True})
+        assert preview["dry_run"] is True and preview["count"] == 1
+        assert preview["threads"][0]["thread_id"] == t_old
+        done = request(server, "/api/threads/prune", {"older_than_days": 7, "dry_run": False})
+        assert done["dry_run"] is False and done["count"] == 1
+    assert hub.get_thread(t_old)["archived"] is True and hub.get_thread(t_old)["state"] == "closed"
+    assert hub.get_thread(t_busy)["archived"] is False

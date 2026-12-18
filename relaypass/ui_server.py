@@ -33,7 +33,7 @@ from .ui_api import (
     build_ui_state,
     compute_state_revision,
 )
-from .ui_hub_api import hub_view, thread_action
+from .ui_hub_api import hub_view, prune_threads_action, thread_action
 from .ui_telemetry import build_job_lineage, build_ui_telemetry
 
 _LOOPBACK = {"127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1", "::1": "::1"}
@@ -51,7 +51,7 @@ _HUB_ROUTES = {"/api/threads": "threads", "/api/inbox": "inbox", "/api/tunnel": 
 _XRAY_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/xray")
 _LINEAGE_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/lineage")
 _ACTION_ROUTE = re.compile(
-    rf"/api/(approvals|decisions|jobs|threads)/({_HUB_ID})/(approve|reject|resolve|apply|revert|archive|state)"
+    rf"/api/(approvals|decisions|jobs|threads)/({_HUB_ID})/(approve|reject|resolve|apply|revert|archive|state|close-archive)"
 )
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -66,6 +66,7 @@ _CSP = (
 _ACTION_FIELDS = {
     ("threads", "archive"): frozenset({"archived"}),
     ("threads", "state"): frozenset({"state"}),
+    ("threads", "close-archive"): frozenset(),
     ("approvals", "approve"): frozenset({"note"}),
     ("approvals", "reject"): frozenset({"reason"}),
     ("decisions", "resolve"): frozenset({"decision", "rationale", "must_preserve"}),
@@ -337,6 +338,16 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self._check_origin(mutation=True)
         self._check_fetch_site()
         self._check_token()
+        if self.path == "/api/threads/prune":
+            body = self._read_json()
+            if not self.app.mutation.acquire(blocking=False):
+                raise _RequestError(409, "action_busy", "Another local workbench action is running.")
+            try:
+                data = prune_threads_action(self.app.store, self.app.hub, body)
+            finally:
+                self.app.mutation.release()
+            self._json(200, data)
+            return
         action = _ACTION_ROUTE.fullmatch(self.path)
         if action is None or (action[1], action[3]) not in _ACTION_FIELDS:
             raise _RequestError(404, "not_found", "Unknown workbench action.")

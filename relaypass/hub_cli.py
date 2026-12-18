@@ -174,6 +174,8 @@ def add_hub_subparsers(
         reader = hub_sub.add_parser(action)
         _attach(reader)
         reader.add_argument("artifact_id" if action == "artifact-get" else "thread_id")
+        if action == "thread-close":
+            reader.add_argument("--archive", action="store_true", help="Also archive the thread so it hides from default lists")
         if action == "thread-archive":
             reader.add_argument("--unarchive", action="store_true")
         if action == "artifact-get":
@@ -184,6 +186,13 @@ def add_hub_subparsers(
     p_threads.add_argument("--state", choices=tuple(sorted(COLLAB_STATES)), default=None)
     p_threads.add_argument("--job-id", dest="job_id", default=None)
     p_threads.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+
+    p_prune = hub_sub.add_parser("thread-prune", help="Soft-archive stale threads with no pending tickets or active jobs")
+    _attach(p_prune)
+    p_prune.add_argument("--older-than-days", type=int, default=7, dest="older_than_days")
+    p_prune.add_argument("--cwd", dest="thread_cwd", default=None)
+    p_prune.add_argument("--keep-state", action="store_true", default=False, dest="keep_state")
+    p_prune.add_argument("--dry-run", action="store_true", default=False, dest="dry_run")
 
     p_approvals = hub_sub.add_parser("approvals", help="List approval tickets")
     _attach(p_approvals)
@@ -276,9 +285,22 @@ def run_hub_command(args: argparse.Namespace, store: JobStore) -> tuple[int, dic
     if hub_cmd == "status":
         return 0, {"ok": True, **hub.summary()}
     if hub_cmd == "thread-close":
-        return 0, hub.update_thread(args.thread_id, state="closed")
+        archived = True if getattr(args, "archive", False) else None
+        return 0, hub.update_thread(args.thread_id, state="closed", archived=archived)
     if hub_cmd == "thread-archive":
         return 0, hub.update_thread(args.thread_id, archived=not args.unarchive)
+    if hub_cmd == "thread-prune":
+        try:
+            active_ids = set(store.active_slots())
+        except OSError:
+            active_ids = set()
+        return 0, hub.prune_threads(
+            older_than_days=getattr(args, "older_than_days", 7),
+            cwd=getattr(args, "thread_cwd", None),
+            close=not getattr(args, "keep_state", False),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            exclude_job_ids=active_ids,
+        )
     if hub_cmd == "artifacts":
         rows = hub.list_artifacts(args.thread_id, limit=args.limit, offset=args.offset)
         return 0, {"artifacts": rows, "count": len(rows)}

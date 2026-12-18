@@ -37,6 +37,10 @@ agent(
     allow_non_git=False,   # permit a non-git working directory
     verify_cmds=(),        # commands that must pass before acceptance
     enforce_verify=False,  # fail the gate when a verify command fails
+    block_secrets=False,   # scan added lines for high-confidence secret patterns
+    max_files_changed=None,# fail the gate if touched files exceed this count
+    max_diff_lines=None,   # fail the gate if added+removed diff lines exceed this count
+    resume_reviewer=None,  # override warm Stage 2 reviewer session resume
 )
 ```
 
@@ -59,6 +63,7 @@ flow(
     event_stream=None,                # text stream receiving NDJSON events
     on_event=None,                    # callback receiving each event dict
     ansi_progress=False,              # single-line ANSI progress instead of NDJSON
+    shared_worktree=False,            # reuse one isolated detached worktree across stages
 )
 ```
 
@@ -72,7 +77,9 @@ the checkpoint and emits the final `flow_completed` event.
 | `run` | `run(spec, prompt, *, stage="", job_id=None, **overrides)` | Starts one gated job. Per-call `overrides` are applied through `spec.with_`. `stage` defaults to the spec role. |
 | `parallel` | `parallel(tasks, *, max_workers=4, stage="parallel")` | Runs independent `(name, spec, prompt)` tasks concurrently; results keep input order. Each task's stage is `f"{stage}:{name}"`. Workers are clamped to the store's `max_concurrent`. |
 | `synthesize` | `synthesize(prompt, *, agents, synthesizer, stage="synthesize", max_workers=4)` | Collects independent read-only votes in parallel (stages `{stage}:vote:voter-N`), then feeds the merged prompt to `synthesizer` (stage `{stage}:final`). Returns `(votes, synthesis)`. |
-| `cycle` | `cycle(worker, prompt, *, reviewer=None, max_fix_rounds=1, stage="cycle", job_id=None, worktree=None)` | Delegates to the runner cycle: gated worker, verification gate, zero-context review (when `reviewer` is given), and bounded rework rounds. |
+| `cycle` | `cycle(worker, prompt, *, reviewer=None, reviewers=(), max_fix_rounds=1, stage="cycle", job_id=None, worktree=None)` | Delegates to the runner cycle: gated worker, verification gate, zero-context review (singular `reviewer` or parallel `reviewers=[...]`), and bounded rework rounds. When multiple reviewers run, blocking `P0`/`P1`/`P2` findings are merged and deduplicated before the fix round. |
+
+In declarative `flow.toml` files (see `docs/schemas/flow-spec.schema.json`), you can also set `shared_worktree = true` under `[flow]` (reusing `<state-dir>/flows/<flow_id>/worktree` across sequential stages and resumes, while keeping parallel writers in the same layer fail-closed unless isolated), pass `{{ worktree_path }}` inside step prompt templates, and mark any step with `require_approval = true` (plus optional `approval_summary`) to pause idempotently in `waiting_approval` backed by `HubStore` until approved locally and resumed via `relaypass flows run --resume`.
 
 Parallel writers are guarded: more than one `worker` task without `worktree=True` raises
 `flow_parallel_worktree_required` **before** any round launches. Give every writer `worktree=True`, or keep a single

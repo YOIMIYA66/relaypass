@@ -174,11 +174,13 @@ relaypass hub artifact-get <artifact-id> --out review.patch
 git apply --check review.patch
 relaypass hub threads --query "release" --cwd . --include-archived
 relaypass hub thread-close <thread-id>
+relaypass hub thread-close <thread-id> --archive
 relaypass hub thread-archive <thread-id>
 relaypass hub thread-archive <thread-id> --unarchive
+relaypass hub thread-prune --older-than-days 7 --dry-run
+relaypass hub thread-prune --older-than-days 7 --cwd . --keep-state
 ```
 
-Closing changes state. Archiving hides the thread from default listings independently of state.
-To resume a closed and archived thread, call `relaypass_thread_update` with `state` set to
+Closing changes state. Archiving hides the thread from default listings independently of state. Use `thread-close --archive` to close and archive in one step, or `thread-prune --older-than-days N` (with `--dry-run` to preview and optional `--keep-state` to preserve current state) to soft-archive stale threads. Pruning automatically skips threads in `waiting_decision` or `waiting_approval`, threads with pending decisions or approvals, threads linked to an active job slot, and malformed timestamps. To resume a closed and archived thread, call `relaypass_thread_update` with `state` set to
 `open` and `archived` set to false. Neither action deletes messages or artifacts. Back up
 the Hub database and the adjacent `hub_artifacts` directory together before upgrading.

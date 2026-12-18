@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
+  ArchiveX,
   Check,
   CheckCircle2,
   Copy,
@@ -27,7 +28,16 @@ import { SegmentedControl } from "../components/SegmentedControl";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { checkDecisionEvidence, checkFindingEvidence } from "../evidence";
 import { formatBytes, shortTime, type Translator } from "../i18n";
-import type { ArtifactPreview, RepoFilterItem, SnapshotJob, ThreadDetail, ThreadSummary } from "../types";
+import type {
+  ArtifactPreview,
+  RepoFilterItem,
+  SnapshotJob,
+  ThreadDetail,
+  ThreadPruneResult,
+  ThreadSummary,
+} from "../types";
+
+const PRUNE_DAY_PRESETS = [1, 3, 7, 14, 30] as const;
 
 const THREAD_STATES = [
   "open",
@@ -87,6 +97,10 @@ export function ThreadsView({
   const [loadingArtifact, setLoadingArtifact] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [pruneOpen, setPruneOpen] = useState(false);
+  const [pruneDays, setPruneDays] = useState<number>(7);
+  const [prunePreview, setPrunePreview] = useState<ThreadPruneResult | null>(null);
+  const [pruneLoading, setPruneLoading] = useState(false);
 
   const jobMap = useMemo(() => new Map((jobs ?? []).map((j) => [j.job_id, j])), [jobs]);
   const knownJobIds = useMemo(() => (jobs ? new Set(jobs.map((j) => j.job_id)) : undefined), [jobs]);
@@ -198,6 +212,71 @@ export function ThreadsView({
     try {
       await api.archiveThread(detail.thread_id, !detail.archived);
       onNotify(t("actionSuccess"));
+      onRefresh();
+    } catch (err) {
+      onNotify((err as Error).message, true);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleCloseAndArchive = async () => {
+    if (!detail) return;
+    setBusyAction(true);
+    try {
+      await api.closeAndArchiveThread(detail.thread_id);
+      onNotify(t("actionSuccess"));
+      onRefresh();
+    } catch (err) {
+      onNotify((err as Error).message, true);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!pruneOpen) {
+      setPrunePreview(null);
+      return;
+    }
+    let alive = true;
+    setPruneLoading(true);
+    api
+      .pruneThreads({
+        older_than_days: pruneDays,
+        cwd: cwdFilter || undefined,
+        dry_run: true,
+        close: true,
+      })
+      .then((res) => {
+        if (alive) setPrunePreview(res);
+      })
+      .catch((err) => {
+        if (alive) {
+          setPrunePreview(null);
+          onNotify((err as Error).message, true);
+        }
+      })
+      .finally(() => {
+        if (alive) setPruneLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [pruneOpen, pruneDays, cwdFilter, threads, onNotify]);
+
+  const handleConfirmPrune = async () => {
+    if (!prunePreview || prunePreview.count === 0) return;
+    setBusyAction(true);
+    try {
+      const res = await api.pruneThreads({
+        older_than_days: pruneDays,
+        cwd: cwdFilter || undefined,
+        dry_run: false,
+        close: true,
+      });
+      onNotify(t.pruneDone(res.count));
+      setPruneOpen(false);
       onRefresh();
     } catch (err) {
       onNotify((err as Error).message, true);
@@ -331,17 +410,93 @@ export function ThreadsView({
                 label={t("showArchived")}
               />
             </div>
-            {hasActiveFilters && (
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={resetFilters}
+                onClick={() => setPruneOpen((v) => !v)}
+                aria-expanded={pruneOpen}
                 className="btn-acrylic inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
               >
-                <RotateCcw className="h-2.5 w-2.5" />
-                {t("resetFilters")}
+                <ArchiveX className="h-2.5 w-2.5" />
+                {t("archiveStale")}
               </button>
-            )}
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="btn-acrylic inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  {t("resetFilters")}
+                </button>
+              )}
+            </div>
           </div>
+          {pruneOpen && (
+            <div className="acrylic-inset mt-1.5 space-y-2 rounded-xl p-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1">
+                {PRUNE_DAY_PRESETS.map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => setPruneDays(days)}
+                    className={`rounded-lg px-2 py-0.5 font-medium transition-colors ${
+                      pruneDays === days
+                        ? "btn-primary"
+                        : "btn-acrylic text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {days}d
+                  </button>
+                ))}
+              </div>
+              <div className="text-[var(--ink-muted)]">{t("archiveStaleHint")}</div>
+              {pruneLoading ? (
+                <div className="text-[var(--ink-secondary)]">{t("archiveStaleChecking")}</div>
+              ) : prunePreview && prunePreview.count > 0 ? (
+                <div className="space-y-1">
+                  <div className="font-medium text-[var(--ink-primary)]">
+                    {t.pruneMatched(prunePreview.count)}
+                  </div>
+                  <ul className="space-y-0.5 text-[var(--ink-secondary)]">
+                    {prunePreview.threads.slice(0, 5).map((item) => (
+                      <li key={item.thread_id} className="truncate">
+                        • {item.title || t("untitledThread")}
+                      </li>
+                    ))}
+                    {prunePreview.count > 5 && (
+                      <li className="text-[var(--ink-muted)]">
+                        {t.pruneMore(prunePreview.count - 5)}
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              ) : (
+                <div className="text-[var(--ink-secondary)]">{t("archiveStaleEmpty")}</div>
+              )}
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => setPruneOpen(false)}
+                  className="btn-acrylic rounded-lg px-2.5 py-1 font-medium text-[var(--ink-secondary)]"
+                >
+                  {t("archiveStaleCancel")}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction || pruneLoading || !prunePreview || prunePreview.count === 0}
+                  onClick={handleConfirmPrune}
+                  className="btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium disabled:opacity-50"
+                >
+                  <ArchiveX className="h-3 w-3" />
+                  {t("closeAndArchive")}
+                  {prunePreview ? ` (${prunePreview.count})` : ""}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="scroller mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
@@ -488,6 +643,17 @@ export function ThreadsView({
                   </span>
                   {copied ? t("copied") : t("copyWakeup")}
                 </button>
+                {!detail.archived && detail.state !== "closed" && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={handleCloseAndArchive}
+                    className="btn-acrylic inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                  >
+                    <ArchiveX className="h-3.5 w-3.5" />
+                    {t("closeAndArchive")}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={busyAction}
