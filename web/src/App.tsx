@@ -327,10 +327,10 @@ export function App() {
 
   return (
     <div
-      className={`flex h-full w-full flex-col gap-3.5 p-3 md:flex-row md:gap-4 md:p-5 ${isCompact ? "compact-root" : ""}`}
+      className={`flex h-full w-full flex-col gap-3.5 overflow-hidden p-3 md:flex-row md:gap-4 md:p-5 ${isCompact ? "compact-root" : ""}`}
     >
       {/* Left Frosted Acrylic Dock */}
-      <aside className="acrylic-rail flex shrink-0 flex-col justify-between gap-5 rounded-2xl p-3.5 md:w-[264px]">
+      <aside className="acrylic-rail scroller flex shrink-0 flex-col justify-between gap-5 overflow-y-auto rounded-2xl p-3.5 md:w-[264px]">
         <div className="space-y-5">
           {/* Official Brand header */}
           <div className="flex items-center justify-between gap-2.5 px-1.5 pt-1">
