@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -274,6 +275,7 @@ def run_cycle(
     reviewer_backend: str | None = None,
     reviewer_model: str | None = None,
     reviewer_effort: str | None = None,
+    reviewers: Sequence[dict[str, Any]] | None = None,
     job_id: str | None = None,
     allow_globs: list[str] | None = None,
     deny_globs: list[str] | None = None,
@@ -316,6 +318,7 @@ def run_cycle(
         reviewer_backend=reviewer_backend,
         reviewer_model=reviewer_model,
         reviewer_effort=reviewer_effort,
+        reviewers=reviewers,
         job_id=job_id,
         allow_globs=allow_globs,
         deny_globs=deny_globs,

@@ -13,7 +13,7 @@ from .events import validate_flow_id
 from .flow import AgentSpec, FlowContext, StepResult, agent, flow
 from .store import JOB_ID_RE, JobStore
 
-_FLOW_KEYS = frozenset({"id", "auto_revert_on_gate_fail", "quiet"})
+_FLOW_KEYS = frozenset({"id", "auto_revert_on_gate_fail", "quiet", "shared_worktree"})
 _AGENT_KEYS = frozenset({
     "backend", "model", "effort", "role", "allow", "deny", "audit_logs", "verify_cmds",
     "enforce_verify", "worktree", "forbid_commit", "allow_non_git", "timeout",
@@ -21,7 +21,7 @@ _AGENT_KEYS = frozenset({
 _COMMON_STEP_KEYS = frozenset({"id", "kind", "depends_on", "prompt"})
 _KIND_STEP_KEYS = {
     "run": _COMMON_STEP_KEYS | {"agent"},
-    "cycle": _COMMON_STEP_KEYS | {"agent", "reviewer", "max_fix_rounds"},
+    "cycle": _COMMON_STEP_KEYS | {"agent", "reviewer", "reviewers", "max_fix_rounds"},
     "synthesize": _COMMON_STEP_KEYS | {"agents", "synthesizer"},
 }
 _TEMPLATE_RE = re.compile(r"{{\s*steps\.([A-Za-z0-9][A-Za-z0-9._-]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*}}")
@@ -35,6 +35,7 @@ class StepSpec:
     prompt: str
     agent: str | None = None
     reviewer: str | None = None
+    reviewers: tuple[str, ...] = ()
     max_fix_rounds: int = 1
     agents: tuple[str, ...] = ()
     synthesizer: str | None = None
@@ -48,6 +49,7 @@ class FlowSpec:
     id: str | None = None
     auto_revert_on_gate_fail: bool = False
     quiet: bool = True
+    shared_worktree: bool = False
 
 
 def _invalid(message: str, *, details: dict[str, Any] | None = None) -> RelayError:
@@ -143,8 +145,12 @@ def _parse_step(raw: Any, index: int) -> StepSpec:
     if kind in ("run", "cycle"):
         values["agent"] = _string(data.get("agent"), f"{label}.agent", non_empty=True)
     if kind == "cycle":
+        if "reviewer" in data and "reviewers" in data:
+            raise _invalid(f"{label} cannot specify both 'reviewer' and 'reviewers'")
         if "reviewer" in data:
             values["reviewer"] = _string(data["reviewer"], f"{label}.reviewer", non_empty=True)
+        if "reviewers" in data:
+            values["reviewers"] = _strings(data["reviewers"], f"{label}.reviewers", non_empty=True)
         values["max_fix_rounds"] = _int(data.get("max_fix_rounds", 1), f"{label}.max_fix_rounds", minimum=0)
     if kind == "synthesize":
         values["agents"] = _strings(data.get("agents"), f"{label}.agents", non_empty=True)
@@ -194,7 +200,7 @@ def parse_flow_spec(data: dict[str, Any]) -> FlowSpec:
             if parent not in known_steps:
                 raise _invalid(f"Step {step.id!r} references unknown depends_on {parent!r}")
         agent_names = [name for name in (step.agent, step.reviewer, step.synthesizer) if name is not None]
-        agent_names += list(step.agents)
+        agent_names += list(step.agents) + list(step.reviewers)
         for name in agent_names:
             if name not in agents:
                 raise _invalid(f"Step {step.id!r} references unknown agent {name!r}")
@@ -209,6 +215,7 @@ def parse_flow_spec(data: dict[str, Any]) -> FlowSpec:
             flow_data.get("auto_revert_on_gate_fail", False), "flow.auto_revert_on_gate_fail"
         ),
         quiet=_bool(flow_data.get("quiet", True), "flow.quiet"),
+        shared_worktree=_bool(flow_data.get("shared_worktree", False), "flow.shared_worktree"),
     )
     try:
         execution_layers(spec)
@@ -289,10 +296,12 @@ def _execute_step(
         return ctx.run(_step_agent(spec, step), prompt, stage=step.id)
     if step.kind == "cycle":
         reviewer = spec.agents[step.reviewer] if step.reviewer is not None else None
+        reviewers = [spec.agents[name] for name in step.reviewers] if step.reviewers else None
         return ctx.cycle(
             _step_agent(spec, step),
             prompt,
             reviewer=reviewer,
+            reviewers=reviewers,
             max_fix_rounds=step.max_fix_rounds,
             stage=step.id,
         )
@@ -371,6 +380,7 @@ def run_flow_spec(
         persist=True,
         quiet=spec.quiet,
         auto_revert_on_gate_fail=spec.auto_revert_on_gate_fail,
+        shared_worktree=spec.shared_worktree,
         event_stream=event_stream,
         ansi_progress=ansi_progress,
         on_event=on_event,
@@ -385,7 +395,7 @@ def run_flow_spec(
                 break
         completed = [step.id for step in spec.steps if step.id in results and results[step.id].ok]
         failed = [step.id for step in spec.steps if step.id in results and not results[step.id].ok]
-        return {
+        outcome: dict[str, Any] = {
             "flow_id": ctx.flow_id,
             "ok": len(results) == len(spec.steps) and not failed,
             "completed_steps": completed,
@@ -394,3 +404,6 @@ def run_flow_spec(
             "summary": ctx.summary(),
             "mermaid": ctx.to_mermaid(),
         }
+        if ctx.shared_worktree and ctx.shared_worktree_path is not None:
+            outcome["shared_worktree_path"] = str(ctx.shared_worktree_path)
+        return outcome
