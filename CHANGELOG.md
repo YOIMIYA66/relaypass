@@ -4,6 +4,23 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-18 — Multi-Role Flow Orchestration, Lineage DAG & Thread Lifecycle Ergonomics
+
+### Added
+
+- **Parallel Multi-Reviewer Cycles & Shared Flow Worktrees (#59):** Added optional `reviewers = [...]` to `run_cycle`, `FlowContext.cycle`, and `flow.toml` `cycle` steps (aggregating and deduplicating `P0`/`P1`/`P2` blocking findings tagged by reviewer while preserving backward compatibility with singular `reviewer`), plus `shared_worktree = true` (`<state_dir>/flows/<flow_id>/worktree`, reused across resumes while keeping parallel writers fail-closed).
+- **Declarative Flow Approval Pause Points (#63):** Added `relaypass/flow_approval.py` and optional `require_approval` / `approval_summary` step fields backed by `HubStore` (`waiting_approval`), pausing idempotently until approved in the local Workbench Inbox and resumed.
+- **Flow Agent Parity & Template Variable (#66):** Exposed `block_secrets`, `max_files_changed`, `max_diff_lines`, and `resume_reviewer` on `AgentSpec` / `agent()` / `flow.toml` / `docs/schemas/flow-spec.schema.json`, and added the `{{ worktree_path }}` step prompt template variable.
+- **Workbench Evidence Badges, Attention Strip & Stale Fallback (#61):** Added `uncited` / `unverified` evidence badges (ignoring URLs and `PR #N`, verified only against loaded catalogs), prioritized `AttentionStrip` (`decision > approval > failure > review > stuck`), and `Promise.allSettled` polling with per-source `Stale` badges.
+- **Worker Liveness & Compact Mode Tabs (#64):** Added tri-state `_worker_alive` detection (`Worker Lost` / `进程离线`) reusing `store.active_slots()` and `is_job_stale_running()`, task-labeled `ActiveWorkersStrip`, and slim horizontal tabs for `?mode=compact`.
+- **Lineage DAG & Parallel Reviewer Waves (#65):** Grouped parallel sibling reviewers via `review_group` (stopping `ui_telemetry.py` from mislabeling them as `rereview`), added `LineageDag` and side-by-side parallel timeline cards in `LineageView`.
+- **One-Click Close & Archive + Stale Thread Soft-Archive (#67):** Added `HubStore.prune_threads` (soft-archive only; fail-closed skips `waiting_decision`, `waiting_approval`, pending decisions/approvals, active job slots, and malformed timestamps), CLI `relaypass hub thread-close --archive` and `relaypass hub thread-prune --older-than-days N [--cwd] [--keep-state] [--dry-run]`, authenticated `POST /api/threads/<id>/close-archive` and `POST /api/threads/prune`, plus the Workbench one-click **Close & archive** button and inline **Archive stale** live preview drawer.
+
+### Fixed
+
+- **Short-Viewport Workbench Overflow (#60):** Contained `must_preserve` strip and sub-tabs inside `ThreadsView` and shell panes on short viewports without clipping dropdown menus.
+- **Global `time.sleep` Test Flake (#66):** Bound `_sleep = time.sleep` in `relaypass/flow_worktree.py` so monkeypatching in `tests/test_flow_shared_worktree.py` no longer intercepts Python 3.12 `subprocess.Popen._wait` polls.
+
 ## [2.2.0] - 2026-12-17 — Verified Hub Artifacts, Tunnel Doctor & Frosted Acrylic Bilingual Workbench
 
 ### Added

@@ -4,7 +4,7 @@ relaypass — A local-first control plane for coding agents.
 
 Delegate work across coding CLIs, coordinate decisions, verify changes, and approve results with evidence.
 
-This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0` and `v2.2.0` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
+This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0`–`v2.3.0` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
 
 ## Design Guardrails
 
@@ -150,29 +150,28 @@ Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemet
 
 ---
 
-## Follow-Up Releases (`v2.1.0`–`v2.2.0`, Shipped)
+## Follow-Up Releases (`v2.1.0`–`v2.3.0`, Shipped)
 
-- **`v2.1.0` (Shipped):** Native `relaypass tunnel` management (`init`, `supervise`, `status`, `restart`, `roots`, `add-root`, `remove-root`) with Windows DPAPI credential storage, `--allowed-roots-file`, and dynamic-root MCP startup, plus `v1.9.x` audit hardening.
+- **`v2.1.0` (Shipped):** Native `relaypass tunnel` management (`init`, `supervise`, `status`, `restart`, `roots`, `add-root`, `remove-root`) with Windows DPAPI credential storage, `--allowed-roots-file`, `--notify` desktop alerts, and dynamic-root MCP startup, plus `v1.9.x` audit hardening.
 - **`v2.2.0` (Shipped):** Immutable SHA-256 Hub artifacts (`relaypass_artifact_put/get/list`), thread lifecycle/search (`relaypass_thread_update`, `--query`, `--include-archived`), `relaypass tunnel doctor` & `--apply-restart`, authenticated Workbench Hub APIs, and the componentized bilingual (`中文 / EN`) **Frosted Acrylic Dock** WebUI under `web/` compiled offline into `relaypass/ui_assets/` with strict `style-src 'self'` CSP compliance (zero runtime dependencies, zero CDN assets).
+- **`v2.3.0` (Shipped):**
+  - **Multi-role flow primitives & parity:** Parallel multi-reviewer cycles (`cycle.reviewers` with merged, deduplicated blocking findings), flow-level shared detached worktree (`flow.shared_worktree`, reused across resumes with parallel writers fail-closed), declarative `require_approval` / `approval_summary` pause points backed by `HubStore` (`waiting_approval`), agent content-gate/review options (`block_secrets`, `max_files_changed`, `max_diff_lines`, `resume_reviewer`), and `{{ worktree_path }}` prompt template variable.
+  - **Workbench observability & lineage:** Evidence citation badges (`uncited` / `unverified` checked against loaded catalogs), top `AttentionStrip` (`decision > approval > failure > review > stuck`), `Promise.allSettled` polling with per-source `Stale` badges, tri-state `worker_alive` detection (`Worker Lost`) & task-grouped `ActiveWorkersStrip`, compact horizontal tabs (`?mode=compact`), short-viewport overflow containment, and `LineageDag` with parallel reviewer wave grouping (`review_group`).
+  - **Thread lifecycle ergonomics:** One-click atomic **close & archive** (`relaypass hub thread-close --archive`, `POST /api/threads/<id>/close-archive`, Workbench button) and safe stale-thread batch soft-archive (`HubStore.prune_threads`, `relaypass hub thread-prune --older-than-days N --dry-run`, `POST /api/threads/prune`, inline Workbench preview drawer) that skips `waiting_decision`/`waiting_approval`, pending tickets, active job slots, and malformed timestamps.
 
-## Planned — `v2.3.0`: Multi-Role Flow Orchestration & Approval UX
+## Planned — `v2.4.0` Candidates: Diff Annotations, Profile Reuse & Cross-Platform Supervision
 
-To support proven multi-model, multi-role workflows (for example: architect drafts/reviews, implementer edits in stages, and an independent senior reviewer cross-checks before release) natively via declarative `flow.toml` files without sacrificing fail-closed safety:
+Remaining candidate items deferred from `v2.3.0` and informed by real usage:
 
-### P0 — Core Flow Primitives
-- **Parallel multi-reviewer cycles (`cycle.reviewers`):** Extend `run_cycle`, `FlowContext.cycle`, and `flow.toml` `cycle` steps with an optional `reviewers = [...]` list (preserving backward compatibility with singular `reviewer`). Runs read-only reviewers concurrently against the same job snapshot, aggregates and deduplicates `P0/P1/P2` blocking findings tagged by reviewer when any reviewer returns `FAIL`, feeds the merged blocking-only list back into the worker's fix round, and passes only when all reviewers pass with zero mechanical gate violations.
-- **Flow-level shared worktree (`flow.shared_worktree`):** Allow a `flow.toml` (`[flow] shared_worktree = true`) and `FlowContext(shared_worktree=True)` to create (or reuse on `resume_from`) one isolated detached git worktree under `<state_dir>/flows/<flow_id>/worktree`, so sequential development, verification, and global review stages build on the same changes without nesting separate worktrees or mutating the source checkout. Parallel writers within the same DAG layer remain fail-closed unless explicitly isolated.
-
-### P1 — Human-in-the-Loop Flow Gates & Diff Annotations
-- **Declarative approval pause points:** Add an optional `require_approval = true` step flag (or `approve` step kind) backed by `HubStore` (`WAITING_APPROVAL`), allowing a flow to pause after design finalization or before merge/release until approved in the local Workbench Inbox and resumed via `flows run --resume`.
+### P1 — Review & Ergonomics
 - **Inline diff annotations for rework (`Gate X-Ray`):** Allow clicking diff lines in the Workbench to attach targeted review notes and feed them directly back into a blocking-only rework cycle.
-- **Compliant desktop wake-up notifications:** Optional local OS notification with one-click short handoff prompt copy when a job enters `WAITING_DECISION` or `WAITING_APPROVAL`.
+- **Direct `.relaypass.toml` profile references in `flow.toml`:** Allow referencing `[profiles.<name>]` directly inside `[agents.<name>]` so multi-role flows stay concise.
 
-### P2 — Ergonomics & Parity
-- **`flow.toml` parity and profile reuse:** Expose `v1.7+` agent options (`block_secrets`, `max_files_changed`, `max_diff_lines`, `resume_reviewer`) in `[agents.<name>]`, expose `worktree_path` in step prompt templates, and allow referencing `.relaypass.toml` `[profiles.<name>]` directly so multi-role flows stay concise.
+### P2 — Cross-Platform Operations & Embedded Surfaces
 - **Cross-platform tunnel supervision templates:** Add optional `launchd` (macOS) and `systemd --user` (Linux) supervisor templates alongside the existing Windows Task Scheduler + DPAPI support.
+- **Embedded MCP Apps (`SEP-1865`, `ui://`):** Continue tracking as an optional host-neutral surface once host client support stabilizes.
 
-### Scope Guardrails for `v2.3.0`
+### Scope Guardrails for Future Releases
 - **No unapproved autonomous release:** Automatic `git push`, tagging, or package publishing stays outside unguarded core flow execution; release actions remain gated behind an explicit human approval step or external user-run scripts.
 - **Disciplined adapter roster:** Keep the built-in 11-adapter core focused on collaboration quality and recovery; treat additional official headless CLIs (for example `pi` or `cline`) as optional plugin adapters via `relaypass.adapters` entry points until sustained demand justifies core inclusion.
 - **Embedded MCP Apps (`SEP-1865`, `ui://`):** Continue tracking as a post-`v2.3.0` candidate once host client support stabilizes.
@@ -189,7 +188,7 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
 | Remote Web MCP over OpenAI Secure MCP Tunnel | Streamable HTTP over a private tunnel | `Real-client verified` | Repository status, bidirectional mailbox, and decision read/submit were exercised. This does not verify other tunnel providers or all remote mutation routes. |
 | Shared Collaboration Hub (`v1.9+`) | Local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` / `Real-client verified` | Mailbox and decision exchange exercised across local and Web MCP clients; see [Collaboration Hub](HUB.md). |
-| Local Workbench (`v2.0.0`–`v2.2.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts, Inbox, Gate X-Ray, Lineage, Telemetry), bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
+| Local Workbench (`v2.0.0`–`v2.3.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts with one-click close-and-archive and stale prune preview, Inbox, Gate X-Ray, Lineage with `LineageDag` and parallel reviewer waves, Telemetry), `AttentionStrip` / `ActiveWorkersStrip`, evidence badges, bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
 | Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release. |
 
 ---
