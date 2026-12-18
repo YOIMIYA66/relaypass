@@ -175,6 +175,7 @@ export interface SnapshotJob {
   diff_truncated?: boolean;
   created_at?: string;
   updated_at?: string;
+  worker_alive?: boolean | null;
 }
 
 export interface SnapshotResponse {
