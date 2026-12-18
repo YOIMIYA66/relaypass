@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
+from . import flow_approval
 from .core import RelayError
 from .events import validate_flow_id
 from .flow import AgentSpec, FlowContext, StepResult, agent, flow
@@ -18,7 +19,7 @@ _AGENT_KEYS = frozenset({
     "backend", "model", "effort", "role", "allow", "deny", "audit_logs", "verify_cmds",
     "enforce_verify", "worktree", "forbid_commit", "allow_non_git", "timeout",
 })
-_COMMON_STEP_KEYS = frozenset({"id", "kind", "depends_on", "prompt"})
+_COMMON_STEP_KEYS = frozenset({"id", "kind", "depends_on", "prompt", "require_approval", "approval_summary"})
 _KIND_STEP_KEYS = {
     "run": _COMMON_STEP_KEYS | {"agent"},
     "cycle": _COMMON_STEP_KEYS | {"agent", "reviewer", "reviewers", "max_fix_rounds"},
@@ -40,6 +41,8 @@ class StepSpec:
     agents: tuple[str, ...] = ()
     synthesizer: str | None = None
     depends_on: tuple[str, ...] = ()
+    require_approval: bool = False
+    approval_summary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +144,10 @@ def _parse_step(raw: Any, index: int) -> StepSpec:
         raise _invalid(f"Invalid step id {step_id!r}; use [A-Za-z0-9._-]")
     prompt = _string(data.get("prompt"), f"{label}.prompt", non_empty=True)
     depends_on = tuple(dict.fromkeys(_strings(data.get("depends_on", []), f"{label}.depends_on")))
+    require_approval = _bool(data.get("require_approval", False), f"{label}.require_approval")
+    approval_summary = (
+        _string(data["approval_summary"], f"{label}.approval_summary") if "approval_summary" in data else None
+    )
     values: dict[str, Any] = {}
     if kind in ("run", "cycle"):
         values["agent"] = _string(data.get("agent"), f"{label}.agent", non_empty=True)
@@ -155,7 +162,10 @@ def _parse_step(raw: Any, index: int) -> StepSpec:
     if kind == "synthesize":
         values["agents"] = _strings(data.get("agents"), f"{label}.agents", non_empty=True)
         values["synthesizer"] = _string(data.get("synthesizer"), f"{label}.synthesizer", non_empty=True)
-    return StepSpec(id=step_id, kind=kind, prompt=prompt, depends_on=depends_on, **values)
+    return StepSpec(
+        id=step_id, kind=kind, prompt=prompt, depends_on=depends_on,
+        require_approval=require_approval, approval_summary=approval_summary, **values,
+    )
 
 
 def _validate_template(step: StepSpec) -> None:
@@ -316,20 +326,39 @@ def _execute_step(
     return result
 
 
+def _step_stage(step: StepSpec, parallel: bool) -> str:
+    if step.kind == "synthesize":
+        return f"{step.id}:final"
+    return f"parallel:{step.id}" if parallel else step.id
+
+
+def _ensure_step_approval(ctx: FlowContext, step: StepSpec, stage: str) -> None:
+    if not step.require_approval or flow_approval.is_stage_completed(ctx, stage):
+        return
+    ctx.await_approval(step.id, summary=step.approval_summary)
+
+
 def _execute_layer(
     ctx: FlowContext, spec: FlowSpec, layer: list[StepSpec], results: dict[str, StepResult], max_workers: int
 ) -> dict[str, StepResult]:
     prompts = {step.id: _render_prompt(step.prompt, results) for step in layer}
     run_steps = [step for step in layer if step.kind == "run"]
     layer_results: dict[str, StepResult] = {}
-    if len(run_steps) > 1:
+    parallel_ids = {step.id for step in run_steps} if len(run_steps) > 1 else set()
+    for step in layer:
+        if step.id in parallel_ids:
+            _ensure_step_approval(ctx, step, _step_stage(step, True))
+    if parallel_ids:
         tasks = [(step.id, _step_agent(spec, step), prompts[step.id]) for step in run_steps]
         parallel_results = ctx.parallel(tasks, max_workers=max_workers, stage="parallel")
         layer_results.update(zip((step.id for step in run_steps), parallel_results, strict=True))
-    parallel_ids = {step.id for step in run_steps} if len(run_steps) > 1 else set()
     for step in layer:
         if step.id not in parallel_ids:
+            _ensure_step_approval(ctx, step, _step_stage(step, False))
             layer_results[step.id] = _execute_step(ctx, spec, step, prompts[step.id], max_workers)
+    for step in layer:
+        if step.require_approval and layer_results[step.id].ok:
+            flow_approval.clear_step_approval(ctx, step.id)
     return layer_results
 
 
