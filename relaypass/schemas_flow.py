@@ -124,6 +124,10 @@ def _flow_agent_schema() -> dict[str, Any]:
             "forbid_commit": {"type": "boolean", "default": True},
             "allow_non_git": {"type": "boolean", "default": False},
             "timeout": {"type": "integer", "minimum": 1, "default": 900},
+            "block_secrets": {"type": "boolean", "default": False},
+            "max_files_changed": {"type": ["integer", "null"], "minimum": 1},
+            "max_diff_lines": {"type": ["integer", "null"], "minimum": 1},
+            "resume_reviewer": {"type": ["boolean", "null"]},
         },
     }
 

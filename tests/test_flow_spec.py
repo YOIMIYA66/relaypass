@@ -268,3 +268,103 @@ def test_cycle_and_synthesize_steps_execute_with_fake_backend(
     assert result["steps"]["cycle"]["state"] == "completed"
     assert result["steps"]["synthesis"]["state"] == "completed"
     assert result["summary"]["total_steps"] == 4
+
+
+def test_agent_options_parse_and_reject_invalid_types() -> None:
+    data = _data()
+    data["agents"]["worker"] = {
+        "backend": "fake",
+        "block_secrets": True,
+        "max_files_changed": 3,
+        "max_diff_lines": 40,
+        "resume_reviewer": False,
+    }
+    spec = parse_flow_spec(data)
+    worker = spec.agents["worker"]
+    assert worker.block_secrets is True
+    assert worker.max_files_changed == 3 and worker.max_diff_lines == 40
+    assert worker.resume_reviewer is False
+
+    defaults = parse_flow_spec(_data()).agents["reader"]
+    assert defaults.block_secrets is False
+    assert defaults.max_files_changed is None and defaults.max_diff_lines is None
+    assert defaults.resume_reviewer is None
+
+    invalid_values = (
+        {"block_secrets": "yes"},
+        {"block_secrets": 1},
+        {"resume_reviewer": "yes"},
+        {"resume_reviewer": 1},
+        {"max_files_changed": True},
+        {"max_files_changed": 0},
+        {"max_files_changed": "3"},
+        {"max_diff_lines": False},
+        {"max_diff_lines": 0},
+        {"max_diff_lines": -1},
+        {"max_diff_lines": 1.5},
+    )
+    for override in invalid_values:
+        bad = _data()
+        bad["agents"]["reader"].update(override)
+        with pytest.raises(RelayError) as exc:
+            parse_flow_spec(bad)
+        assert exc.value.code == "flow_spec_invalid"
+
+
+def test_agent_options_are_forwarded_to_start_job_and_run_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _data()
+    data["agents"] = {
+        "worker": {
+            "backend": "fake",
+            "block_secrets": True,
+            "max_files_changed": 3,
+            "max_diff_lines": 40,
+            "resume_reviewer": False,
+        },
+        "reviewer": {"backend": "fake", "role": "readonly", "resume_reviewer": True},
+    }
+    data["steps"] = [
+        {"id": "a", "kind": "run", "agent": "worker", "prompt": "A"},
+        {"id": "b", "kind": "cycle", "agent": "worker", "reviewer": "reviewer", "prompt": "B"},
+        {"id": "c", "kind": "cycle", "agent": "worker", "prompt": "C"},
+    ]
+    run_calls: list[dict[str, Any]] = []
+    cycle_calls: list[dict[str, Any]] = []
+
+    def fake_start_job(*_args: Any, brief: str, job_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+        run_calls.append(kwargs)
+        return _payload(job_id or "job-run", brief, {}, tmp_path)
+
+    def fake_run_cycle(*_args: Any, brief: str, job_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+        cycle_calls.append(kwargs)
+        return _payload(job_id or "job-cycle", brief, {}, tmp_path)
+
+    monkeypatch.setattr(flow_mod, "start_job", fake_start_job)
+    monkeypatch.setattr(flow_mod, "run_cycle", fake_run_cycle)
+    monkeypatch.setattr(flow_mod.JobStore, "load_job", lambda *_args, **_kwargs: {"rounds": []})
+
+    result = run_flow_spec(parse_flow_spec(data), cwd=tmp_path, state_dir=tmp_path / "state")
+
+    assert result["ok"] is True
+    assert run_calls[0]["block_secrets"] is True
+    assert run_calls[0]["max_files_changed"] == 3 and run_calls[0]["max_diff_lines"] == 40
+    assert "resume_reviewer" not in run_calls[0]
+    assert cycle_calls[0]["block_secrets"] is True
+    assert cycle_calls[0]["max_files_changed"] == 3 and cycle_calls[0]["max_diff_lines"] == 40
+    assert cycle_calls[0]["resume_reviewer"] is True
+    assert cycle_calls[1]["resume_reviewer"] is False
+
+
+def test_worktree_path_template_renders_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = _data()
+    data["agents"]["reader"]["allow_non_git"] = True
+    data["steps"] = [{"id": "a", "kind": "run", "agent": "reader", "prompt": "A CWD={{ worktree_path }}"}]
+    calls: list[str] = []
+    _install_run_router(monkeypatch, tmp_path, calls, {"A": {}})
+
+    result = run_flow_spec(parse_flow_spec(data), cwd=tmp_path, state_dir=tmp_path / "state")
+
+    assert result["ok"] is True
+    assert calls == [f"A CWD={tmp_path}"]

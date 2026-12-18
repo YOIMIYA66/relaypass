@@ -11,6 +11,8 @@ from .events import validate_flow_id
 from .policy_worktree import create_worktree
 from .store import JobStore
 
+_sleep = time.sleep
+
 
 def _flows_root(store: JobStore) -> Path:
     return (store.root / "flows").resolve()
@@ -51,7 +53,7 @@ def prepare_shared_worktree(
             # Concurrent `git worktree add` can fail transiently before any state exists.
             if exc.code != "worktree_create_failed" or attempt + 1 >= attempts:
                 raise
-            time.sleep(0.01 * (attempt + 1))
+            _sleep(0.01 * (attempt + 1))
     return wt_path, str(info.get("head") or info.get("base_head") or "")
 
 

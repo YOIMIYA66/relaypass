@@ -122,6 +122,30 @@
           "type": "integer",
           "minimum": 1,
           "default": 900
+        },
+        "block_secrets": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_files_changed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "max_diff_lines": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "resume_reviewer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
