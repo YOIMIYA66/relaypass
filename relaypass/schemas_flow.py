@@ -153,6 +153,7 @@ def _flow_step_schemas() -> dict[str, Any]:
     cycle["properties"].update({
         "agent": {"type": "string", "minLength": 1},
         "reviewer": {"type": "string", "minLength": 1},
+        "reviewers": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
         "max_fix_rounds": {"type": "integer", "minimum": 0, "default": 1},
     })
     synthesize = _step_common("synthesize", ["id", "kind", "agents", "synthesizer", "prompt"])
@@ -180,6 +181,7 @@ def build_flow_schema() -> dict[str, Any]:
                     "id": {"type": "string", "pattern": JOB_ID_RE.pattern, "minLength": 1},
                     "auto_revert_on_gate_fail": {"type": "boolean", "default": False},
                     "quiet": {"type": "boolean", "default": True},
+                    "shared_worktree": {"type": "boolean", "default": False},
                 },
             },
             "agents": {

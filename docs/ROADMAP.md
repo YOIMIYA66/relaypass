@@ -155,14 +155,27 @@ Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemet
 - **`v2.1.0` (Shipped):** Native `relaypass tunnel` management (`init`, `supervise`, `status`, `restart`, `roots`, `add-root`, `remove-root`) with Windows DPAPI credential storage, `--allowed-roots-file`, and dynamic-root MCP startup, plus `v1.9.x` audit hardening.
 - **`v2.2.0` (Shipped):** Immutable SHA-256 Hub artifacts (`relaypass_artifact_put/get/list`), thread lifecycle/search (`relaypass_thread_update`, `--query`, `--include-archived`), `relaypass tunnel doctor` & `--apply-restart`, authenticated Workbench Hub APIs, and the componentized bilingual (`中文 / EN`) **Frosted Acrylic Dock** WebUI under `web/` compiled offline into `relaypass/ui_assets/` with strict `style-src 'self'` CSP compliance (zero runtime dependencies, zero CDN assets).
 
-## Next Priorities (Post-`v2.2.0`, Candidate Scope)
+## Planned — `v2.3.0`: Multi-Role Flow Orchestration & Approval UX
 
-With the remote MCP, shared collaboration hub, and local workbench foundation shipped, the focus shifts to real-world reliability and high-leverage differentiation rather than broad surface expansion:
+To support proven multi-model, multi-role workflows (for example: architect drafts/reviews, implementer edits in stages, and an independent senior reviewer cross-checks before release) natively via declarative `flow.toml` files without sacrificing fail-closed safety:
 
-- **Operational hardening & dogfooding:** Exercise native `relaypass tunnel` + Workbench + Web ⇄ Local collaboration workflows end to end on real tasks, closing edge cases uncovered in daily use before adding new subsystems.
+### P0 — Core Flow Primitives
+- **Parallel multi-reviewer cycles (`cycle.reviewers`):** Extend `run_cycle`, `FlowContext.cycle`, and `flow.toml` `cycle` steps with an optional `reviewers = [...]` list (preserving backward compatibility with singular `reviewer`). Runs read-only reviewers concurrently against the same job snapshot, aggregates and deduplicates `P0/P1/P2` blocking findings tagged by reviewer when any reviewer returns `FAIL`, feeds the merged blocking-only list back into the worker's fix round, and passes only when all reviewers pass with zero mechanical gate violations.
+- **Flow-level shared worktree (`flow.shared_worktree`):** Allow a `flow.toml` (`[flow] shared_worktree = true`) and `FlowContext(shared_worktree=True)` to create (or reuse on `resume_from`) one isolated detached git worktree under `<state_dir>/flows/<flow_id>/worktree`, so sequential development, verification, and global review stages build on the same changes without nesting separate worktrees or mutating the source checkout. Parallel writers within the same DAG layer remain fail-closed unless explicitly isolated.
+
+### P1 — Human-in-the-Loop Flow Gates & Diff Annotations
+- **Declarative approval pause points:** Add an optional `require_approval = true` step flag (or `approve` step kind) backed by `HubStore` (`WAITING_APPROVAL`), allowing a flow to pause after design finalization or before merge/release until approved in the local Workbench Inbox and resumed via `flows run --resume`.
 - **Inline diff annotations for rework (`Gate X-Ray`):** Allow clicking diff lines in the Workbench to attach targeted review notes and feed them directly back into a blocking-only rework cycle.
-- **Embedded MCP Apps (`SEP-1865`, `ui://`):** Re-evaluate once host client support stabilizes.
-- **Keep adapter roster disciplined:** Remain focused on collaboration quality, recovery, and approval UX; treat additional official headless CLIs as optional/community-driven adapters rather than core churn.
+- **Compliant desktop wake-up notifications:** Optional local OS notification with one-click short handoff prompt copy when a job enters `WAITING_DECISION` or `WAITING_APPROVAL`.
+
+### P2 — Ergonomics & Parity
+- **`flow.toml` parity and profile reuse:** Expose `v1.7+` agent options (`block_secrets`, `max_files_changed`, `max_diff_lines`, `resume_reviewer`) in `[agents.<name>]`, expose `worktree_path` in step prompt templates, and allow referencing `.relaypass.toml` `[profiles.<name>]` directly so multi-role flows stay concise.
+- **Cross-platform tunnel supervision templates:** Add optional `launchd` (macOS) and `systemd --user` (Linux) supervisor templates alongside the existing Windows Task Scheduler + DPAPI support.
+
+### Scope Guardrails for `v2.3.0`
+- **No unapproved autonomous release:** Automatic `git push`, tagging, or package publishing stays outside unguarded core flow execution; release actions remain gated behind an explicit human approval step or external user-run scripts.
+- **Disciplined adapter roster:** Keep the built-in 11-adapter core focused on collaboration quality and recovery; treat additional official headless CLIs (for example `pi` or `cline`) as optional plugin adapters via `relaypass.adapters` entry points until sustained demand justifies core inclusion.
+- **Embedded MCP Apps (`SEP-1865`, `ui://`):** Continue tracking as a post-`v2.3.0` candidate once host client support stabilizes.
 
 ---
 

@@ -12,6 +12,7 @@ from typing import Any, Callable, Sequence, TextIO
 
 from .core import DEFAULT_TIMEOUT_SECONDS, RelayError, utc_now
 from .events import EventEmitter, load_flow_checkpoint, make_flow_id, save_flow_checkpoint, validate_flow_id
+from .flow_worktree import prepare_shared_worktree, shared_worktree_checkpoint_fields
 from .runner import TERMINAL_STATES, accept_job, reply_job, revert_job, review_job, run_cycle, start_job
 from .store import JobStore
 
@@ -219,28 +220,49 @@ class FlowContext:
     event_stream: TextIO | None = field(default=None, repr=False, compare=False)
     on_event: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False, compare=False)
     ansi_progress: bool = False
+    shared_worktree: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     _resumed_stages: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
     _completed_stages: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    source_cwd: Path = field(init=False, repr=False, compare=False)
+    shared_worktree_path: Path | None = field(init=False, default=None, repr=False, compare=False)
+    _shared_worktree_base_head: str | None = field(init=False, default=None, repr=False, compare=False)
     _created_at: str = field(init=False, repr=False, compare=False)
     _emitter: EventEmitter = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.flow_id is not None:
             validate_flow_id(self.flow_id)
+        self.source_cwd = self.cwd.resolve()
         previous: dict[str, Any] = {}
         if self.resume_from is not None:
             previous = load_flow_checkpoint(self.store.root, self.resume_from)
-        self.persist = self.persist or self.flow_id is not None or self.resume_from is not None
+        if previous.get("shared_worktree"):
+            self.shared_worktree = True
+        self.persist = self.persist or self.flow_id is not None or self.resume_from is not None or self.shared_worktree
         if self.persist and self.flow_id is None:
             self.flow_id = self.resume_from or make_flow_id()
         if self.flow_id is not None:
             validate_flow_id(self.flow_id)
+        if self.shared_worktree and self.flow_id is not None:
+            wt_path, base_head = prepare_shared_worktree(
+                self.store, self.source_cwd, self.flow_id, previous, attempts=_WORKTREE_ATTEMPTS
+            )
+            self.shared_worktree_path = wt_path
+            self._shared_worktree_base_head = base_head
+            self.cwd = wt_path
         self._resumed_stages = {k: dict(v) for k, v in previous.get("completed_stages", {}).items()}
         self._completed_stages = {k: dict(v) for k, v in self._resumed_stages.items()}
         self._created_at = str(previous.get("created_at") or utc_now())
         self._emitter = EventEmitter(stream=self.event_stream, on_event=self.on_event, ansi_progress=self.ansi_progress)
-        self._emit("flow_started", flow_id=self.flow_id, cwd=str(self.cwd), resumed_from=self.resume_from)
+        started: dict[str, Any] = {"flow_id": self.flow_id, "cwd": str(self.cwd), "resumed_from": self.resume_from}
+        if self.shared_worktree:
+            started.update(
+                shared_worktree=True,
+                source_cwd=str(self.source_cwd),
+                shared_worktree_path=str(self.shared_worktree_path),
+            )
+        self._emit("flow_started", **started)
 
     def __enter__(self) -> "FlowContext":
         return self
@@ -258,18 +280,19 @@ class FlowContext:
     def _persist_locked(self) -> None:
         if not self.persist or self.flow_id is None:
             return
-        save_flow_checkpoint(
-            self.store.root,
-            {
-                "flow_id": self.flow_id,
-                "cwd": str(self.cwd.resolve()),
-                "created_at": self._created_at,
-                "updated_at": utc_now(),
-                "resumed_from": self.resume_from,
-                "completed_stages": self._completed_stages,
-                "trace": self.trace,
-            },
-        )
+        checkpoint = {
+            "flow_id": self.flow_id,
+            "cwd": str(self.cwd.resolve()),
+            "created_at": self._created_at,
+            "updated_at": utc_now(),
+            "resumed_from": self.resume_from,
+            "completed_stages": self._completed_stages,
+            "trace": self.trace,
+            **shared_worktree_checkpoint_fields(
+                self.shared_worktree, self.source_cwd, self.shared_worktree_path, self._shared_worktree_base_head
+            ),
+        }
+        save_flow_checkpoint(self.store.root, checkpoint)
 
     def _begin_step(self, stage: str, kind: str, job_id: str | None = None) -> StepResult | None:
         resumed = self._resume_result(stage, kind)
@@ -352,7 +375,8 @@ class FlowContext:
         resumed = self._begin_step(stage, "run", job_id)
         if resumed is not None:
             return resumed
-        attempts = _WORKTREE_ATTEMPTS if eff.worktree else 1
+        use_worktree = eff.worktree and not self.shared_worktree
+        attempts = _WORKTREE_ATTEMPTS if use_worktree else 1
         try:
             for attempt in range(attempts):
                 try:
@@ -372,7 +396,7 @@ class FlowContext:
                         forbid_commit=eff.forbid_commit,
                         allow_non_git=eff.allow_non_git,
                         enforce_verify=eff.enforce_verify,
-                        use_worktree=eff.worktree,
+                        use_worktree=use_worktree,
                         quiet=self.quiet,
                         timeout=eff.timeout,
                         binary=eff.binary,
@@ -435,12 +459,21 @@ class FlowContext:
         return result
 
     def _guard_parallel_writers(self, tasks: Sequence[tuple[str, AgentSpec, str]]) -> None:
-        writers = [name for name, spec, _ in tasks if spec.role == "worker" and not spec.worktree]
+        if self.shared_worktree:
+            writers = [name for name, spec, _ in tasks if spec.role == "worker"]
+        else:
+            writers = [name for name, spec, _ in tasks if spec.role == "worker" and not spec.worktree]
         if len(writers) > 1:
+            if self.shared_worktree:
+                message = f"Parallel worker tasks {writers} cannot share one worktree {self.cwd} concurrently"
+            else:
+                message = (
+                    f"Parallel worker tasks {writers} would write the same cwd {self.cwd} without worktree=True; "
+                    "set worktree=True on every writer or keep a single non-worktree writer"
+                )
             raise RelayError(
                 "flow_parallel_worktree_required",
-                f"Parallel worker tasks {writers} would write the same cwd {self.cwd} without worktree=True; "
-                "set worktree=True on every writer or keep a single non-worktree writer",
+                message,
                 details={"cwd": str(self.cwd), "tasks": writers},
             )
 
@@ -475,6 +508,7 @@ class FlowContext:
         prompt: str,
         *,
         reviewer: AgentSpec | None = None,
+        reviewers: Sequence[AgentSpec] | None = None,
         max_fix_rounds: int = 1,
         stage: str = "cycle",
         job_id: str | None = None,
@@ -484,6 +518,14 @@ class FlowContext:
         resumed = self._begin_step(stage, "cycle", job_id)
         if resumed is not None:
             return resumed
+        reviewer_specs = (
+            [
+                {"backend": r.backend, "model": r.model, "effort": r.effort, "binary": r.binary}
+                for r in reviewers
+            ]
+            if reviewers is not None
+            else None
+        )
         try:
             payload = run_cycle(
                 self.store,
@@ -495,6 +537,7 @@ class FlowContext:
                 reviewer_backend=reviewer.backend if reviewer else None,
                 reviewer_model=reviewer.model if reviewer else None,
                 reviewer_effort=reviewer.effort if reviewer else None,
+                reviewers=reviewer_specs,
                 job_id=job_id,
                 allow_globs=list(worker.allow),
                 deny_globs=list(worker.deny),
@@ -503,8 +546,8 @@ class FlowContext:
                 forbid_commit=worker.forbid_commit,
                 allow_non_git=worker.allow_non_git,
                 enforce_verify=worker.enforce_verify,
-                review=reviewer is not None,
-                use_worktree=worker.worktree if worktree is None else worktree,
+                review=reviewer is not None or bool(reviewers),
+                use_worktree=(False if self.shared_worktree else worker.worktree) if worktree is None else worktree,
                 quiet=self.quiet,
                 max_fix_rounds=max_fix_rounds,
                 timeout=worker.timeout,
@@ -542,6 +585,10 @@ class FlowContext:
         }
         if self.flow_id is not None:
             result["flow_id"] = self.flow_id
+        if self.shared_worktree:
+            result["shared_worktree"] = True
+            result["shared_worktree_path"] = str(self.shared_worktree_path) if self.shared_worktree_path else None
+            result["source_cwd"] = str(self.source_cwd)
         return result
 
 
@@ -567,6 +614,7 @@ def flow(
     flow_id: str | None = None,
     resume_from: str | None = None,
     persist: bool = False,
+    shared_worktree: bool = False,
     event_stream: TextIO | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     ansi_progress: bool = False,
@@ -580,6 +628,7 @@ def flow(
         flow_id=flow_id,
         resume_from=resume_from,
         persist=persist,
+        shared_worktree=shared_worktree,
         event_stream=event_stream,
         on_event=on_event,
         ansi_progress=ansi_progress,
