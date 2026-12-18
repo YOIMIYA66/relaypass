@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence, TextIO
 
+from . import flow_approval
 from .core import DEFAULT_TIMEOUT_SECONDS, RelayError, utc_now
 from .events import EventEmitter, load_flow_checkpoint, make_flow_id, save_flow_checkpoint, validate_flow_id
 from .flow_worktree import prepare_shared_worktree, shared_worktree_checkpoint_fields
@@ -224,6 +225,8 @@ class FlowContext:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     _resumed_stages: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
     _completed_stages: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    _pending_approvals: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _status: str = field(init=False, default="running", repr=False, compare=False)
     source_cwd: Path = field(init=False, repr=False, compare=False)
     shared_worktree_path: Path | None = field(init=False, default=None, repr=False, compare=False)
     _shared_worktree_base_head: str | None = field(init=False, default=None, repr=False, compare=False)
@@ -253,6 +256,7 @@ class FlowContext:
             self.cwd = wt_path
         self._resumed_stages = {k: dict(v) for k, v in previous.get("completed_stages", {}).items()}
         self._completed_stages = {k: dict(v) for k, v in self._resumed_stages.items()}
+        self._pending_approvals, self._status = flow_approval.load_checkpoint_state(previous)
         self._created_at = str(previous.get("created_at") or utc_now())
         self._emitter = EventEmitter(stream=self.event_stream, on_event=self.on_event, ansi_progress=self.ansi_progress)
         started: dict[str, Any] = {"flow_id": self.flow_id, "cwd": str(self.cwd), "resumed_from": self.resume_from}
@@ -267,15 +271,22 @@ class FlowContext:
     def __enter__(self) -> "FlowContext":
         return self
 
-    def __exit__(self, *_exc: Any) -> None:
+    def __exit__(self, exc_type: Any = None, *_exc: Any) -> None:
+        paused = flow_approval.finalize_exit(self, exc_type)
         with self._lock:
             self._persist_locked()
+        if paused:
+            return
         summary = self.summary()
         summary.setdefault("flow_id", self.flow_id)
         self._emit("flow_completed", **summary)
 
     def _emit(self, event_type: str, **fields: Any) -> None:
         self._emitter.emit(event_type, **fields)
+
+    def await_approval(self, step_id: str, *, summary: str | None = None, action: str = "flow_step",
+                       thread_id: str | None = None, job_id: str | None = None) -> None:
+        flow_approval.await_step_approval(self, step_id, summary=summary, action=action, thread_id=thread_id, job_id=job_id)
 
     def _persist_locked(self) -> None:
         if not self.persist or self.flow_id is None:
@@ -288,15 +299,19 @@ class FlowContext:
             "resumed_from": self.resume_from,
             "completed_stages": self._completed_stages,
             "trace": self.trace,
+            **flow_approval.checkpoint_fields(self._status, self._pending_approvals),
             **shared_worktree_checkpoint_fields(
                 self.shared_worktree, self.source_cwd, self.shared_worktree_path, self._shared_worktree_base_head
             ),
         }
         save_flow_checkpoint(self.store.root, checkpoint)
 
-    def _begin_step(self, stage: str, kind: str, job_id: str | None = None) -> StepResult | None:
+    def _begin_step(self, stage: str, kind: str, job_id: str | None = None,
+                    require_approval: bool = False, approval_summary: str | None = None) -> StepResult | None:
         resumed = self._resume_result(stage, kind)
         if resumed is None:
+            if require_approval:
+                self.await_approval(stage, summary=approval_summary)
             self._emit("step_started", flow_id=self.flow_id, stage=stage, kind=kind, job_id=job_id)
         return resumed
 
@@ -364,15 +379,15 @@ class FlowContext:
             gate_passed=result.gate_passed,
         )
 
-    def run(
-        self, spec: AgentSpec, prompt: str, *, stage: str = "", job_id: str | None = None, **overrides: Any
-    ) -> StepResult:
+    def run(self, spec: AgentSpec, prompt: str, *, stage: str = "", job_id: str | None = None,
+            require_approval: bool = False, approval_summary: str | None = None, **overrides: Any) -> StepResult:
         """Start a gated job for `spec`; per-call `overrides` are applied via `AgentSpec.with_`."""
         eff = spec.with_(**overrides)
-        return self._start(eff, prompt, stage or eff.role, job_id)
+        return self._start(eff, prompt, stage or eff.role, job_id, require_approval=require_approval, approval_summary=approval_summary)
 
-    def _start(self, eff: AgentSpec, prompt: str, stage: str, job_id: str | None = None) -> StepResult:
-        resumed = self._begin_step(stage, "run", job_id)
+    def _start(self, eff: AgentSpec, prompt: str, stage: str, job_id: str | None = None, *,
+               require_approval: bool = False, approval_summary: str | None = None) -> StepResult:
+        resumed = self._begin_step(stage, "run", job_id, require_approval, approval_summary)
         if resumed is not None:
             return resumed
         use_worktree = eff.worktree and not self.shared_worktree
@@ -455,6 +470,7 @@ class FlowContext:
                     "worktree_path": result.worktree_path,
                     "raw": result.raw,
                 }
+                self._pending_approvals.pop(stage, None)
             self._persist_locked()
         return result
 
@@ -513,9 +529,10 @@ class FlowContext:
         stage: str = "cycle",
         job_id: str | None = None,
         worktree: bool | None = None,
+        require_approval: bool = False, approval_summary: str | None = None,
     ) -> StepResult:
         """Delegate to runner.run_cycle: gated worker, verify gate, zero-context review, bounded rework."""
-        resumed = self._begin_step(stage, "cycle", job_id)
+        resumed = self._begin_step(stage, "cycle", job_id, require_approval, approval_summary)
         if resumed is not None:
             return resumed
         reviewer_specs = (

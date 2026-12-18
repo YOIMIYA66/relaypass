@@ -142,6 +142,8 @@ def _step_common(kind: str, required: list[str]) -> dict[str, Any]:
                 "items": {"type": "string", "pattern": JOB_ID_RE.pattern},
                 "default": [],
             },
+            "require_approval": {"type": "boolean", "default": False},
+            "approval_summary": {"type": "string"},
         },
     }
 
