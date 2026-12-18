@@ -4,6 +4,12 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-18 — File-Lock PID-Reuse Deadlock Fix
+
+### Fixed
+
+- **File-Lock PID-Reuse Deadlocks (`relaypass/process.py`, #68):** Recorded the existing `get_process_born(pid)` creation timestamp inside `file_lock` metadata (omitted on platforms where unavailable) and validated it with `same_born()` in `_try_evict_stale()`. Stale lockfiles left behind by crashed holders whose PID is later reused by an unrelated or elevated/system process (including `stale_after=math.inf` locks such as `tunnel.py`'s `supervisor.lock`) are now evicted instead of deadlocking with `lock_timeout`. Legacy lockfiles without `born` retain existing `pid_alive` + `stale_after` behavior.
+
 ## [2.3.0] - 2026-12-18 — Multi-Role Flow Orchestration, Lineage DAG & Thread Lifecycle Ergonomics
 
 ### Added
