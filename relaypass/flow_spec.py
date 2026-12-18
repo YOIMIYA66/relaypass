@@ -18,6 +18,7 @@ _FLOW_KEYS = frozenset({"id", "auto_revert_on_gate_fail", "quiet", "shared_workt
 _AGENT_KEYS = frozenset({
     "backend", "model", "effort", "role", "allow", "deny", "audit_logs", "verify_cmds",
     "enforce_verify", "worktree", "forbid_commit", "allow_non_git", "timeout",
+    "block_secrets", "max_files_changed", "max_diff_lines", "resume_reviewer",
 })
 _COMMON_STEP_KEYS = frozenset({"id", "kind", "depends_on", "prompt", "require_approval", "approval_summary"})
 _KIND_STEP_KEYS = {
@@ -27,6 +28,7 @@ _KIND_STEP_KEYS = {
 }
 _TEMPLATE_RE = re.compile(r"{{\s*steps\.([A-Za-z0-9][A-Za-z0-9._-]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*}}")
 _TEMPLATE_FIELDS = frozenset({"summary", "response_text", "job_id", "state"})
+_WORKTREE_TEMPLATE_RE = re.compile(r"{{\s*worktree_path\s*}}")
 
 
 @dataclass(frozen=True)
@@ -129,6 +131,19 @@ def _parse_agent(name: str, raw: Any) -> AgentSpec:
         worktree=_bool(data.get("worktree", False), f"{label}.worktree"),
         allow_non_git=_bool(data.get("allow_non_git", False), f"{label}.allow_non_git"),
         enforce_verify=_bool(data.get("enforce_verify", False), f"{label}.enforce_verify"),
+        block_secrets=_bool(data.get("block_secrets", False), f"{label}.block_secrets"),
+        max_files_changed=(
+            _int(data["max_files_changed"], f"{label}.max_files_changed", minimum=1)
+            if "max_files_changed" in data else None
+        ),
+        max_diff_lines=(
+            _int(data["max_diff_lines"], f"{label}.max_diff_lines", minimum=1)
+            if "max_diff_lines" in data else None
+        ),
+        resume_reviewer=(
+            _bool(data["resume_reviewer"], f"{label}.resume_reviewer")
+            if "resume_reviewer" in data else None
+        ),
     )
 
 
@@ -177,7 +192,7 @@ def _validate_template(step: StepSpec) -> None:
             raise _invalid(
                 f"Step {step.id!r} references {upstream!r} without declaring it in depends_on"
             )
-    remainder = _TEMPLATE_RE.sub("", step.prompt)
+    remainder = _WORKTREE_TEMPLATE_RE.sub("", _TEMPLATE_RE.sub("", step.prompt))
     if "{{" in remainder or "}}" in remainder:
         raise _invalid(f"Step {step.id!r} contains an invalid steps template")
 
@@ -277,7 +292,7 @@ def spec_to_mermaid(spec: FlowSpec) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _render_prompt(template: str, results: dict[str, StepResult]) -> str:
+def _render_prompt(template: str, results: dict[str, StepResult], worktree_path: Path) -> str:
     """Interpolate declared upstream result fields into a step prompt."""
     def replace(match: re.Match[str]) -> str:
         step_id, field = match.groups()
@@ -287,8 +302,9 @@ def _render_prompt(template: str, results: dict[str, StepResult]) -> str:
             raise _invalid(f"Template step {step_id!r} has no available result")
         return str(getattr(results[step_id], field))
 
-    rendered = _TEMPLATE_RE.sub(replace, template)
-    remainder = _TEMPLATE_RE.sub("", template)
+    rendered = _WORKTREE_TEMPLATE_RE.sub(lambda _match: str(worktree_path), template)
+    rendered = _TEMPLATE_RE.sub(replace, rendered)
+    remainder = _WORKTREE_TEMPLATE_RE.sub("", _TEMPLATE_RE.sub("", template))
     if "{{" in remainder or "}}" in remainder:
         raise _invalid("Invalid steps template")
     return rendered
@@ -341,7 +357,7 @@ def _ensure_step_approval(ctx: FlowContext, step: StepSpec, stage: str) -> None:
 def _execute_layer(
     ctx: FlowContext, spec: FlowSpec, layer: list[StepSpec], results: dict[str, StepResult], max_workers: int
 ) -> dict[str, StepResult]:
-    prompts = {step.id: _render_prompt(step.prompt, results) for step in layer}
+    prompts = {step.id: _render_prompt(step.prompt, results, ctx.cwd) for step in layer}
     run_steps = [step for step in layer if step.kind == "run"]
     layer_results: dict[str, StepResult] = {}
     parallel_ids = {step.id for step in run_steps} if len(run_steps) > 1 else set()

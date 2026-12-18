@@ -332,7 +332,7 @@ def test_prepare_shared_worktree_retries_transient_creation_failures(
 
     monkeypatch.setattr(flow_worktree, "create_worktree", flaky_create)
     sleeps: list[float] = []
-    monkeypatch.setattr(flow_worktree.time, "sleep", sleeps.append)
+    monkeypatch.setattr(flow_worktree, "_sleep", sleeps.append)
 
     wt, head = prepare_shared_worktree(store, repo, "retry-flow", {}, attempts=4)
 
@@ -346,7 +346,7 @@ def test_prepare_shared_worktree_retries_transient_creation_failures(
         raise RelayError("worktree_create_failed", "persistent failure")
 
     monkeypatch.setattr(flow_worktree, "create_worktree", always_fail)
-    monkeypatch.setattr(flow_worktree.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(flow_worktree, "_sleep", lambda _seconds: None)
     with pytest.raises(RelayError) as exc:
         prepare_shared_worktree(store, repo, "retry-fail", {}, attempts=2)
     assert exc.value.code == "worktree_create_failed"

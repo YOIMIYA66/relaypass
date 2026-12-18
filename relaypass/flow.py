@@ -51,6 +51,10 @@ class AgentSpec:
     allow_non_git: bool = False
     verify_cmds: tuple[str, ...] = ()
     enforce_verify: bool = False
+    block_secrets: bool = False
+    max_files_changed: int | None = None
+    max_diff_lines: int | None = None
+    resume_reviewer: bool | None = None
 
     def with_(self, **overrides: Any) -> AgentSpec:
         """Return a copy with the given fields overridden (sequence fields are normalized to tuples)."""
@@ -74,6 +78,8 @@ def agent(
     allow_non_git: bool = False,
     verify_cmds: Sequence[str] = (),
     enforce_verify: bool = False,
+    block_secrets: bool = False, max_files_changed: int | None = None,
+    max_diff_lines: int | None = None, resume_reviewer: bool | None = None,
 ) -> AgentSpec:
     """Build a frozen AgentSpec; every gate travels with the spec and is enforced by the runner."""
     return AgentSpec(
@@ -91,6 +97,8 @@ def agent(
         allow_non_git=allow_non_git,
         verify_cmds=_string_tuple(verify_cmds),
         enforce_verify=enforce_verify,
+        block_secrets=block_secrets, max_files_changed=max_files_changed,
+        max_diff_lines=max_diff_lines, resume_reviewer=resume_reviewer,
     )
 
 def _read_response(last_round: dict[str, Any], fallback: str) -> str:
@@ -117,8 +125,7 @@ def _to_result(ctx: "FlowContext", stage: str, payload: dict[str, Any]) -> "Step
         gate_passed = bool((last.get("gate") or {}).get("passed"))
         response_source = last
     return StepResult(
-        job_id=str(payload["job_id"]),
-        state=str(payload.get("state") or ""),
+        job_id=str(payload["job_id"]), state=str(payload.get("state") or ""),
         status=status,
         summary=summary,
         response_text=_read_response(response_source, summary),
@@ -173,14 +180,10 @@ class StepResult:
         """Run a zero-context review; the reviewer sees the job's stored brief (`brief` is a trace note only)."""
         ctx = self._require_context()
         payload = review_job(
-            ctx.store,
-            job_id=self.job_id,
-            reviewer_backend=reviewer.backend,
-            reviewer_model=reviewer.model,
-            reviewer_effort=reviewer.effort,
-            quiet=ctx.quiet,
-            timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
-            binary=reviewer.binary,
+            ctx.store, job_id=self.job_id,
+            reviewer_backend=reviewer.backend, reviewer_model=reviewer.model, reviewer_effort=reviewer.effort,
+            quiet=ctx.quiet, timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
+            binary=reviewer.binary, resume_reviewer=reviewer.resume_reviewer,
         )
         return ctx._finish(self.stage, "review", payload, **({"brief": brief} if brief else {}))
 
@@ -292,10 +295,8 @@ class FlowContext:
         if not self.persist or self.flow_id is None:
             return
         checkpoint = {
-            "flow_id": self.flow_id,
-            "cwd": str(self.cwd.resolve()),
-            "created_at": self._created_at,
-            "updated_at": utc_now(),
+            "flow_id": self.flow_id, "cwd": str(self.cwd.resolve()),
+            "created_at": self._created_at, "updated_at": utc_now(),
             "resumed_from": self.resume_from,
             "completed_stages": self._completed_stages,
             "trace": self.trace,
@@ -321,16 +322,14 @@ class FlowContext:
             return None
         result = StepResult(
             job_id=str(record.get("job_id") or ""),
-            state=str(record.get("state") or ""),
-            status=str(record.get("status") or ""),
+            state=str(record.get("state") or ""), status=str(record.get("status") or ""),
             summary=str(record.get("summary") or ""),
             response_text=(
                 str(record["response_text"])
                 if "response_text" in record and record["response_text"] is not None
                 else str(record.get("summary") or "")
             ),
-            touched_files=list(record.get("touched_files") or []),
-            gate_passed=bool(record.get("gate_passed")),
+            touched_files=list(record.get("touched_files") or []), gate_passed=bool(record.get("gate_passed")),
             patch_path=record.get("patch_path"),
             worktree_path=record.get("worktree_path"),
             raw=dict(record.get("raw") or {}),
@@ -415,6 +414,8 @@ class FlowContext:
                         quiet=self.quiet,
                         timeout=eff.timeout,
                         binary=eff.binary,
+                        max_files_changed=eff.max_files_changed, max_diff_lines=eff.max_diff_lines,
+                        block_secrets=eff.block_secrets,
                     )
                     break
                 except RelayError as exc:
@@ -434,14 +435,11 @@ class FlowContext:
         last = payload.get("last_round") or {}
         role = last.get("role") or ("reviewer" if last.get("kind") == "review" else payload.get("role"))
         entry: dict[str, Any] = {
-            "stage": stage,
-            "kind": kind,
-            "job_id": result.job_id,
+            "stage": stage, "kind": kind,
+            "job_id": result.job_id, "role": role,
             "backend": last.get("backend") or payload.get("backend"),
             "model": last.get("model") or payload.get("model"),
-            "role": role,
-            "state": result.state,
-            "gate_passed": result.gate_passed,
+            "state": result.state, "gate_passed": result.gate_passed,
             "duration_ms": _duration_ms(payload),
             "touched_files": list(result.touched_files),
             **extra,
@@ -570,6 +568,10 @@ class FlowContext:
                 timeout=worker.timeout,
                 worker_binary=worker.binary,
                 reviewer_binary=reviewer.binary if reviewer else None,
+                max_files_changed=worker.max_files_changed, max_diff_lines=worker.max_diff_lines,
+                block_secrets=worker.block_secrets,
+                resume_reviewer=(reviewer.resume_reviewer if reviewer is not None and reviewer.resume_reviewer is not None
+                                 else worker.resume_reviewer),
             )
             job = self.store.load_job(payload["job_id"])
         except Exception as exc:
