@@ -20,11 +20,11 @@ function kindIcon(kind: AttentionKind) {
   return <Eye className={cls} />;
 }
 
-function kindLabel(kind: AttentionKind, t: Translator, stuckMinutes?: number): string {
+function kindLabel(kind: AttentionKind, t: Translator, stuckMinutes?: number, workerDead?: boolean): string {
   if (kind === "decision") return t("attnDecision");
   if (kind === "approval") return t("attnApproval");
   if (kind === "failure") return t("attnFailure");
-  if (kind === "stuck") return t.stuck(stuckMinutes ?? 0);
+  if (kind === "stuck") return workerDead ? t("attnDead") : t.stuck(stuckMinutes ?? 0);
   return t("attnReview");
 }
 
@@ -62,7 +62,7 @@ export function AttentionStrip({
           >
             <Badge tone={KIND_TONE[item.kind]} className="px-1.5 py-0 text-[10px]">
               {kindIcon(item.kind)}
-              {kindLabel(item.kind, t, item.stuckMinutes)}
+              {kindLabel(item.kind, t, item.stuckMinutes, item.workerDead)}
             </Badge>
             <span className="truncate">{item.label}</span>
           </button>

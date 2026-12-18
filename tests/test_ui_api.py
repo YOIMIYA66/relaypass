@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +82,25 @@ class UiApiTests(unittest.TestCase):
         self.assertEqual(build_ui_state(self.store, self.hub)["inbox"], [])
         with self.assertRaises(RelayError):
             action_approve(self.hub, approve["approval_id"])
+
+    def test_worker_alive_reports_three_state_semantics(self) -> None:
+        self._job("job-pid", state="running", runner_pid=os.getpid())
+        self._job("job-slot", state="running")
+        self._job("job-nopid", state="running")
+        self._job("job-done", state="completed", runner_pid=os.getpid())
+        self.store.acquire_slot("job-slot", cwd=self.root, role="worker", allow_globs=[])
+        state = build_ui_state(self.store, self.hub)
+        alive = {job["job_id"]: job["worker_alive"] for job in state["jobs"]}
+        self.assertIs(alive["job-pid"], True)
+        self.assertIs(alive["job-slot"], True)
+        self.assertIsNone(alive["job-nopid"])
+        self.assertIsNone(alive["job-done"])
+
+        self._job("job-dead", state="running", runner_pid=os.getpid())
+        with patch("relaypass.store.pid_alive", return_value=False):
+            dead_state = build_ui_state(self.store, self.hub)
+        dead = {job["job_id"]: job["worker_alive"] for job in dead_state["jobs"]}
+        self.assertIs(dead["job-dead"], False)
 
     def test_xray_scope_and_overlap_match_persisted_evidence(self) -> None:
         self._job(

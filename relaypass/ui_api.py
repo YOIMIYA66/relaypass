@@ -19,7 +19,7 @@ from .mcp_repo_tools import redact_secrets
 from .policy import matches_any
 from .policy_content import _unquote_git_path
 from .runner import revert_job
-from .store import JobStore
+from .store import ACTIVE_JOB_STATES, JobStore
 from .validate import _is_link_or_junction
 
 _LIMIT = 200
@@ -167,6 +167,24 @@ def _clean_review(raw: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _worker_alive(
+    store: JobStore, job: dict[str, Any], active: dict[str, dict[str, Any]],
+) -> bool | None:
+    job_id = job.get("job_id")
+    if not isinstance(job_id, str) or not job_id or job.get("state") not in ACTIVE_JOB_STATES:
+        return None
+    if job_id in active:
+        return True
+    try:
+        raw_job = store.load_job(job_id)
+    except (RelayError, OSError, ValueError):
+        return None
+    runner_pid = raw_job.get("runner_pid")
+    if isinstance(runner_pid, int) and not isinstance(runner_pid, bool) and runner_pid > 0:
+        return not store.is_job_stale_running(raw_job, active_slots=active)
+    return None
+
+
 def build_ui_state(
     store: JobStore, hub: HubStore, *, limit: int = 50, max_diff_chars: int = 64000,
 ) -> dict[str, Any]:
@@ -185,12 +203,17 @@ def build_ui_state(
         for row in snapshot["threads"]
     ]
     snapshot["external_reviews"] = [_clean_review(row) for row in snapshot["external_reviews"]]
+    try:
+        active = store.active_slots()
+    except OSError:
+        active = {}
     budget = _SNAPSHOT_BUDGET
     for job in snapshot["jobs"]:
         excerpt, partial = _patch_prefix(store, job["job_id"], min(cap, budget)) if job["job_id"] else ("", False)
         job["diff_excerpt"] = excerpt
         job["diff_truncated"] = partial
         job["gate_details"] = _safe_text(job.get("gate_details"))
+        job["worker_alive"] = _worker_alive(store, job, active)
         budget -= len(excerpt.encode("utf-8"))
     inbox = [
         *(_ticket_row(row, "approval") for row in snapshot["pending_approvals"]),

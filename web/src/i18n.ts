@@ -157,6 +157,8 @@ const zh = {
   attnApproval: "待批",
   attnFailure: "失败",
   attnReview: "待审",
+  attnDead: "进程离线",
+  activeWorkersTitle: "运行中",
   staleBadge: "缓存快照",
   staleHint: "最近一次刷新失败，当前保留上一次成功的数据",
   evidenceUncited: "未引用证据",
@@ -324,6 +326,8 @@ const en: Record<I18nKey, string> = {
   attnApproval: "Approval",
   attnFailure: "Failed",
   attnReview: "Review",
+  attnDead: "Worker Lost",
+  activeWorkersTitle: "Active Workers",
   staleBadge: "Stale",
   staleHint: "Last refresh failed; displaying the last good snapshot",
   evidenceUncited: "Uncited",
@@ -518,6 +522,7 @@ export interface Translator {
   credits: (value: number | null | undefined) => string;
   cost: (value: number | null | undefined) => string;
   stuck: (minutes: number) => string;
+  elapsed: (minutes: number | null) => string;
 }
 
 export function createTranslator(locale: Locale): Translator {
@@ -555,6 +560,16 @@ export function createTranslator(locale: Locale): Translator {
       return locale === "zh" ? `停滞 ${dur}` : `Stuck ${dur}`;
     }
     return locale === "zh" ? `停滞 ${m}m` : `Stuck ${m}m`;
+  };
+  fn.elapsed = (minutes) => {
+    if (minutes === null || minutes === undefined || !Number.isFinite(minutes)) return "—";
+    const m = Math.max(0, Math.floor(minutes));
+    if (m >= 60) {
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      return rem > 0 ? `${h}h${rem}m` : `${h}h`;
+    }
+    return `${m}m`;
   };
   return fn;
 }
