@@ -255,7 +255,7 @@ export function ThreadsView({
     <div className="grid h-full min-h-0 grid-cols-1 gap-4 lg:grid-cols-[364px_minmax(0,1fr)]">
       {/* Left column: Filter bar + Thread list */}
       <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-3.5">
-        <div className="space-y-2.5 border-b border-[var(--border-subtle)] pb-3.5">
+        <div className="shrink-0 space-y-2.5 border-b border-[var(--border-subtle)] pb-3.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--ink-muted)]" />
             <input
@@ -312,7 +312,7 @@ export function ThreadsView({
           </div>
         </div>
 
-        <div className="scroller mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
+        <div className="scroller mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
           {threads.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <MessageSquare className="mb-2 h-6 w-6 text-[var(--ink-muted)] opacity-60" />
@@ -387,7 +387,7 @@ export function ThreadsView({
       </section>
 
       {/* Right column: Thread Detail */}
-      <section className="acrylic-pane flex min-h-0 flex-col rounded-2xl p-5">
+      <section className="acrylic-pane flex min-h-0 flex-col overflow-hidden rounded-2xl p-5">
         {!detail ? (
           loadingDetail ? (
             <div className="space-y-3 p-2">
@@ -403,9 +403,9 @@ export function ThreadsView({
             </div>
           )
         ) : (
-          <div key={detail.thread_id} className="panel-enter flex min-h-0 flex-1 flex-col gap-4">
+          <div key={detail.thread_id} className="panel-enter scroller flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
             {/* Header */}
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+            <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="wrap-anywhere text-[17px] font-semibold tracking-tight text-[var(--ink-primary)]">
@@ -482,7 +482,7 @@ export function ThreadsView({
 
             {/* Must preserve strip */}
             {detail.must_preserve.length > 0 && (
-              <div className="acrylic-inset rounded-xl px-3 py-2">
+              <div className="acrylic-inset scroller max-h-44 shrink-0 overflow-y-auto rounded-xl px-3 py-2">
                 <div className="mb-1 text-xs font-semibold text-[var(--ink-secondary)]">
                   {t("mustPreserve")}
                 </div>
@@ -498,12 +498,12 @@ export function ThreadsView({
             )}
 
             {/* Sliding iOS Sub-tabs */}
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
               <SegmentedControl options={subTabOptions} value={subTab} onChange={setSubTab} size="sm" />
             </div>
 
             {/* Tab content */}
-            <div key={subTab} className="panel-enter scroller min-h-0 flex-1 overflow-y-auto pr-1">
+            <div key={subTab} className="panel-enter min-h-0 flex-1">
               {subTab === "messages" && (
                 <div className="space-y-3">
                   {detail.messages.length === 0 ? (
