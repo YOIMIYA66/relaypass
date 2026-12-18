@@ -130,7 +130,13 @@ export function XrayView({
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
                     {(() => {
-                      const sm = getStuckMinutes(job.state, job.updated_at || job.created_at, nowMs);
+                      const sm = getStuckMinutes(
+                        job.state,
+                        job.updated_at || job.created_at,
+                        nowMs,
+                        undefined,
+                        job.worker_alive,
+                      );
                       return sm !== null ? (
                         <Badge tone="err" className="px-1.5 py-0 text-[10px]">
                           {t.stuck(sm)}

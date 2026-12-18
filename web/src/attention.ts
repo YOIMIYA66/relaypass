@@ -13,7 +13,18 @@ export interface AttentionItem {
     | { view: "xray"; jobId: string }
     | { view: "threads"; threadId: string };
   stuckMinutes?: number;
+  workerDead?: boolean;
   timestampMs: number;
+}
+
+export interface ActiveWorkerItem {
+  jobId: string;
+  label: string;
+  backend?: string;
+  model?: string;
+  elapsedMinutes: number | null;
+  workerAlive: boolean | null;
+  target: { view: "xray"; jobId: string };
 }
 
 const PRIORITY: Record<AttentionKind, number> = {
@@ -24,7 +35,7 @@ const PRIORITY: Record<AttentionKind, number> = {
   stuck: 4,
 };
 
-const ACTIVE_JOB_STATES = new Set(["running", "queued", "verifying", "reviewing", "fixing", "planning"]);
+const ACTIVE_JOB_STATES = new Set(["running", "cancelling", "queued", "verifying", "reviewing", "fixing", "planning"]);
 const FAILED_JOB_STATES = new Set([
   "failed",
   "gate_failed",
@@ -53,13 +64,65 @@ export function getStuckMinutes(
   updatedAt: string | null | undefined,
   nowMs: number = Date.now(),
   thresholdMs: number = STUCK_THRESHOLD_MS,
+  workerAlive?: boolean | null,
 ): number | null {
   if (!isActiveJobState(state)) return null;
+  if (workerAlive === true) return null;
   const ts = parseTimeMs(updatedAt);
+  if (workerAlive === false) {
+    if (ts <= 0) return 0;
+    return Math.max(0, Math.floor((nowMs - ts) / 60_000));
+  }
   if (ts <= 0) return null;
   const elapsed = nowMs - ts;
   if (elapsed < thresholdMs) return null;
   return Math.floor(elapsed / 60_000);
+}
+
+export function buildActiveWorkers({
+  jobs,
+  threads,
+  nowMs = Date.now(),
+}: {
+  jobs: readonly SnapshotJob[];
+  threads: readonly ThreadSummary[];
+  nowMs?: number;
+}): ActiveWorkerItem[] {
+  const threadTitleByJobId = new Map<string, string>();
+  for (const thread of threads) {
+    if (!thread.job_id) continue;
+    const title = thread.title?.trim();
+    if (title && !threadTitleByJobId.has(thread.job_id)) {
+      threadTitleByJobId.set(thread.job_id, title);
+    }
+  }
+  const workers: ActiveWorkerItem[] = [];
+  for (const job of jobs) {
+    if (!isActiveJobState(job.state) || job.worker_alive === false) continue;
+    const task = job.task?.trim();
+    const label = threadTitleByJobId.get(job.job_id) || task || job.job_id;
+    const startedMs = parseTimeMs(job.created_at) || parseTimeMs(job.updated_at);
+    const elapsedMinutes =
+      startedMs > 0 ? Math.max(0, Math.floor((nowMs - startedMs) / 60_000)) : null;
+    const item: ActiveWorkerItem = {
+      jobId: job.job_id,
+      label,
+      elapsedMinutes,
+      workerAlive: job.worker_alive ?? null,
+      target: { view: "xray", jobId: job.job_id },
+    };
+    if (job.backend?.trim()) item.backend = job.backend.trim();
+    if (job.model?.trim()) item.model = job.model.trim();
+    workers.push(item);
+  }
+  workers.sort((a, b) => {
+    if (a.elapsedMinutes === null && b.elapsedMinutes === null) return a.jobId.localeCompare(b.jobId);
+    if (a.elapsedMinutes === null) return 1;
+    if (b.elapsedMinutes === null) return -1;
+    if (a.elapsedMinutes !== b.elapsedMinutes) return b.elapsedMinutes - a.elapsedMinutes;
+    return a.jobId.localeCompare(b.jobId);
+  });
+  return workers;
 }
 
 export function buildAttentionItems({
@@ -112,7 +175,7 @@ export function buildAttentionItems({
       }
       continue;
     }
-    const stuckMin = getStuckMinutes(job.state, job.updated_at || job.created_at, nowMs);
+    const stuckMin = getStuckMinutes(job.state, job.updated_at || job.created_at, nowMs, undefined, job.worker_alive);
     if (stuckMin !== null) {
       const key = `stuck:${job.job_id}`;
       if (!seen.has(key)) {
@@ -123,6 +186,7 @@ export function buildAttentionItems({
           label: job.job_id,
           target: { view: "xray", jobId: job.job_id },
           stuckMinutes: stuckMin,
+          workerDead: job.worker_alive === false,
           timestampMs: ts,
         });
       }

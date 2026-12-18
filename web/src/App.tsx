@@ -17,7 +17,14 @@ import {
   X,
 } from "lucide-react";
 import { api, bootstrapSession } from "./api";
-import { buildAttentionItems, isActiveJobState, type AttentionItem } from "./attention";
+import {
+  buildActiveWorkers,
+  buildAttentionItems,
+  isActiveJobState,
+  type ActiveWorkerItem,
+  type AttentionItem,
+} from "./attention";
+import { ActiveWorkersStrip } from "./components/ActiveWorkersStrip";
 import { AttentionStrip } from "./components/AttentionStrip";
 import { Badge } from "./components/Badge";
 import { BrandLogo } from "./components/BrandLogo";
@@ -309,8 +316,14 @@ export function App() {
     () => buildAttentionItems({ tickets: pendingTickets, jobs, threads, nowMs }),
     [pendingTickets, jobs, threads, nowMs],
   );
+  const activeWorkers = useMemo(() => buildActiveWorkers({ jobs, threads, nowMs }), [jobs, threads, nowMs]);
   const staleReason = staleSources.core || staleSources.threads || staleSources.inbox;
   const isStale = Boolean(staleReason);
+
+  const handleWorkerSelect = useCallback((worker: ActiveWorkerItem) => {
+    setSelectedJobId(worker.jobId);
+    setView("xray");
+  }, []);
 
   const handleAttentionSelect = useCallback(
     (item: AttentionItem) => {
@@ -392,16 +405,16 @@ export function App() {
 
   return (
     <div
-      className={`flex h-full w-full flex-col gap-3.5 overflow-hidden p-3 md:flex-row md:gap-4 md:p-5 ${isCompact ? "compact-root" : ""}`}
+      className={`app-shell flex h-full w-full flex-col gap-3.5 overflow-hidden p-3 md:flex-row md:gap-4 md:p-5 ${isCompact ? "compact-root" : ""}`}
     >
       {/* Left Frosted Acrylic Dock */}
-      <aside className="acrylic-rail scroller flex shrink-0 flex-col justify-between gap-5 overflow-y-auto rounded-2xl p-3.5 md:w-[264px]">
-        <div className="space-y-5">
+      <aside className="app-rail acrylic-rail scroller flex shrink-0 flex-col justify-between gap-5 overflow-y-auto rounded-2xl p-3.5 md:w-[264px]">
+        <div className="app-rail-top space-y-5">
           {/* Official Brand header */}
-          <div className="flex items-center justify-between gap-2.5 px-1.5 pt-1">
+          <div className="app-brand flex items-center justify-between gap-2.5 px-1.5 pt-1">
             <div className="flex min-w-0 items-center gap-3">
-              <BrandLogo className="h-10 w-10 rounded-[11px] shadow-sm" />
-              <div className="min-w-0">
+              <BrandLogo className="app-brand-logo h-10 w-10 rounded-[11px] shadow-sm" />
+              <div className="app-brand-text min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
                     relaypass
@@ -418,7 +431,7 @@ export function App() {
           </div>
 
           {/* Primary Navigation */}
-          <nav aria-label="Primary" className="grid grid-cols-5 gap-1.5 md:grid-cols-1 md:space-y-2">
+          <nav aria-label="Primary" className="app-nav grid grid-cols-5 gap-1.5 md:grid-cols-1 md:space-y-2">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.key;
@@ -435,18 +448,18 @@ export function App() {
                       : "font-normal text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  <span className="flex min-w-0 items-center gap-3">
+                  <span className="nav-item-main flex min-w-0 items-center gap-3">
                     <Icon
                       strokeWidth={active ? 2.05 : 1.65}
                       className={`h-[19px] w-[19px] shrink-0 transition-colors duration-150 ${
                         active ? "text-[var(--accent)]" : "text-[var(--ink-muted)]"
                       }`}
                     />
-                    <span className="hidden truncate leading-5 md:inline">{item.label}</span>
+                    <span className="nav-label hidden truncate leading-5 md:inline">{item.label}</span>
                   </span>
                   {item.count !== undefined && (
                     <span
-                      className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums md:inline ${
+                      className={`nav-count hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums md:inline ${
                         active ? "pill-accent" : "pill-neutral"
                       }`}
                     >
@@ -514,9 +527,9 @@ export function App() {
       </aside>
 
       {/* Main Content Column */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
+      <div className="main-column flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
         {/* Top Detached Acrylic Bar */}
-        <header className="acrylic-pane flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-2xl px-5 py-3">
+        <header className="app-header acrylic-pane flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-2xl px-5 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <h1 className="truncate text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
               {navItems.find((n) => n.key === view)?.label}
@@ -580,6 +593,7 @@ export function App() {
         </header>
 
         <AttentionStrip items={attention.items} total={attention.total} onSelect={handleAttentionSelect} t={t} />
+        <ActiveWorkersStrip workers={activeWorkers} onSelect={handleWorkerSelect} t={t} />
 
         {/* Active View Surface */}
         <main className="min-h-0 flex-1">

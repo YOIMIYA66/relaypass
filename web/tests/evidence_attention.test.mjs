@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildAttentionItems, getStuckMinutes, STUCK_THRESHOLD_MS } from "../src/attention.ts";
+import {
+  buildActiveWorkers,
+  buildAttentionItems,
+  getStuckMinutes,
+  STUCK_THRESHOLD_MS,
+} from "../src/attention.ts";
 import { checkDecisionEvidence, checkFindingEvidence, extractEvidenceRefs } from "../src/evidence.ts";
 
 test("extractEvidenceRefs ignores URLs and PR numbers, keeps jobs/artifacts/seq/paths", () => {
@@ -71,6 +76,110 @@ test("getStuckMinutes only flags active states past threshold", () => {
   assert.equal(getStuckMinutes("running", nineMinAgo, now, STUCK_THRESHOLD_MS), null);
   assert.equal(getStuckMinutes("completed", elevenMinAgo, now, STUCK_THRESHOLD_MS), null);
   assert.equal(getStuckMinutes("running", "not-a-date", now, STUCK_THRESHOLD_MS), null);
+});
+
+test("getStuckMinutes honors worker_alive tri-state", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const thirtyMinAgo = new Date(now - 30 * 60_000).toISOString();
+  const elevenMinAgo = new Date(now - 11 * 60_000).toISOString();
+  const nineMinAgo = new Date(now - 9 * 60_000).toISOString();
+  const twoMinAgo = new Date(now - 2 * 60_000).toISOString();
+
+  assert.equal(getStuckMinutes("running", thirtyMinAgo, now, STUCK_THRESHOLD_MS, true), null);
+  assert.equal(getStuckMinutes("running", twoMinAgo, now, STUCK_THRESHOLD_MS, false), 2);
+  assert.equal(getStuckMinutes("running", "not-a-date", now, STUCK_THRESHOLD_MS, false), 0);
+  assert.equal(getStuckMinutes("running", elevenMinAgo, now, STUCK_THRESHOLD_MS, null), 11);
+  assert.equal(getStuckMinutes("running", nineMinAgo, now, STUCK_THRESHOLD_MS, null), null);
+  assert.equal(getStuckMinutes("running", elevenMinAgo, now, STUCK_THRESHOLD_MS), 11);
+  assert.equal(getStuckMinutes("completed", elevenMinAgo, now, STUCK_THRESHOLD_MS, false), null);
+  assert.equal(getStuckMinutes("cancelling", twoMinAgo, now, STUCK_THRESHOLD_MS, false), 2);
+});
+
+test("buildAttentionItems flags dead workers and ignores live long-running workers", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const { items } = buildAttentionItems({
+    nowMs: now,
+    tickets: [],
+    threads: [],
+    jobs: [
+      {
+        job_id: "job-live",
+        state: "running",
+        updated_at: new Date(now - 30 * 60_000).toISOString(),
+        worker_alive: true,
+      },
+      {
+        job_id: "job-dead",
+        state: "running",
+        updated_at: new Date(now - 60_000).toISOString(),
+        worker_alive: false,
+      },
+    ],
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, "stuck:job-dead");
+  assert.equal(items[0].workerDead, true);
+  assert.equal(items[0].stuckMinutes, 1);
+});
+
+test("buildActiveWorkers labels by goal and excludes dead or inactive jobs", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const workers = buildActiveWorkers({
+    nowMs: now,
+    jobs: [
+      {
+        job_id: "job-thread",
+        state: "running",
+        task: "fallback task",
+        backend: "codex",
+        model: "m1",
+        created_at: new Date(now - 5 * 60_000).toISOString(),
+        worker_alive: true,
+      },
+      {
+        job_id: "job-task",
+        state: "queued",
+        task: "Write release notes",
+        backend: "claude",
+        updated_at: new Date(now - 20 * 60_000).toISOString(),
+        worker_alive: null,
+      },
+      {
+        job_id: "job-fallback",
+        state: "planning",
+        backend: "agent",
+        updated_at: new Date(now - 60_000).toISOString(),
+      },
+      {
+        job_id: "job-dead",
+        state: "running",
+        task: "Should be ignored",
+        updated_at: new Date(now - 60_000).toISOString(),
+        worker_alive: false,
+      },
+      {
+        job_id: "job-done",
+        state: "completed",
+        task: "Done",
+        updated_at: new Date(now - 120_000).toISOString(),
+        worker_alive: true,
+      },
+    ],
+    threads: [{ thread_id: "thr-1", title: "Ship the compact tabs", job_id: "job-thread" }],
+  });
+
+  assert.deepEqual(workers.map((w) => w.jobId), ["job-task", "job-thread", "job-fallback"]);
+  assert.equal(workers[0].label, "Write release notes");
+  assert.equal(workers[1].label, "Ship the compact tabs");
+  assert.equal(workers[2].label, "job-fallback");
+  assert.equal(workers[1].target.view, "xray");
+  assert.equal(workers[1].target.jobId, "job-thread");
+  assert.equal(workers[1].backend, "codex");
+  assert.equal(workers[1].elapsedMinutes, 5);
+  assert.equal(workers[0].workerAlive, null);
+  assert.equal(workers[1].workerAlive, true);
+  assert.equal(workers[2].workerAlive, null);
+  assert.equal(workers.some((w) => w.label === "codex" || w.label === "claude"), false);
 });
 
 test("buildAttentionItems enforces decision > approval > failure > review > stuck priority and deduplicates", () => {

@@ -102,7 +102,13 @@ export function ThreadsView({
     if (!detail) return null;
     const linked = detail.job_id ? jobMap.get(detail.job_id) : undefined;
     if (linked) {
-      return getStuckMinutes(linked.state, linked.updated_at || linked.created_at, nowMs);
+      return getStuckMinutes(
+        linked.state,
+        linked.updated_at || linked.created_at,
+        nowMs,
+        undefined,
+        linked.worker_alive,
+      );
     }
     return getStuckMinutes(detail.exec_state, detail.updated_at, nowMs);
   }, [detail, jobMap, nowMs]);
