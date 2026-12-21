@@ -206,7 +206,7 @@ export interface SnapshotResponse {
 }
 
 export interface DiffLine {
-  kind: "add" | "del" | "ctx" | "meta";
+  kind: "add" | "del" | "ctx" | "context" | "meta";
   text: string;
 }
 
@@ -223,6 +223,35 @@ export interface XrayFile {
   added: number;
   removed: number;
   hunks: DiffHunk[];
+}
+
+export type AnnotationSeverity = "P0" | "P1" | "P2" | "P3";
+export type AnnotationSide = "new" | "old";
+
+export interface DiffAnnotation {
+  annotation_id: string;
+  job_id: string;
+  path: string;
+  side: AnnotationSide;
+  line: number;
+  severity: AnnotationSeverity;
+  behavior_tag: string;
+  comment: string;
+  line_excerpt: string;
+  status: "open" | "submitted" | "resolved";
+  author: string;
+  submitted_review_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubmitReworkResult {
+  ok: boolean;
+  review_id: string;
+  submitted_count: number;
+  blocking_findings: string[];
+  advisory_findings: string[];
+  rework_prompt: string;
 }
 
 export interface JobXrayResponse {
@@ -249,6 +278,7 @@ export interface JobXrayResponse {
   files: XrayFile[];
   truncated: boolean;
   file_count: number;
+  annotations?: DiffAnnotation[];
 }
 
 export interface LineageStage {

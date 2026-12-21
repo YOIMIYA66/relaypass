@@ -448,6 +448,19 @@ def _add_review_parser(sub: Any, backend_names: str) -> None:
     )
 
 
+def _add_eval_parser(sub: Any) -> None:
+    evaluation = sub.add_parser("eval", help="Local failure-case capture")
+    export = evaluation.add_subparsers(dest="eval_command", required=True).add_parser(
+        "export", help="Export sanitized failure cases to stdout or a file"
+    )
+    export.add_argument("--state-dir", type=Path)
+    export.add_argument("--output", type=Path)
+    export.add_argument("--format", choices=("jsonl", "json"), default="jsonl")
+    export.add_argument("--kind", action="append", choices=("all", "gate", "verify", "review", "annotation"))
+    export.add_argument("--since-days", type=_positive_int)
+    export.add_argument("--limit", type=_positive_int, default=500)
+
+
 def _add_validate_parser(sub: Any) -> None:
     p_val = sub.add_parser("validate", help="Validate a config, flow, or job file against schema and semantic rules")
     p_val.add_argument("file", type=Path, metavar="FILE", help="Path to .relaypass.toml, flow.toml, or job.json")
@@ -592,6 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_report_parser(sub)
     _add_bench_parser(sub)
     _add_stats_parser(sub)
+    _add_eval_parser(sub)
     _add_schema_parser(sub)
     _add_validate_parser(sub)
     add_hub_subparsers(sub, _add_common_store_args)

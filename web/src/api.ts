@@ -1,10 +1,14 @@
 import type {
+  AnnotationSeverity,
+  AnnotationSide,
   ArtifactPreview,
+  DiffAnnotation,
   InboxTicket,
   JobLineageResponse,
   JobXrayResponse,
   RepoFilterItem,
   SnapshotResponse,
+  SubmitReworkResult,
   TelemetryResponse,
   ThreadDetail,
   ThreadPruneResult,
@@ -45,7 +49,7 @@ async function requestJson<T>(
     if (!sessionToken) {
       await bootstrapSession();
     }
-    headers["X-Relaypass-Token"] = sessionToken;
+    headers["Authorization"] = `Bearer ${sessionToken}`;
   }
   const init: RequestInit = {
     cache: "no-store",
@@ -145,4 +149,33 @@ export const api = {
     requestJson(`/api/jobs/${encodeURIComponent(jobId)}/apply`, { body: { confirm: true } }),
   revertJob: (jobId: string) =>
     requestJson(`/api/jobs/${encodeURIComponent(jobId)}/revert`, { body: { confirm: true } }),
+  createAnnotation: (
+    jobId: string,
+    payload: {
+      path: string;
+      side: AnnotationSide;
+      line: number;
+      severity: AnnotationSeverity;
+      behavior_tag?: string;
+      comment: string;
+      line_excerpt?: string;
+    },
+  ) =>
+    requestJson<{ ok: boolean; annotation: DiffAnnotation }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/annotations`,
+      { body: payload },
+    ),
+  deleteAnnotation: (jobId: string, annotationId: string) =>
+    requestJson<{ ok: boolean; annotation_id: string }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/annotations/delete`,
+      { body: { annotation_id: annotationId } },
+    ),
+  submitAnnotationRework: (
+    jobId: string,
+    payload: { annotation_ids?: string[]; summary?: string; thread_id?: string },
+  ) =>
+    requestJson<SubmitReworkResult>(
+      `/api/jobs/${encodeURIComponent(jobId)}/annotations/submit-rework`,
+      { body: payload },
+    ),
 };

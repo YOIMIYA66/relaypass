@@ -1,7 +1,9 @@
 """SQLite Hub collaboration state and mailbox."""
 from __future__ import annotations
 
+import re
 import sqlite3
+from contextlib import nullcontext
 from typing import Any
 
 from .core import RelayError, utc_now
@@ -52,6 +54,88 @@ from .hub_threads import (
 
 class HubStore(ArtifactStore):
     """Local WAL store for threads, artifacts, messages and tickets."""
+
+    def _extra_schema(self, conn: sqlite3.Connection) -> None:
+        super()._extra_schema(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS diff_annotations (
+            annotation_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, path TEXT NOT NULL,
+            side TEXT NOT NULL CHECK(side IN ('old','new')), line INTEGER NOT NULL CHECK(line >= 1),
+            severity TEXT NOT NULL DEFAULT 'P1' CHECK(severity IN ('P0','P1','P2','P3')),
+            behavior_tag TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL, line_excerpt TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','submitted','resolved')),
+            author TEXT NOT NULL DEFAULT 'workbench', submitted_review_id TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_annotations_job ON diff_annotations(job_id,status,path,line)")
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            conn.execute(f"""CREATE TRIGGER IF NOT EXISTS revision_annotations_{event}
+                AFTER {event} ON diff_annotations BEGIN UPDATE hub_revision SET revision=revision+1 WHERE id=1; END""")
+
+    def create_diff_annotation(
+        self, job_id: str, *, path: str, line: int, comment: str, side: str = "new",
+        severity: str = "P1", behavior_tag: str = "", line_excerpt: str = "", author: str = "workbench",
+    ) -> dict[str, Any]:
+        _validate_job_id(job_id)
+        _require_int(line, "line", 1)
+        for value, cap in ((path, 512), (comment, 2000), (behavior_tag, 48), (line_excerpt, 512), (author, 120)):
+            if not isinstance(value, str) or len(value) > cap or re.search(r"[\x00\ud800-\udfff]", value):
+                raise RelayError("invalid_args", "Invalid or overlong annotation text")
+        if (not path.isprintable() or path.startswith(("/", "\\")) or ":" in path or path != path.strip()
+                or any(part.strip() == ".." for part in path.replace("\\", "/").split("/"))):
+            raise RelayError("invalid_args", "Expected a repository-relative path")
+        path = _normalize_path(path)
+        if line > 2**63 - 1 or side not in ("old", "new") or severity not in ("P0", "P1", "P2", "P3"):
+            raise RelayError("invalid_args", "Invalid line, side or severity")
+        if behavior_tag and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", behavior_tag):
+            raise RelayError("invalid_args", "Invalid behavior_tag")
+        now = utc_now()
+        row = {
+            "annotation_id": _new_id("ann"), "job_id": job_id, "path": path, "line": line,
+            "side": side, "severity": severity, "behavior_tag": behavior_tag,
+            "comment": _require_text(comment, "comment").strip(), "line_excerpt": line_excerpt,
+            "author": _require_text(author, "author").strip(), "status": "open",
+            "submitted_review_id": None, "created_at": now, "updated_at": now,
+        }
+        with self._connect(write=True) as conn:
+            _insert(conn, "diff_annotations", row)
+        return row
+
+    def list_diff_annotations(self, job_id: str | None = None, *, status: str | None = None,
+                              limit: int = 200) -> list[dict[str, Any]]:
+        _require_int(limit, "limit")
+        if status not in (None, "open", "submitted", "resolved"):
+            raise RelayError("invalid_args", "Invalid annotation status")
+        sql, params = _list_sql("diff_annotations", [("job_id", _opt_job_id(job_id)), ("status", status)],
+                                "path,line,created_at,annotation_id", limit)
+        return [dict(row) for row in self._fetch_all(sql, tuple(params))]
+
+    def delete_diff_annotation(self, job_id: str, annotation_id: str) -> dict[str, Any]:
+        key = (_validate_job_id(job_id), _validate_id(annotation_id, "annotation_id"))
+        with self._connect(write=True) as conn:
+            row = conn.execute("SELECT * FROM diff_annotations WHERE job_id=? AND annotation_id=?", key).fetchone()
+            if row is None:
+                raise RelayError("annotation_not_found", "Annotation not found")
+            if row["status"] != "open":
+                raise RelayError("annotation_not_open", "Only open annotations may be deleted")
+            conn.execute("DELETE FROM diff_annotations WHERE job_id=? AND annotation_id=?", key)
+            return dict(row)
+
+    def mark_diff_annotations_submitted(
+        self, job_id: str, annotation_ids: list[str], review_id: str, *, _conn: sqlite3.Connection | None = None,
+    ) -> int:
+        _validate_job_id(job_id)
+        _validate_id(review_id, "review_id")
+        if not isinstance(annotation_ids, list) or not annotation_ids:
+            raise RelayError("invalid_args", "Expected non-empty annotation_ids")
+        now = utc_now()
+        with self._connect(write=True) if _conn is None else nullcontext(_conn) as conn:
+            changed = conn.executemany(
+                "UPDATE diff_annotations SET status='submitted', submitted_review_id=?, updated_at=? "
+                "WHERE job_id=? AND annotation_id=? AND status='open'",
+                ((review_id, now, job_id, _validate_id(a, "annotation_id")) for a in annotation_ids),
+            ).rowcount
+            if changed != len(annotation_ids):
+                raise RelayError("annotation_conflict", "Selection must contain distinct open annotations for this job")
+            return changed
 
     def post_message(self, thread_id: str, *, sender: str, role: str, body: str, kind: str = "message",
                      recipient: str | None = None, artifact_refs: list[str] | None = None,
@@ -194,7 +278,7 @@ class HubStore(ArtifactStore):
     def record_external_review(self, *, job_id: str, verdict: str, reviewer: str, summary: str,
                                findings: list[str], blocking_findings: list[str], thread_id: str | None = None,
                                must_preserve: list[str] | None = None, body: str = "",
-                               review_id: str | None = None) -> dict[str, Any]:
+                               review_id: str | None = None, _conn: sqlite3.Connection | None = None) -> dict[str, Any]:
         _validate_job_id(job_id)
         if verdict not in ("PASS", "CHANGES_REQUESTED"):
             raise RelayError("invalid_args", f"Invalid verdict {verdict!r}")
@@ -207,7 +291,7 @@ class HubStore(ArtifactStore):
         thread_id = _opt_id(thread_id, "thread_id")
         rid = _opt_id(review_id, "review_id") or _new_id("rev")
         now = utc_now()
-        with self._connect(write=True) as conn:
+        with self._connect(write=True) if _conn is None else nullcontext(_conn) as conn:
             trow = self._require_thread(conn, thread_id) if thread_id is not None else None
             if trow is not None:
                 preserve = _merge_unique(_list_field(trow, "must_preserve_json"), preserve)

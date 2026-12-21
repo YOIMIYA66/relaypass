@@ -359,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
             raise
         pretty = bool(getattr(args, "pretty", False))
 
+        if args.command == "eval":
+            from .eval_export import run_export
+
+            root = args.state_dir or Path(resolve_config()["resolved"].get("state_dir") or default_state_dir())
+            return run_export(root, output=args.output, fmt=args.format, kinds=args.kind,
+                              since_days=args.since_days, limit=args.limit)
         if args.command == "tunnel":
             return run_tunnel_command(args)
         if args.command == "probe":

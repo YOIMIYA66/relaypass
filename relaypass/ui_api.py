@@ -12,7 +12,10 @@ from typing import Any
 
 from .apply import apply_job_patch, check_patch_overlaps
 from .core import RelayError, extract_blocking_findings
+from .eval_export import redact_sensitive_text
+from .hub_artifacts import _unlinked
 from .hub_cli import build_workbench_snapshot
+from .hub_review import apply_external_review_to_job, build_external_rework_prompt, normalize_external_review
 from .hub_store import HubStore
 from .hub_workbench import build_handoff_prompt
 from .mcp_repo_tools import redact_secrets
@@ -472,6 +475,78 @@ def _file_evidence(patch: str, job: dict[str, Any]) -> list[dict[str, Any]]:
     return files
 
 
+def _annotation_view(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: _safe_text(redact_sensitive_text(value), 8192) if isinstance(value, str) else value
+            for key, value in row.items()}
+
+
+def _finding(row: dict[str, Any]) -> str:
+    suffix = f" [tag:{row['behavior_tag']}]" if row["behavior_tag"] else ""
+    comment = " ".join(row["comment"].splitlines())
+    return f"[{row['severity']}] {row['path']}:{row['line']} ({row['side']}){suffix}: {comment}"
+
+
+def action_annotations(
+    store: JobStore, hub: HubStore, job_id: str, verb: str, body: dict[str, Any],
+) -> dict[str, Any]:
+    _unlinked(store.job_file(job_id))
+    _load_job(store, job_id)
+    if verb == "annotations":
+        if not {"path", "line", "comment"} <= body.keys():
+            raise RelayError("invalid_args", "Expected path, line and comment")
+        row = hub.create_diff_annotation(job_id, **body)
+        return {"ok": True, "annotation": _annotation_view(row)}
+    if verb == "annotations/delete":
+        deleted = hub.delete_diff_annotation(job_id, body.get("annotation_id", ""))
+        return {"ok": True, "annotation_id": deleted["annotation_id"]}
+    if verb != "annotations/submit-rework":
+        raise RelayError("invalid_args", "Unknown annotation action")
+    ids = body.get("annotation_ids")
+    if "annotation_ids" in body and (not isinstance(ids, list) or not ids
+                                     or any(not isinstance(a, str) for a in ids) or len(set(ids)) != len(ids)):
+        raise RelayError("invalid_args", "Expected a non-empty list of distinct annotation IDs")
+    summary = body.get("summary", "")
+    if not isinstance(summary, str) or len(summary) > 2000 or re.search(r"[\x00\ud800-\udfff]", summary):
+        raise RelayError("invalid_args", "Invalid summary")
+    tid = hub.validate_id(body["thread_id"], "thread_id") if "thread_id" in body else None
+    reviewer = "workbench-xray"
+    for path in (store.active_path, store.lock_path, store.lock_path.with_name(store.lock_path.name + ".guard"),
+                 store.job_dir(job_id) / "events.jsonl"):
+        _unlinked(path)
+    # Claim the job before reading its state. Keep selection and review in the same Hub transaction.
+    with store.hold_job(job_id, op="submit-rework"), hub._connect(write=True) as conn:
+        job = _load_job(store, job_id)
+        if job.get("state") in ACTIVE_JOB_STATES:
+            raise RelayError("job_running", "Job is active")
+        if tid and hub._require_thread(conn, tid)["job_id"] not in (None, job_id):
+            raise RelayError("invalid_args", "Thread belongs to another job")
+        wanted = set(ids) if ids is not None else None
+        rows = [_annotation_view(dict(row)) for row in conn.execute(
+            "SELECT * FROM diff_annotations WHERE job_id=? AND status='open' ORDER BY path,line,created_at,annotation_id",
+            (job_id,),
+        ) if wanted is None or row["annotation_id"] in wanted]
+        if not rows or (wanted is not None and len(rows) != len(wanted)):
+            raise RelayError("annotation_conflict", "Refresh and select open annotations for this job")
+        review = normalize_external_review(
+            verdict="CHANGES_REQUESTED", summary=redact_sensitive_text(summary), findings=[_finding(r) for r in rows],
+        )
+        recorded = hub.record_external_review(
+            job_id=job_id, thread_id=tid, reviewer=reviewer, verdict=review["verdict"], summary=review["summary"],
+            findings=review["findings"], blocking_findings=review["blocking_findings"], _conn=conn,
+        )
+        rid = recorded["review_id"]
+        count = hub.mark_diff_annotations_submitted(job_id, [r["annotation_id"] for r in rows], rid, _conn=conn)
+        review["must_preserve"] = [_safe_text(redact_sensitive_text(pin)) for pin in recorded["must_preserve"]]
+        blocking = review["blocking_findings"]
+        prompt = build_external_rework_prompt(
+            reviewer=reviewer, blocking_findings=blocking, must_preserve=review["must_preserve"],
+        ) if blocking else ""
+        # The bridge rechecks terminal states. Any rejection rolls back all Hub changes.
+        apply_external_review_to_job(store, job_id=job_id, review=review, reviewer=reviewer, review_id=rid)
+    return {"ok": True, "review_id": rid, "submitted_count": count, "blocking_findings": blocking,
+            "advisory_findings": review["advisory_findings"], "rework_prompt": prompt}
+
+
 def build_job_xray(
     store: JobStore, hub: HubStore, job_id: str, *, max_diff_chars: int = 128000,
 ) -> dict[str, Any]:
@@ -487,6 +562,7 @@ def build_job_xray(
         "verify": _safe_evidence(job.get("last_verify")), "reviews": _review_view(hub, job, job_id),
         "overlaps": _overlap_view(store, job, job_id), "files": files,
         "truncated": truncated, "file_count": len(files),
+        "annotations": [_annotation_view(r) for r in hub.list_diff_annotations(job_id, limit=2**63 - 1)],
     }
 
 
