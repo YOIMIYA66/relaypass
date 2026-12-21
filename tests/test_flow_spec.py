@@ -10,6 +10,7 @@ import pytest
 
 from relaypass import flow as flow_mod
 from relaypass.core import RelayError
+from relaypass.events import load_flow_checkpoint
 from relaypass.flow_spec import (
     FlowSpec,
     StepSpec,
@@ -243,6 +244,41 @@ def test_failure_stops_downstream_and_resume_skips_success(
     assert resumed["ok"] is True and resumed["completed_steps"] == ["a", "b", "c"]
     assert resumed["steps"]["a"]["job_id"] == first["steps"]["a"]["job_id"]
     assert resumed["steps"]["a"]["summary"] == "A original"
+
+
+@pytest.mark.parametrize("state", ["verify_failed", "need_input", "review_failed", "budget_exceeded"])
+def test_non_ok_dag_step_stops_downstream_and_is_not_checkpointed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    flow_id = f"stop-{state}"
+    data = _data()
+    data["flow"]["id"] = flow_id
+    data["steps"] = [
+        {"id": "A", "kind": "run", "agent": "reader", "prompt": "A"},
+        {"id": "B", "kind": "run", "agent": "reader", "prompt": "B", "depends_on": ["A"]},
+    ]
+    spec = parse_flow_spec(data)
+    state_dir = tmp_path / f"state-{state}"
+    calls: list[str] = []
+    _install_run_router(
+        monkeypatch, tmp_path, calls, {"A": {"state": state, "gate_passed": True}, "B": {}}
+    )
+
+    result = run_flow_spec(spec, cwd=tmp_path, state_dir=state_dir)
+
+    assert calls == ["A"]
+    assert result["ok"] is False and result["completed_steps"] == [] and result["failed_steps"] == ["A"]
+    assert result["steps"]["A"]["gate_passed"] is True and result["steps"]["A"]["ok"] is False
+    assert "B" not in result["steps"]
+    assert "A" not in load_flow_checkpoint(state_dir, flow_id)["completed_stages"]
+
+    calls.clear()
+    _install_run_router(monkeypatch, tmp_path, calls, {"A": {"summary": "A fixed"}, "B": {"summary": "B done"}})
+    resumed = run_flow_spec(spec, cwd=tmp_path, state_dir=state_dir, resume_from=flow_id)
+
+    assert calls == ["A", "B"]
+    assert resumed["ok"] is True and resumed["completed_steps"] == ["A", "B"] and resumed["failed_steps"] == []
+    assert set(load_flow_checkpoint(state_dir, flow_id)["completed_stages"]) == {"A", "B"}
 
 
 def test_cycle_and_synthesize_steps_execute_with_fake_backend(

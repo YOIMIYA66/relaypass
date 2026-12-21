@@ -48,19 +48,178 @@ _CREDENTIAL = re.compile(
     r"""(?ix)(?:(?:bearer|token|api[_ -]?key|pass(?:word|wd)|secret(?:[_-]?key)?|private[_-]?key|authorization|
     storage_relpath|user(?:name)?)["']?\s*[:=]|\bbearer\s+|--(?:\w+[-_])?(?:token|api[_-]?key|password|secret)\s+)"""
 )
+_BLOCK_SCALAR = re.compile(r"^(?P<ind>[|>])(?P<flags>(?:[1-9][+-]?|[+-][1-9]?)?)(?:\s*#.*)?$")
 Record = dict[str, Any]
+
+
+def _strip_diff_prefix(line: str, diff_mode: bool) -> str:
+    if line[:1] in ("+", "-") or (diff_mode and line[:1] == " "):
+        return line[1:]
+    return line
+
+
+def _indent_width(body: str) -> int:
+    return len(body) - len(body.lstrip(" \t"))
 
 
 def redact_sensitive_text(text: str) -> str:
     # Remove entire PEM bodies before the shared detector replaces just the header.
     text = redact_secrets(_PRIVATE.sub("[REDACTED]", text))[0]
-    lines = []
-    continuation = False
-    for line in text.splitlines():
+    source_lines = text.splitlines()
+    diff_mode = any(
+        line.startswith(("diff --git ", "@@ ", "+++ ", "--- ")) or (line[:1] in ("+", "-") and len(line) > 1)
+        for line in source_lines
+    )
+    lines: list[str] = []
+    mode: str | None = None
+    base_indent = 0
+    block_indent: int | None = None
+    plain_indented = False
+    fail_closed = False
+    for line in source_lines:
+        body = _strip_diff_prefix(line, diff_mode)
         match = _CREDENTIAL.search(line)
-        lines.append("[REDACTED]" if continuation or match else line)
-        continuation = bool(match and not line[match.end():].strip()) or (continuation and not line.strip())
+        if fail_closed:
+            lines.append("[REDACTED]")
+            continue
+        if mode == "block":
+            if not body.strip():
+                lines.append("[REDACTED]")
+                continue
+            leading = body[: len(body) - len(body.lstrip(" \t"))]
+            if "\t" in leading:
+                fail_closed = True
+                lines.append("[REDACTED]")
+                continue
+            indent = _indent_width(body)
+            if block_indent is None and indent > base_indent:
+                block_indent = indent
+                lines.append("[REDACTED]")
+                continue
+            if block_indent is not None and indent >= block_indent:
+                lines.append("[REDACTED]")
+                continue
+            if block_indent is not None and indent > base_indent:
+                fail_closed = True
+                lines.append("[REDACTED]")
+                continue
+            mode = None
+        if mode == "plain":
+            if not body.strip():
+                lines.append("[REDACTED]")
+                continue
+            if match is None:
+                indent = _indent_width(body)
+                if indent > base_indent:
+                    lines.append("[REDACTED]")
+                    plain_indented = True
+                    continue
+                if not plain_indented:
+                    lines.append("[REDACTED]")
+                    mode = None
+                    continue
+                mode = None
+        if match is None:
+            lines.append(line)
+            continue
+        lines.append("[REDACTED]")
+        remainder = line[match.end():].strip()
+        scalar = _BLOCK_SCALAR.match(remainder)
+        if scalar:
+            mode = "block"
+            base_indent = _indent_width(body)
+            digit = re.search(r"[1-9]", scalar.group("flags"))
+            block_indent = base_indent + int(digit.group()) if digit else None
+            fail_closed = False
+        else:
+            mode = "plain" if not remainder else None
+            base_indent = _indent_width(body)
+            plain_indented = False
     return "\n".join(lines)
+
+
+_PATH_HARD_STOPS = frozenset("\"'<>`\r\n\t,;:!?()[]{}")
+_ABS_PATH_START = re.compile(
+    r"""(?i)(?:[a-z]:/|//|(?<!<WORKSPACE>)(?<!<HOME>)(?<!<STATE>)(?<![\w./])/(?!/))"""
+)
+_PATH_EXT = re.compile(r"\.[A-Za-z0-9_]{1,16}$")
+
+
+def _path_looks_continued(token: str) -> bool:
+    token = token.rstrip(".")
+    return "/" in token or bool(_PATH_EXT.search(token)) or token.startswith(".")
+
+
+def _path_end(text: str, start: int, pos: int, *, quoted: bool) -> int:
+    if quoted:
+        quote = text[start - 1]
+        while pos < len(text) and text[pos] not in (quote, "\r", "\n"):
+            pos += 1
+        return pos
+    end = len(text)
+    while pos < end:
+        ch = text[pos]
+        if ch in _PATH_HARD_STOPS:
+            break
+        if ch == " ":
+            j = pos
+            while j < end and text[j] == " ":
+                j += 1
+            if j >= end or text[j] in _PATH_HARD_STOPS or text[j] in "\r\n\t":
+                break
+            k = j
+            while k < end and text[k] not in " \t\r\n" and text[k] not in _PATH_HARD_STOPS:
+                k += 1
+            if not _path_looks_continued(text[j:k]):
+                break
+            pos = j
+            continue
+        pos += 1
+    while pos > start and text[pos - 1] == ".":
+        pos -= 1
+    return pos
+
+
+def _replace_labeled_paths(value: str, pattern: re.Pattern[str], label: str) -> str:
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = pattern.search(value, pos)
+        if match is None:
+            break
+        start, end = match.start(), match.end()
+        quoted = start > 0 and value[start - 1] in "\"'"
+        tail_end = end
+        if end < len(value) and value[end] in "/ \t":
+            candidate = _path_end(value, start, end, quoted=quoted)
+            if candidate > end:
+                tail_end = candidate
+        out.append(value[pos:start])
+        out.append(label)
+        pos = tail_end
+    if not out:
+        return value
+    out.append(value[pos:])
+    return "".join(out)
+
+
+def _replace_abs_paths(value: str) -> str:
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _ABS_PATH_START.search(value, pos)
+        if match is None:
+            break
+        start, end = match.start(), match.end()
+        quoted = start > 0 and value[start - 1] in "\"'"
+        tail_end = _path_end(value, start, end, quoted=quoted)
+        out.append(value[pos:start])
+        out.append("<PATH>")
+        pos = tail_end if tail_end > start else end
+    if not out:
+        return value
+    out.append(value[pos:])
+    return "".join(out)
 
 
 def sanitize_export_text(text: str, cwd: str | Path | None = None, *, state_dir: Path | None = None,
@@ -76,9 +235,10 @@ def sanitize_export_text(text: str, cwd: str | Path | None = None, *, state_dir:
     for root, label in sorted(roots, key=lambda pair: -len(pair[0])):
         if root and root != ".":
             flags = re.I if re.match(r"^[A-Za-z]:|^//", root) else 0
-            value = re.sub(re.escape(root) + r"(?=/|$|[\s:,'\";)])", label, value, flags=flags)
-    value = _HOME.sub("<HOME>", value)
-    value = re.sub(r"""(?i)(?:[a-z]:/|//|(?<!<WORKSPACE>)(?<!<HOME>)(?<!<STATE>)(?<![\w./])/(?!/))[^\s"'<>]*""", "<PATH>", value)
+            pattern = re.compile(re.escape(root) + r"(?=/|$|[\s:,'\";)])", flags)
+            value = _replace_labeled_paths(value, pattern, label)
+    value = _replace_labeled_paths(value, _HOME, "<HOME>")
+    value = _replace_abs_paths(value)
     value = re.sub(r"\bhub_artifacts/[^\s]+", "<ARTIFACT>", value)
     users.update((os.environ.get("USER", ""), os.environ.get("USERNAME", "")))
     if len(users) > 128:

@@ -17,8 +17,7 @@ from .flow_worktree import prepare_shared_worktree, shared_worktree_checkpoint_f
 from .runner import TERMINAL_STATES, accept_job, reply_job, revert_job, review_job, run_cycle, start_job
 from .store import JobStore
 
-_NOT_OK_STATES = frozenset({"error", "gate_failed", "blocked", "cancelled"})
-_RESUME_NOT_OK_STATES = _NOT_OK_STATES | {"verify_failed", "review_failed", "budget_exceeded", "need_input"}
+_NOT_OK_STATES = frozenset("error failed errored aborted gate_failed blocked cancelling cancelled verify_failed review_failed budget_exceeded need_input changes_requested revert_incomplete waiting_approval".split())
 _SEQUENCE_FIELDS = frozenset({"allow", "deny", "audit_logs", "verify_cmds"})
 _WORKTREE_ATTEMPTS = 4
 
@@ -30,7 +29,7 @@ def _string_tuple(value: Sequence[str] | None) -> tuple[str, ...]:
 
 
 def _stage_succeeded(stage: str, record: dict[str, Any]) -> bool:
-    return bool(stage) and bool(record.get("gate_passed")) and record.get("state") not in _RESUME_NOT_OK_STATES
+    return bool(stage) and bool(record.get("gate_passed")) and record.get("state") not in _NOT_OK_STATES
 
 
 @dataclass(frozen=True)

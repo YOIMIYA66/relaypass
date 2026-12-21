@@ -68,6 +68,42 @@ def _seed_job(
     return job
 
 
+def _seed_flow_checkpoint(
+    store: JobStore,
+    flow_id: str,
+    *,
+    cwd: str | None,
+    raw: str | None = None,
+    **extra: Any,
+) -> None:
+    path = store.root / "flows" / flow_id / "flow.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if raw is not None:
+        path.write_text(raw, encoding="utf-8")
+        return
+    record: dict[str, Any] = {
+        "flow_id": flow_id,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+        "completed_stages": {},
+        **extra,
+    }
+    if cwd is not None:
+        record["cwd"] = cwd
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _tool_result(server: RelaypassMcpServer, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    response = server.handle_message({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    assert response is not None and "error" not in response
+    return response["result"]
+
+
 @pytest.fixture()
 def workspace(tmp_path: Path) -> tuple[Path, Path, Path]:
     root = tmp_path / "root"
@@ -115,7 +151,10 @@ def test_tool_policy_checks_paths_and_jobs(tmp_path: Path, workspace: tuple[Path
     policy = build_mcp_policy(allowed_roots=[root])
     store = _store(tmp_path)
     spec = root / "flow.toml"
-    spec.write_text("", encoding="utf-8")
+    spec.write_text(
+        '[agents.a]\nbackend = "fake"\n\n[[steps]]\nid = "s1"\nkind = "run"\nagent = "a"\nprompt = "work"\n',
+        encoding="utf-8",
+    )
 
     check_tool_policy(policy, store, "relaypass_flow_run", {"cwd": str(inside), "spec_path": str(spec)})
     _expect_denied(check_tool_policy, policy, store, "relaypass_flow_run", {"cwd": str(outside), "spec_path": str(spec)})
@@ -143,6 +182,76 @@ def test_resource_policy_checks_job_roots(tmp_path: Path, workspace: tuple[Path,
     check_resource_policy(policy, store, "relaypass://job/job-inside/report")
     _expect_denied(check_resource_policy, policy, store, "relaypass://job/job-outside")
     _expect_denied(check_resource_policy, policy, store, "relaypass://job/job-outside/report")
+
+
+def test_flow_resource_policy_isolates_projects_sharing_store(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    root_a = tmp_path / "project-a"
+    root_b = tmp_path / "project-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    _seed_flow_checkpoint(store, "flow-a", cwd=str(root_a))
+    _seed_flow_checkpoint(store, "flow-b", cwd=str(root_b))
+    _seed_flow_checkpoint(store, "flow-missing-cwd", cwd=None)
+    _seed_flow_checkpoint(store, "flow-corrupt", cwd=None, raw="{not json")
+    policy = build_mcp_policy(allowed_roots=[root_a])
+    server = RelaypassMcpServer(store, policy=policy)
+
+    listed = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+    assert listed is not None
+    uris = [resource["uri"] for resource in listed["result"]["resources"]]
+    assert uris == ["relaypass://flow/flow-a"]
+
+    allowed = server.handle_message(
+        {"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "relaypass://flow/flow-a"}}
+    )
+    assert allowed is not None and "error" not in allowed
+    checkpoint = json.loads(allowed["result"]["contents"][0]["text"])
+    assert checkpoint["flow_id"] == "flow-a"
+
+    for uri in ("relaypass://flow/flow-b", "relaypass://flow/flow-missing-cwd", "relaypass://flow/flow-corrupt"):
+        denied = server.handle_message(
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": uri}}
+        )
+        assert denied is not None
+        assert denied["error"]["code"] == -32602
+        assert denied["error"]["data"]["code"] == "policy_denied"
+
+    _expect_denied(check_resource_policy, policy, store, "https://example.invalid/flow/flow-a")
+    _expect_denied(check_resource_policy, policy, store, "relaypass://flow/../bad")
+
+
+def test_flow_resource_policy_validates_managed_worktree_provenance(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    root_a = tmp_path / "project-a"
+    root_b = tmp_path / "project-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    wt_a = store.root / "flows" / "flow-shared-a" / "worktree"
+    wt_b = store.root / "flows" / "flow-shared-b" / "worktree"
+    steps_a = {"s1": {"raw": {"cwd": str(store.root / "worktrees" / "job-1"), "source_cwd": str(root_a)}}}
+    _seed_flow_checkpoint(
+        store,
+        "flow-shared-a",
+        cwd=str(wt_a),
+        source_cwd=str(root_a),
+        shared_worktree=True,
+        shared_worktree_path=str(wt_a),
+        completed_stages=steps_a,
+    )
+    _seed_flow_checkpoint(
+        store,
+        "flow-shared-b",
+        cwd=str(wt_b),
+        source_cwd=str(root_b),
+        shared_worktree=True,
+        shared_worktree_path=str(wt_b),
+    )
+    policy = build_mcp_policy(allowed_roots=[root_a])
+    check_resource_policy(policy, store, "relaypass://flow/flow-shared-a")
+    _expect_denied(check_resource_policy, policy, store, "relaypass://flow/flow-shared-b")
+    _seed_flow_checkpoint(store, "flow-managed-no-source", cwd=str(store.root / "flows" / "flow-managed-no-source" / "worktree"))
+    _expect_denied(check_resource_policy, policy, store, "relaypass://flow/flow-managed-no-source")
 
 
 # ---------------------------------------------------------------- policy: backends
@@ -280,6 +389,185 @@ def test_verify_cmd_allowlist(tmp_path: Path) -> None:
         check_tool_policy(policy, store, "relaypass_start", dict(base, verify_cmds=commands))
     for commands in (["pytest-q"], ["npm test"], ["ruff checkx"], ["pytest -q && rm -rf /"], ["pytest; whoami"]):
         _expect_denied(check_tool_policy, policy, store, "relaypass_start", dict(base, verify_cmds=commands))
+
+
+# --------------------------------------------------- policy: resolved flow agents
+
+
+_CYCLE_FLOW = (
+    '[agents.worker]\nbackend = "fake"\n{worker_extra}\n'
+    '[agents.reviewer]\nbackend = "{reviewer_backend}"\nrole = "readonly"\n'
+    '[[steps]]\nid = "s1"\nkind = "cycle"\nagent = "worker"\nreviewer = "reviewer"\nprompt = "go"\n'
+)
+
+
+def _write_cycle_flow(
+    path: Path,
+    *,
+    worker_extra: str = "",
+    reviewer_backend: str = "fake",
+    flow_extra: str = "",
+) -> Path:
+    prefix = f"[flow]\n{flow_extra}\n" if flow_extra else ""
+    path.write_text(
+        prefix + _CYCLE_FLOW.format(worker_extra=worker_extra, reviewer_backend=reviewer_backend),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_flow_run_require_worktree_applies_to_resolved_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = _store(tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr("relaypass.mcp_tools.run_flow_spec", lambda *a, **k: calls.append("run") or {"ok": True})
+    policy = build_mcp_policy(allowed_roots=[repo], require_worktree=True)
+    server = RelaypassMcpServer(store, policy=policy)
+
+    loose = _write_cycle_flow(repo / "loose.toml", worker_extra="worktree = false")
+    args = {"cwd": str(repo), "spec_path": str(loose)}
+    result = _tool_result(server, "relaypass_flow_run", args)
+    assert result["isError"] is True
+    assert json.loads(result["content"][0]["text"])["error"]["code"] == "policy_denied"
+    dispatched = _tool_result(server, "relaypass_dispatch", {"tool": "relaypass_flow_run", "arguments": args})
+    assert dispatched["isError"] is True
+    assert json.loads(dispatched["content"][0]["text"])["error"]["code"] == "policy_denied"
+    assert calls == []
+
+    isolated = _write_cycle_flow(repo / "isolated.toml", worker_extra="worktree = true")
+    check_tool_policy(policy, store, "relaypass_flow_run", {"cwd": str(repo), "spec_path": str(isolated)})
+    shared = _write_cycle_flow(
+        repo / "shared.toml", worker_extra="worktree = false", flow_extra="shared_worktree = true"
+    )
+    check_tool_policy(policy, store, "relaypass_flow_run", {"cwd": str(repo), "spec_path": str(shared)})
+
+
+def test_flow_run_policy_checks_allowed_backends_for_reviewers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = _store(tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr("relaypass.mcp_tools.run_flow_spec", lambda *a, **k: calls.append("run") or {"ok": True})
+    policy = build_mcp_policy(allowed_roots=[repo], allowed_backends=["fake"])
+    server = RelaypassMcpServer(store, policy=policy)
+
+    flow = _write_cycle_flow(repo / "flow.toml", reviewer_backend="gemini")
+    args = {"cwd": str(repo), "spec_path": str(flow)}
+    result = _tool_result(server, "relaypass_flow_run", args)
+    assert result["isError"] is True
+    assert json.loads(result["content"][0]["text"])["error"]["code"] == "policy_denied"
+    dispatched = _tool_result(server, "relaypass_dispatch", {"tool": "relaypass_flow_run", "arguments": args})
+    assert dispatched["isError"] is True
+    assert json.loads(dispatched["content"][0]["text"])["error"]["code"] == "policy_denied"
+    assert calls == []
+
+    allowed = _write_cycle_flow(repo / "allowed.toml", reviewer_backend="fake")
+    check_tool_policy(policy, store, "relaypass_flow_run", {"cwd": str(repo), "spec_path": str(allowed)})
+
+
+def test_flow_run_policy_checks_verify_cmds_explicit_and_inherited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    global_config = tmp_path / "global.toml"
+    global_config.write_text("", encoding="utf-8")
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(global_config))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".relaypass.toml").write_text(
+        '[profiles.coder]\nbackend = "fake"\nverify_cmds = ["npm test"]\n', encoding="utf-8"
+    )
+    store = _store(tmp_path)
+    inherited = repo / "inherited.toml"
+    inherited.write_text(
+        '[agents.worker]\nprofile = "coder"\n\n[[steps]]\nid = "s1"\nkind = "run"\nagent = "worker"\nprompt = "go"\n',
+        encoding="utf-8",
+    )
+    explicit = repo / "explicit.toml"
+    explicit.write_text(
+        '[agents.worker]\nbackend = "fake"\nverify_cmds = ["pytest -q"]\n\n'
+        '[[steps]]\nid = "s1"\nkind = "run"\nagent = "worker"\nprompt = "go"\n',
+        encoding="utf-8",
+    )
+    inherited_args = {"cwd": str(repo), "spec_path": str(inherited)}
+    explicit_args = {"cwd": str(repo), "spec_path": str(explicit)}
+
+    _expect_denied(
+        check_tool_policy, build_mcp_policy(disable_verify_cmds=True), store, "relaypass_flow_run", inherited_args
+    )
+    _expect_denied(
+        check_tool_policy,
+        build_mcp_policy(verify_cmd_allowlist=["pytest"]),
+        store,
+        "relaypass_flow_run",
+        inherited_args,
+    )
+    check_tool_policy(
+        build_mcp_policy(verify_cmd_allowlist=["npm test"]), store, "relaypass_flow_run", inherited_args
+    )
+    _expect_denied(
+        check_tool_policy, build_mcp_policy(disable_verify_cmds=True), store, "relaypass_flow_run", explicit_args
+    )
+    _expect_denied(
+        check_tool_policy,
+        build_mcp_policy(verify_cmd_allowlist=["ruff check"]),
+        store,
+        "relaypass_flow_run",
+        explicit_args,
+    )
+    check_tool_policy(
+        build_mcp_policy(verify_cmd_allowlist=["pytest"]), store, "relaypass_flow_run", explicit_args
+    )
+
+    calls: list[str] = []
+    monkeypatch.setattr("relaypass.mcp_tools.run_flow_spec", lambda *a, **k: calls.append("run") or {"ok": True})
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(disable_verify_cmds=True))
+    result = _tool_result(server, "relaypass_flow_run", inherited_args)
+    assert result["isError"] is True
+    assert json.loads(result["content"][0]["text"])["error"]["code"] == "policy_denied"
+    assert calls == []
+
+
+def test_flow_run_require_approval_pauses_before_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = _store(tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr("relaypass.mcp_tools.run_flow_spec", lambda *a, **k: calls.append("run") or {"ok": True})
+    policy = build_mcp_policy(allowed_roots=[repo], require_approval=True)
+    server = RelaypassMcpServer(store, policy=policy)
+
+    loose = _write_cycle_flow(repo / "loose.toml")
+    loose_args = {"cwd": str(repo), "spec_path": str(loose)}
+    result = _tool_result(server, "relaypass_flow_run", loose_args)
+    assert result["isError"] is False
+    payload = json.loads(result["content"][0]["text"])
+    assert payload["status"] == "waiting_approval"
+    assert payload["approval"]["action"] == "non_worktree_write"
+    dispatched = _tool_result(server, "relaypass_dispatch", {"tool": "relaypass_flow_run", "arguments": loose_args})
+    assert dispatched["isError"] is False
+    assert json.loads(dispatched["content"][0]["text"])["status"] == "waiting_approval"
+    assert calls == []
+
+    verify = _write_cycle_flow(repo / "verify.toml", worker_extra='worktree = true\nverify_cmds = ["pytest"]')
+    verify_payload = json.loads(
+        _tool_result(server, "relaypass_flow_run", {"cwd": str(repo), "spec_path": str(verify)})["content"][0]["text"]
+    )
+    assert verify_payload["status"] == "waiting_approval"
+    assert verify_payload["approval"]["action"] == "unapproved_verify_cmds"
+    assert calls == []
+
+    clean = _write_cycle_flow(repo / "clean.toml", worker_extra="worktree = true")
+    clean_result = _tool_result(server, "relaypass_flow_run", {"cwd": str(repo), "spec_path": str(clean)})
+    assert clean_result["isError"] is False
+    assert clean_result["structuredContent"] == {"ok": True}
+    assert calls == ["run"]
 
 
 # ------------------------------------------------------------- policy: audit report
@@ -516,6 +804,40 @@ def test_notification_returns_202(tmp_path: Path) -> None:
     assert result["body"] == b""
 
 
+def test_invalid_initialize_does_not_allocate_session(tmp_path: Path) -> None:
+    with _running(tmp_path) as server:
+        token = server.bearer_token
+        before = len(server._sessions)
+        bad_params = _request(
+            server,
+            "POST",
+            server.path,
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["bad"]},
+            token=token,
+        )
+        assert bad_params["status"] == 200
+        assert "mcp-session-id" not in bad_params["headers"]
+        assert json.loads(bad_params["body"])["error"]["code"] == -32602
+        assert len(server._sessions) == before
+
+        bad_rpc = _request(
+            server,
+            "POST",
+            server.path,
+            body={"jsonrpc": "1.0", "id": 2, "method": "initialize", "params": {}},
+            token=token,
+        )
+        assert bad_rpc["status"] == 200
+        assert "mcp-session-id" not in bad_rpc["headers"]
+        assert json.loads(bad_rpc["body"])["error"]["code"] == -32600
+        assert len(server._sessions) == before
+
+        good = _request(server, "POST", server.path, body=_init_body(3), token=token)
+        assert good["status"] == 200
+        assert good["headers"].get("mcp-session-id")
+        assert len(server._sessions) == before + 1
+
+
 def test_tools_call_json(tmp_path: Path) -> None:
     with _running(tmp_path) as server:
         body = {
@@ -644,3 +966,52 @@ def test_serve_http_announces_and_returns_zero(tmp_path: Path, monkeypatch: pyte
     assert metadata["auth_mode"] == "bearer"
     assert metadata["token_generated"] is True
     assert metadata["bearer_token"] == "generated-token"
+
+
+def test_flow_run_resume_from_enforces_allowed_roots_and_resumed_shared_worktree(tmp_path: Path) -> None:
+    from relaypass.events import save_flow_checkpoint
+
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    spec_a = proj_a / "flow.toml"
+    spec_a.write_text(
+        "[flow]\nid = \"flow-a\"\n\n[agents.ro]\nbackend = \"fake\"\nrole = \"readonly\"\n\n"
+        "[[steps]]\nid = \"s1\"\nkind = \"run\"\nagent = \"ro\"\nprompt = \"hi\"\n",
+        encoding="utf-8",
+    )
+    store = JobStore(tmp_path / "state")
+    save_flow_checkpoint(
+        store.root,
+        {"flow_id": "flow-b-secret", "cwd": str(proj_b), "completed_stages": {}},
+    )
+    wt_a = store.root / "flows" / "flow-a-orig" / "worktree"
+    wt_a.mkdir(parents=True)
+    save_flow_checkpoint(
+        store.root,
+        {
+            "flow_id": "flow-a-resumed",
+            "cwd": str(wt_a),
+            "shared_worktree_source_cwd": str(proj_a),
+            "shared_worktree_path": str(wt_a),
+            "completed_stages": {},
+        },
+    )
+    policy = build_mcp_policy([proj_a])
+    with pytest.raises(RelayError) as exc:
+        check_tool_policy(
+            policy,
+            store,
+            "relaypass_flow_run",
+            {"cwd": str(proj_a), "spec_path": str(spec_a), "resume_from": "flow-b-secret"},
+        )
+    assert exc.value.code == "policy_denied"
+    # Resuming an authorized flow whose managed worktree belongs to its prior flow_id is allowed.
+    check_resource_policy(policy, store, "relaypass://flow/flow-a-resumed")
+    check_tool_policy(
+        policy,
+        store,
+        "relaypass_flow_run",
+        {"cwd": str(proj_a), "spec_path": str(spec_a), "resume_from": "flow-a-resumed", "dry_run": True},
+    )

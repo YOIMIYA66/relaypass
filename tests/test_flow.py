@@ -369,3 +369,49 @@ def test_jobstore_is_reused_and_shared_state_dir(tmp_path: Path, monkeypatch: py
     assert ctx.quiet is True and ctx.auto_revert_on_gate_fail is False and ctx.cwd == repo
     ctx.run(agent("fake", "fake-worker", role="readonly"), "ping", timeout=5, effort="low")
     assert ctx.store.list_jobs()[0]["effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["verify_failed", "need_input", "review_failed", "budget_exceeded", "changes_requested", "waiting_approval"],
+)
+def test_non_ok_states_with_passing_gate_fail_result_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    calls: list[str] = []
+
+    def fake_start_job(*_args: Any, brief: str, job_id: str | None = None, **_kwargs: Any) -> dict[str, Any]:
+        calls.append(brief)
+        return {
+            "job_id": job_id or f"job-{len(calls)}",
+            "state": state,
+            "backend": "fake",
+            "model": "fake-worker",
+            "role": "worker",
+            "touched_files": [],
+            "last_round": {
+                "kind": "run",
+                "backend": "fake",
+                "model": "fake-worker",
+                "role": "worker",
+                "duration_ms": 1,
+                "parsed": {"status": "DONE", "summary": state},
+                "gate": {"passed": True},
+            },
+        }
+
+    monkeypatch.setattr(flow_mod, "start_job", fake_start_job)
+    state_dir = tmp_path / "state"
+    worker = agent("fake", "fake-worker")
+
+    with flow(tmp_path, state_dir=state_dir, flow_id="non-ok-flow") as ctx:
+        result = ctx.run(worker, "A", stage="A")
+        assert result.state == state and result.gate_passed is True and result.ok is False
+
+    checkpoint = json.loads((state_dir / "flows" / "non-ok-flow" / "flow.json").read_text(encoding="utf-8"))
+    assert "A" not in checkpoint["completed_stages"]
+    assert checkpoint["trace"][0]["stage"] == "A"
+
+    with flow(tmp_path, state_dir=state_dir, resume_from="non-ok-flow") as ctx:
+        rerun = ctx.run(worker, "A", stage="A")
+    assert calls == ["A", "A"] and rerun.state == state and rerun.ok is False
