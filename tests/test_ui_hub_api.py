@@ -12,8 +12,10 @@ from urllib.parse import urlencode
 
 import pytest
 
+from relaypass.core import RelayError
 from relaypass.store import JobStore
 from relaypass.ui_api import compute_state_revision
+from relaypass.ui_hub_api import prune_threads_action
 from relaypass.ui_server import _WorkbenchServer, create_ui_server
 
 
@@ -212,7 +214,7 @@ def test_close_archive_and_prune_endpoints(server: _WorkbenchServer) -> None:
     request(server, "/api/threads/prune", {"older_than_days": 7, "nope": True}, expected=400)
     request(server, "/api/threads/prune", {"older_than_days": True}, expected=400)
 
-    with patch.object(server.store, "active_slots", return_value={"job-active": {}}):
+    with patch.object(server.store, "_read_active_unlocked", return_value={"job-active": {}}):
         preview = request(server, "/api/threads/prune", {"older_than_days": 7, "dry_run": True})
         assert preview["dry_run"] is True and preview["count"] == 1
         assert preview["threads"][0]["thread_id"] == t_old
@@ -220,3 +222,79 @@ def test_close_archive_and_prune_endpoints(server: _WorkbenchServer) -> None:
         assert done["dry_run"] is False and done["count"] == 1
     assert hub.get_thread(t_old)["archived"] is True and hub.get_thread(t_old)["state"] == "closed"
     assert hub.get_thread(t_busy)["archived"] is False
+
+
+def test_prune_threads_action_holds_store_lock_and_excludes_live_slots(
+    server: _WorkbenchServer, tmp_path: Path
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    hub = server.hub
+    t_old = hub.create_thread(title="old")["thread_id"]
+    t_busy = hub.create_thread(title="busy", job_id="job-live")["thread_id"]
+    old_stamp = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat(timespec="microseconds")
+    with hub._connect(write=True) as conn:
+        conn.execute("UPDATE threads SET updated_at=? WHERE thread_id IN (?, ?)", (old_stamp, t_old, t_busy))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    server.store.acquire_slot("job-live", cwd=repo, role="worker", allow_globs=["src/**"])
+    try:
+        real_prune = hub.prune_threads
+        locked_during_prune: list[bool] = []
+
+        def spy_prune(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            locked_during_prune.append(server.store.lock_path.exists())
+            return real_prune(*args, **kwargs)
+
+        with patch.object(hub, "prune_threads", side_effect=spy_prune):
+            result = prune_threads_action(server.store, hub, {"older_than_days": 7, "dry_run": False})
+    finally:
+        server.store.release_slot("job-live")
+
+    assert locked_during_prune == [True]
+    assert result["count"] == 1
+    assert hub.get_thread(t_old)["archived"] is True
+    assert hub.get_thread(t_busy)["archived"] is False
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("failure", ["oserror", "relayerror", "corrupt_file"])
+def test_prune_threads_action_fails_closed_on_active_slot_errors(
+    server: _WorkbenchServer, monkeypatch: pytest.MonkeyPatch, failure: str, dry_run: bool
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    hub = server.hub
+    tid = hub.create_thread(title="old", job_id="job-active")["thread_id"]
+    old_stamp = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat(timespec="microseconds")
+    with hub._connect(write=True) as conn:
+        conn.execute("UPDATE threads SET updated_at=? WHERE thread_id=?", (old_stamp, tid))
+
+    corrupt_payload = "{not json"
+    if failure == "oserror":
+        expected_code = "active_slots_unreadable"
+
+        def unreadable() -> dict[str, Any]:
+            raise OSError("active file unavailable")
+
+        monkeypatch.setattr(server.store, "_read_active_unlocked", unreadable)
+    elif failure == "relayerror":
+        expected_code = "active_slots_corrupt"
+
+        def corrupt() -> dict[str, Any]:
+            raise RelayError("active_slots_corrupt", "boom")
+
+        monkeypatch.setattr(server.store, "_read_active_unlocked", corrupt)
+    else:
+        expected_code = "active_slots_corrupt"
+        server.store.active_path.write_text(corrupt_payload, encoding="utf-8")
+
+    with pytest.raises(RelayError) as exc:
+        prune_threads_action(server.store, hub, {"older_than_days": 7, "dry_run": dry_run, "close": True})
+    assert exc.value.code == expected_code
+
+    thread = hub.get_thread(tid)
+    assert thread["archived"] is False
+    assert thread["state"] != "closed"
+    if failure == "corrupt_file":
+        assert server.store.active_path.read_text(encoding="utf-8") == corrupt_payload

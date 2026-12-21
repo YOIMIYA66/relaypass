@@ -314,6 +314,86 @@ def _mcp_command(d: Path, roots_file: Path, tool_profile: str = DEFAULT_TOOL_PRO
     return shlex.join(argv)
 
 
+def _read_snapshot(path: Path) -> dict[str, Any] | None:
+    try:
+        if not path.is_file():
+            return None
+        raw = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    tools_hash = raw.get("tools_hash")
+    tool_count = raw.get("tool_count")
+    profile = raw.get("tool_profile")
+    if not isinstance(tools_hash, str) or not 0 < len(tools_hash) <= 64:
+        return None
+    if type(tool_count) is not int or tool_count < 0:
+        return None
+    return {
+        "version": raw.get("version"),
+        "tool_profile": profile if isinstance(profile, str) else None,
+        "tool_count": tool_count,
+        "tools_hash": tools_hash,
+    }
+
+
+def _resolve_tool_profile(
+    d: Path, previous: dict[str, Any], raw: str | None, *, config_exists: bool
+) -> str:
+    if raw is not None:
+        return normalize_tool_profile(raw)
+    recorded = previous.get("tool_profile")
+    if isinstance(recorded, str):
+        return normalize_tool_profile(recorded)
+    if config_exists:
+        return normalize_tool_profile(None)
+    profiles = d / "profiles"
+    snapshot_path = d / "mcp_tools_snapshot.json"
+    has_traces = snapshot_path.exists() or (profiles.is_dir() and any(profiles.iterdir()))
+    if not has_traces:
+        return normalize_tool_profile(None)
+    snapshot = _read_snapshot(snapshot_path)
+    if snapshot is not None and snapshot["tool_profile"] is not None:
+        try:
+            return normalize_tool_profile(snapshot["tool_profile"])
+        except RelayError:
+            pass
+    raise _fail("existing tunnel state found without profile.json; pass --tool-profile explicitly")
+
+
+def _stage_init(
+    d: Path, binary: str, args: argparse.Namespace, key: str, tool_profile: str, path: Path
+) -> str:
+    env = os.environ.copy()
+    env.pop(key, None)
+    with tempfile.TemporaryDirectory(dir=d, prefix=".init-stage-") as staging:
+        stage = Path(staging)
+        command = [
+            binary, "init", "--sample", "sample_mcp_stdio_local", "--profile-dir", str(stage),
+            "--profile", args.tunnel_profile, "--tunnel-id", args.tunnel_id,
+            "--mcp-command", _mcp_command(d, path, tool_profile),
+            "--control-plane-api-key-ref", f"env:{key}", "--health-listen-addr", "127.0.0.1:0", "--force",
+        ]
+        try:
+            proc = subprocess.run(command, cwd=d, env=env, stdin=_NULL, stdout=_NULL, stderr=_NULL,
+                                  creationflags=_HIDDEN, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            raise _fail("client init failed; check the client's supported options") from None
+        if proc.returncode:
+            raise _fail("client init failed; check the client's supported options")
+        generated = stage / f"{args.tunnel_profile}.yaml"
+        if generated.is_symlink() or not generated.is_file():
+            raise _fail("client init did not produce the expected profile YAML")
+        try:
+            yaml_text = generated.read_text("utf-8")
+        except (OSError, UnicodeError):
+            raise _fail("client init produced an unreadable profile YAML") from None
+        if not yaml_text.strip():
+            raise _fail("client init produced an empty profile YAML")
+        return yaml_text
+
+
 def _init(d: Path, args: argparse.Namespace) -> dict[str, Any]:
     if (args.install_task or args.store_dpapi) and sys.platform != "win32":
         raise _fail("task installation and DPAPI require Windows")
@@ -329,40 +409,61 @@ def _init(d: Path, args: argparse.Namespace) -> dict[str, Any]:
     path = d / "projects.txt"
     roots = list(build_mcp_policy(args.root).allowed_roots) if args.root else None
     config = d / "profile.json"
-    previous = json.loads(config.read_text("utf-8")) if config.exists() else {}
-    task = previous.get("task", False)
-    raw_tool_profile = getattr(args, "tool_profile", None)
-    tool_profile = normalize_tool_profile(
-        raw_tool_profile if raw_tool_profile is not None else previous.get("tool_profile")
+    config_exists = config.exists()
+    previous = json.loads(config.read_text("utf-8")) if config_exists else {}
+    if not isinstance(previous, dict):
+        raise _fail("invalid tunnel profile")
+    previous_tool_profile = normalize_tool_profile(previous.get("tool_profile")) if config_exists else None
+    tool_profile = _resolve_tool_profile(
+        d, previous, getattr(args, "tool_profile", None), config_exists=config_exists
     )
+    task = previous.get("task", False)
+    snapshot_path = d / "mcp_tools_snapshot.json"
+    previous_snapshot = _read_snapshot(snapshot_path)
+    new_snapshot = tool_catalog_snapshot(list_tool_definitions(), version=__version__, profile=tool_profile)
+    yaml_text = _stage_init(d, binary, args, key, tool_profile, path)
+    protected = _credential() if args.store_dpapi else None
     profile = dict(binary=binary, profile=args.tunnel_profile, key=key, task=task or args.install_task,
-                   tool_profile=tool_profile,
-                   protected=_credential() if args.store_dpapi else None)
-    command = [binary, "init", "--sample", "sample_mcp_stdio_local", "--profile-dir", str(d / "profiles"),
-               "--profile", args.tunnel_profile, "--tunnel-id", args.tunnel_id,
-               "--mcp-command", _mcp_command(d, path, tool_profile),
-               "--control-plane-api-key-ref", f"env:{key}", "--health-listen-addr", "127.0.0.1:0", "--force"]
+                   tool_profile=tool_profile, protected=protected)
     _stop(d, task)
-    config.unlink(missing_ok=True)
-    env = os.environ.copy()
-    env.pop(key, None)
-    if subprocess.run(command, cwd=d, env=env, stdin=_NULL, stdout=_NULL, stderr=_NULL,
-                      creationflags=_HIDDEN, timeout=60, check=False).returncode:
-        raise _fail("client init failed; check the client's supported options")
     if roots is not None or not path.exists():
         _save_roots(path, roots or [])
     if args.install_task:
         _task(d, "install")
+    profiles = d / "profiles"
+    profiles.mkdir(parents=True, exist_ok=True)
+    _write(profiles / f"{args.tunnel_profile}.yaml", yaml_text)
     _write(config, json.dumps(profile))
-    _write(
-        d / "mcp_tools_snapshot.json",
-        json.dumps(tool_catalog_snapshot(list_tool_definitions(), version=__version__, profile=tool_profile)),
+    if previous_snapshot is None:
+        _write(snapshot_path, json.dumps(new_snapshot))
+    baseline_profile = previous_tool_profile
+    if baseline_profile is None and previous_snapshot is not None:
+        baseline_profile = previous_snapshot["tool_profile"] or DEFAULT_TOOL_PROFILE
+    previous_snapshot_profile = (
+        (previous_snapshot["tool_profile"] or DEFAULT_TOOL_PROFILE) if previous_snapshot is not None else None
+    )
+    changed = (
+        (previous_snapshot is not None and (
+            previous_snapshot["tools_hash"] != new_snapshot["tools_hash"]
+            or previous_snapshot_profile != new_snapshot["tool_profile"]
+        ))
+        or (previous_tool_profile is not None and previous_tool_profile != tool_profile)
     )
     (d / "stop").unlink(missing_ok=True)
     launch = _command(_launch(d))
-    result = dict(
+    result: dict[str, Any] = dict(
         foreground=launch, projects=str(path), restart=_command(_launch(d, "restart")), tool_profile=tool_profile
     )
+    if changed:
+        result.update(
+            profile_changed=True,
+            previous_tool_profile=baseline_profile,
+            refresh_recommended=True,
+            refresh_hint=(
+                "Exported MCP tools changed. Refresh the connector in your remote MCP client "
+                "and start a new conversation."
+            ),
+        )
     if os.name != "nt":
         result["background"] = f"nohup {launch} </dev/null >/dev/null 2>&1 &"
     if sys.platform == "darwin" or sys.platform.startswith("linux"):

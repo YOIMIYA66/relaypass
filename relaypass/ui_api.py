@@ -15,7 +15,12 @@ from .core import RelayError, extract_blocking_findings
 from .eval_export import redact_sensitive_text
 from .hub_artifacts import _unlinked
 from .hub_cli import build_workbench_snapshot
-from .hub_review import apply_external_review_to_job, build_external_rework_prompt, normalize_external_review
+from .hub_review import (
+    apply_external_review_to_job,
+    build_external_rework_prompt,
+    normalize_external_review,
+    xray_review_id,
+)
 from .hub_store import HubStore
 from .hub_workbench import build_handoff_prompt
 from .mcp_repo_tools import redact_secrets
@@ -513,35 +518,67 @@ def action_annotations(
     for path in (store.active_path, store.lock_path, store.lock_path.with_name(store.lock_path.name + ".guard"),
                  store.job_dir(job_id) / "events.jsonl"):
         _unlinked(path)
-    # Claim the job before reading its state. Keep selection and review in the same Hub transaction.
-    with store.hold_job(job_id, op="submit-rework"), hub._connect(write=True) as conn:
+    wanted = set(ids) if ids is not None else None
+    clean_summary = redact_sensitive_text(summary)
+    # Claim the job before reading its state; commit Hub before mutating job.json.
+    with store.hold_job(job_id, op="submit-rework"):
         job = _load_job(store, job_id)
         if job.get("state") in ACTIVE_JOB_STATES:
             raise RelayError("job_running", "Job is active")
-        if tid and hub._require_thread(conn, tid)["job_id"] not in (None, job_id):
-            raise RelayError("invalid_args", "Thread belongs to another job")
-        wanted = set(ids) if ids is not None else None
-        rows = [_annotation_view(dict(row)) for row in conn.execute(
-            "SELECT * FROM diff_annotations WHERE job_id=? AND status='open' ORDER BY path,line,created_at,annotation_id",
-            (job_id,),
-        ) if wanted is None or row["annotation_id"] in wanted]
-        if not rows or (wanted is not None and len(rows) != len(wanted)):
-            raise RelayError("annotation_conflict", "Refresh and select open annotations for this job")
-        review = normalize_external_review(
-            verdict="CHANGES_REQUESTED", summary=redact_sensitive_text(summary), findings=[_finding(r) for r in rows],
-        )
-        recorded = hub.record_external_review(
-            job_id=job_id, thread_id=tid, reviewer=reviewer, verdict=review["verdict"], summary=review["summary"],
-            findings=review["findings"], blocking_findings=review["blocking_findings"], _conn=conn,
-        )
-        rid = recorded["review_id"]
-        count = hub.mark_diff_annotations_submitted(job_id, [r["annotation_id"] for r in rows], rid, _conn=conn)
-        review["must_preserve"] = [_safe_text(redact_sensitive_text(pin)) for pin in recorded["must_preserve"]]
-        blocking = review["blocking_findings"]
-        prompt = build_external_rework_prompt(
-            reviewer=reviewer, blocking_findings=blocking, must_preserve=review["must_preserve"],
-        ) if blocking else ""
-        # The bridge rechecks terminal states. Any rejection rolls back all Hub changes.
+        if job.get("state") in _INACTIVE:
+            raise RelayError("job_terminal", f"Cannot record external review for terminal job state {job.get('state')!r}")
+        recorded_ids = {
+            e.get("review_id") for e in (job.get("external_reviews") or [])
+            if isinstance(e, dict) and isinstance(e.get("review_id"), str)
+        }
+        with hub._connect(write=True) as conn:
+            if tid and hub._require_thread(conn, tid)["job_id"] not in (None, job_id):
+                raise RelayError("invalid_args", f"Thread {tid!r} belongs to another job")
+            rows = [_annotation_view(dict(row)) for row in conn.execute(
+                "SELECT * FROM diff_annotations WHERE job_id=? AND status='open' "
+                "ORDER BY path,line,created_at,annotation_id", (job_id,),
+            ) if wanted is None or row["annotation_id"] in wanted]
+            rid: str | None = None
+            if rows and (wanted is None or len(rows) == len(wanted)):
+                rid = xray_review_id(
+                    job_id=job_id, annotation_ids=[r["annotation_id"] for r in rows], summary=summary, reviewer=reviewer,
+                )
+            elif not rows:
+                if ids is not None:
+                    cand = xray_review_id(job_id=job_id, annotation_ids=ids, summary=summary, reviewer=reviewer)
+                    hit = conn.execute("SELECT review_id FROM external_reviews WHERE review_id=?", (cand,)).fetchone()
+                    rid = cand if hit is not None else None
+                else:
+                    for hit in conn.execute(
+                        "SELECT review_id FROM external_reviews WHERE job_id=? AND reviewer=? AND summary=? "
+                        "AND review_id LIKE 'xray-%' ORDER BY created_at DESC, review_id DESC",
+                        (job_id, reviewer, clean_summary),
+                    ).fetchall():
+                        if hit["review_id"] not in recorded_ids:
+                            rid = hit["review_id"]
+                            break
+                if rid is not None:
+                    rows = [_annotation_view(dict(row)) for row in conn.execute(
+                        "SELECT * FROM diff_annotations WHERE job_id=? AND status='submitted' "
+                        "AND submitted_review_id=? ORDER BY path,line,created_at,annotation_id", (job_id, rid),
+                    ) if wanted is None or row["annotation_id"] in wanted]
+            if not rows or rid is None or (wanted is not None and len(rows) != len(wanted)):
+                raise RelayError("annotation_conflict", "Refresh and select open annotations for this job")
+            review = normalize_external_review(
+                verdict="CHANGES_REQUESTED", summary=clean_summary, findings=[_finding(r) for r in rows],
+            )
+            recorded = hub.record_external_review(
+                job_id=job_id, thread_id=tid, reviewer=reviewer, verdict=review["verdict"], summary=review["summary"],
+                findings=review["findings"], blocking_findings=review["blocking_findings"], review_id=rid, _conn=conn,
+            )
+            hub.mark_diff_annotations_submitted(job_id, [r["annotation_id"] for r in rows], rid, _conn=conn)
+            count = len(rows)
+            review["must_preserve"] = [_safe_text(redact_sensitive_text(pin)) for pin in recorded["must_preserve"]]
+            blocking = review["blocking_findings"]
+            prompt = build_external_rework_prompt(
+                reviewer=reviewer, blocking_findings=blocking, must_preserve=review["must_preserve"],
+            ) if blocking else ""
+        # Hub state is committed; apply to job.json idempotently (retry reconciles either side).
         apply_external_review_to_job(store, job_id=job_id, review=review, reviewer=reviewer, review_id=rid)
     return {"ok": True, "review_id": rid, "submitted_count": count, "blocking_findings": blocking,
             "advisory_findings": review["advisory_findings"], "rework_prompt": prompt}

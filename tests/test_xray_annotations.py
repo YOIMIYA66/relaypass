@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 
@@ -196,3 +197,81 @@ def test_linked_job_and_event_rejected(state):
         action_annotations(store, hub, "linked", "annotations", BASE)
     assert target.read_text() == "unchanged" and not hub.list_external_reviews()
     assert hub.list_diff_annotations("a", status="open")
+
+
+def _assert_reconciled(state, review_id: str) -> None:
+    store, hub = state
+    reviews = hub.list_external_reviews(job_id="a")
+    assert len(reviews) == 1 and reviews[0]["review_id"] == review_id
+    job = store.load_job("a")
+    assert job["state"] == "changes_requested"
+    assert len(job["external_reviews"]) == 1
+    assert job["external_reviews"][0]["review_id"] == review_id
+    annotations = hub.list_diff_annotations("a")
+    assert {row["status"] for row in annotations} == {"submitted"}
+    assert {row["submitted_review_id"] for row in annotations} == {review_id}
+
+
+def test_submit_rework_retry_after_job_save_failure_reconciles(state, monkeypatch):
+    store, hub = state
+    hub.create_diff_annotation("a", **BASE)
+    original_save = store.save_job
+    failures = {"left": 1}
+
+    def flaky_save(job):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise OSError("injected job save failure")
+        original_save(job)
+
+    monkeypatch.setattr(store, "save_job", flaky_save)
+    with pytest.raises(OSError):
+        action_annotations(store, hub, "a", SUBMIT, {})
+    assert len(hub.list_external_reviews(job_id="a")) == 1
+    assert "external_reviews" not in store.load_job("a")
+
+    result = action_annotations(store, hub, "a", SUBMIT, {})
+    assert result["ok"] is True
+    _assert_reconciled(state, result["review_id"])
+
+
+def test_submit_rework_retry_after_hub_commit_failure_reconciles(state, monkeypatch):
+    store, hub = state
+    hub.create_diff_annotation("a", **BASE)
+    original_connect = hub._connect
+    failures = {"left": 1}
+
+    @contextmanager
+    def flaky_connect(*, write: bool = False):
+        with original_connect(write=write) as conn:
+            yield conn
+            if write and failures["left"]:
+                failures["left"] -= 1
+                raise RuntimeError("injected hub commit failure")
+
+    monkeypatch.setattr(hub, "_connect", flaky_connect)
+    with pytest.raises(RuntimeError):
+        action_annotations(store, hub, "a", SUBMIT, {})
+    assert hub.list_external_reviews(job_id="a") == []
+    assert {row["status"] for row in hub.list_diff_annotations("a")} == {"open"}
+    assert "external_reviews" not in store.load_job("a")
+
+    result = action_annotations(store, hub, "a", SUBMIT, {})
+    assert result["ok"] is True
+    _assert_reconciled(state, result["review_id"])
+
+
+def test_submit_rework_allows_second_default_wave_after_new_open_annotation(state):
+    store, hub = state
+    first_ann = hub.create_diff_annotation("a", **BASE)
+    first = action_annotations(store, hub, "a", SUBMIT, {})
+    assert first["ok"] is True and first["submitted_count"] == 1
+
+    second_ann = hub.create_diff_annotation("a", **{**BASE, "line": 3, "comment": "Second wave bug"})
+    second = action_annotations(store, hub, "a", SUBMIT, {})
+    assert second["ok"] is True and second["submitted_count"] == 1
+    assert second["review_id"] != first["review_id"]
+    anns = {row["annotation_id"]: row for row in hub.list_diff_annotations("a")}
+    assert anns[first_ann["annotation_id"]]["submitted_review_id"] == first["review_id"]
+    assert anns[second_ann["annotation_id"]]["submitted_review_id"] == second["review_id"]
+    assert len(store.load_job("a")["external_reviews"]) == 2

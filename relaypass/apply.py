@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import RelayError, utc_now
+from .hub_store import assert_job_mechanically_applicable
 from .policy import _git_raw, remove_worktree
 from .store import JobStore
 
@@ -45,11 +46,7 @@ def apply_job_patch(
 ) -> dict[str, Any]:
     with store.hold_job(job_id, op="apply"):
         job = store.load_job(job_id)
-        if job["state"] in {"cancelling", "cancelled", "reverted", "gate_failed"}:
-            raise RelayError(
-                "job_not_applicable",
-                f"Job {job_id!r} is {job['state']!r} and its patch cannot be applied",
-            )
+        assert_job_mechanically_applicable(job)
         raw_patch = job.get("patch_path")
         patch_path = Path(raw_patch).expanduser().resolve() if raw_patch else None
         if patch_path is None or not patch_path.is_file():

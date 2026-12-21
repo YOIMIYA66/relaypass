@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import nullcontext
 from typing import Any
 
-from .core import RelayError, utc_now
+from .core import RelayError, extract_blocking_findings, utc_now
 from .hub_artifacts import ArtifactStore
 from .hub_threads import (
     COLLAB_STATES as COLLAB_STATES,
@@ -50,6 +50,99 @@ from .hub_threads import (
     _reservation_dict as _reservation_dict,
     _canonical as _canonical,
 )
+
+
+_BLOCKED_APPLY_STATES = frozenset({
+    "cancelling", "cancelled", "reverted", "gate_failed", "verify_failed",
+    "review_failed", "error", "running", "blocked",
+})
+
+
+def _latest_worker_round(job: dict[str, Any]) -> tuple[dict[str, Any] | None, int]:
+    rounds = job.get("rounds")
+    if not isinstance(rounds, list):
+        return None, -1
+    for idx in range(len(rounds) - 1, -1, -1):
+        item = rounds[idx]
+        if isinstance(item, dict) and item.get("kind") in ("worker", "fix"):
+            return item, idx
+    for idx in range(len(rounds) - 1, -1, -1):
+        item = rounds[idx]
+        if isinstance(item, dict) and isinstance(item.get("gate"), dict):
+            return item, idx
+    return None, -1
+
+
+def _gate_passed(round_record: dict[str, Any] | None) -> bool:
+    gate = round_record.get("gate") if isinstance(round_record, dict) else None
+    return isinstance(gate, dict) and gate.get("passed") is True
+
+
+def _verify_required_and_failed(job: dict[str, Any]) -> bool:
+    if job.get("enforce_verify") is not True:
+        return False
+    verify = job.get("last_verify")
+    return not (isinstance(verify, dict) and verify.get("passed") is True)
+
+
+def mechanical_failure_blocks_state(job: dict[str, Any]) -> bool:
+    if job.get("state") in ("gate_failed", "verify_failed"):
+        return True
+    latest, _ = _latest_worker_round(job)
+    if latest is not None:
+        gate = latest.get("gate")
+        if isinstance(gate, dict) and gate.get("passed") is not True:
+            return True
+    return _verify_required_and_failed(job)
+
+
+def _blocking_review_unresolved(job: dict[str, Any]) -> bool:
+    if job.get("state") == "changes_requested":
+        return True
+    review = job.get("last_review")
+    if not isinstance(review, dict) or review.get("verdict") != "CHANGES_REQUESTED":
+        return False
+    blocking = review.get("blocking_findings")
+    if isinstance(blocking, list) and blocking:
+        return True
+    findings = review.get("findings")
+    return isinstance(findings, list) and bool(extract_blocking_findings(findings))
+
+
+def _newer_passing_round(job: dict[str, Any], latest: dict[str, Any] | None, idx: int) -> bool:
+    if not _gate_passed(latest):
+        return False
+    recorded = job.get("review_rounds_count")
+    if isinstance(recorded, int) and not isinstance(recorded, bool):
+        return idx >= recorded
+    rounds = job.get("rounds")
+    if isinstance(rounds, list):
+        review_idxs = [
+            i for i, item in enumerate(rounds)
+            if isinstance(item, dict) and item.get("kind") in ("review", "review_clarify")
+        ]
+        if review_idxs and idx > max(review_idxs):
+            return True
+    review = job.get("last_review")
+    if isinstance(review, dict) and latest is not None:
+        round_ts, review_ts = latest.get("timestamp"), review.get("reviewed_at")
+        if isinstance(round_ts, str) and isinstance(review_ts, str) and round_ts > review_ts:
+            return True
+    return False
+
+
+def assert_job_mechanically_applicable(job: dict[str, Any]) -> None:
+    """Fail closed unless the job's latest mechanical evidence permits apply/accept."""
+    job_id, state = job.get("job_id"), job.get("state")
+    if state in _BLOCKED_APPLY_STATES:
+        raise RelayError("job_not_applicable", f"Job {job_id!r} is {state!r} and cannot be applied or accepted")
+    latest, idx = _latest_worker_round(job)
+    if latest is not None and not _gate_passed(latest):
+        raise RelayError("job_not_applicable", f"Job {job_id!r} latest worker round lacks a passing mechanical gate")
+    if _verify_required_and_failed(job):
+        raise RelayError("job_not_applicable", f"Job {job_id!r} enforced verification has not passed")
+    if _blocking_review_unresolved(job) and not _newer_passing_round(job, latest, idx):
+        raise RelayError("job_not_applicable", f"Job {job_id!r} has unresolved blocking review or changes requested")
 
 
 class HubStore(ArtifactStore):
@@ -126,16 +219,34 @@ class HubStore(ArtifactStore):
         _validate_id(review_id, "review_id")
         if not isinstance(annotation_ids, list) or not annotation_ids:
             raise RelayError("invalid_args", "Expected non-empty annotation_ids")
+        ids = [_validate_id(a, "annotation_id") for a in annotation_ids]
+        if len(set(ids)) != len(ids):
+            raise RelayError("annotation_conflict", "Selection must contain distinct open annotations for this job")
         now = utc_now()
         with self._connect(write=True) if _conn is None else nullcontext(_conn) as conn:
-            changed = conn.executemany(
-                "UPDATE diff_annotations SET status='submitted', submitted_review_id=?, updated_at=? "
-                "WHERE job_id=? AND annotation_id=? AND status='open'",
-                ((review_id, now, job_id, _validate_id(a, "annotation_id")) for a in annotation_ids),
-            ).rowcount
-            if changed != len(annotation_ids):
-                raise RelayError("annotation_conflict", "Selection must contain distinct open annotations for this job")
-            return changed
+            placeholders = ",".join("?" * len(ids))
+            rows = conn.execute(
+                f"SELECT annotation_id, status, submitted_review_id FROM diff_annotations "
+                f"WHERE job_id=? AND annotation_id IN ({placeholders})",
+                (job_id, *ids),
+            ).fetchall()
+            by_id = {row["annotation_id"]: row for row in rows}
+            to_update: list[str] = []
+            for aid in ids:
+                row = by_id.get(aid)
+                if row is None or (row["status"] != "open" and not (
+                    row["status"] == "submitted" and row["submitted_review_id"] == review_id
+                )):
+                    raise RelayError("annotation_conflict", "Selection must contain distinct open annotations for this job")
+                if row["status"] == "open":
+                    to_update.append(aid)
+            if to_update:
+                conn.executemany(
+                    "UPDATE diff_annotations SET status='submitted', submitted_review_id=?, updated_at=? "
+                    "WHERE job_id=? AND annotation_id=? AND status='open'",
+                    ((review_id, now, job_id, aid) for aid in to_update),
+                )
+            return len(to_update)
 
     def post_message(self, thread_id: str, *, sender: str, role: str, body: str, kind: str = "message",
                      recipient: str | None = None, artifact_refs: list[str] | None = None,
@@ -293,6 +404,23 @@ class HubStore(ArtifactStore):
         now = utc_now()
         with self._connect(write=True) if _conn is None else nullcontext(_conn) as conn:
             trow = self._require_thread(conn, thread_id) if thread_id is not None else None
+            if trow is not None and trow["job_id"] not in (None, job_id):
+                raise RelayError("invalid_args", f"Thread {thread_id!r} belongs to another job")
+            existing = conn.execute("SELECT * FROM external_reviews WHERE review_id=?", (rid,)).fetchone()
+            if existing is not None:
+                same = (
+                    existing["job_id"] == job_id
+                    and existing["thread_id"] == thread_id
+                    and existing["verdict"] == verdict
+                    and existing["reviewer"] == reviewer
+                    and existing["summary"] == summary
+                    and existing["body"] == body
+                    and _list_field(existing, "findings_json") == find
+                    and _list_field(existing, "blocking_findings_json") == blocking
+                )
+                if not same:
+                    raise RelayError("review_exists", f"Review {rid!r} already exists")
+                return _review_dict(existing)
             if trow is not None:
                 preserve = _merge_unique(_list_field(trow, "must_preserve_json"), preserve)
             try:
