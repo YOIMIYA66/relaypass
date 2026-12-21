@@ -629,6 +629,7 @@ def test_init_hints_service_template_on_unix(
     d = state / "tunnel"
     d.mkdir(parents=True)
     monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, "", "")))
+    monkeypatch.setattr(tunnel.shutil, "which", lambda _name: sys.executable)
     monkeypatch.setattr(sys, "platform", platform)
     args = build_parser().parse_args([
         "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
