@@ -4,6 +4,20 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.3] - 2026-12-21 — Residual Pre-Freeze Security, TOCTOU, Slot & Systemd Hardening
+
+### Security & Policy
+
+- **Eval Export YAML List, Inline Continuation & Multi-Word Path Redaction (`relaypass/eval_export.py`, #79):** Prevent ordinary YAML list items (`- demo`, `- password: |`) from falsely triggering unified-diff prefix stripping, redact indented continuation lines following inline credential values (`password: FIRST_ONLY\n  SECOND_ONLY`), and look ahead across multi-word space-containing path segments (`/opt/Shared Team Alpha/Finance/private.txt`) before stopping at prose/field boundaries.
+- **Single-Parse `FlowSpec` Across Policy, Approval & Execution (`relaypass/mcp_policy.py`, `relaypass/mcp_server.py`, `relaypass/mcp_tools.py`, `relaypass/mcp_remote_tools.py`, `relaypass/mcp_async.py`, #79):** Share one request-scoped `FlowCache` across `check_tool_policy`, `approval_required_action`, direct `relaypass_flow_run`, and async `relaypass_dispatch(tool="relaypass_flow_run")` so concurrent TOML edits cannot bypass checked constraints.
+
+### Fixed
+
+- **Active-Slot Per-Entry Schema Validation (`relaypass/store.py`, #79):** Validate every `(job_id, slot)` entry (`dict`, positive int `pid`, optional field types) inside `_read_active_unlocked` before liveness checks so malformed entries fail closed (`active_slots_corrupt`) without overwriting `active.json`.
+- **MCP Review Default Retry Reconciliation & `must_preserve` Replay Check (`relaypass/hub_store.py`, `relaypass/mcp_hub_tools.py`, #79):** Check merged `must_preserve` during `HubStore.record_external_review` idempotent replay (rejecting mismatches with `review_exists`), and reconcile default MCP review retries when `review_id` is omitted against matching unsynced Hub reviews before generating a new ID.
+- **Tunnel Snapshot Isolation on Missing `profile.json` (`relaypass/tunnel.py`, #79):** Never use diagnostic `mcp_tools_snapshot.json` as an active `tool_profile` fallback when `profile.json` is absent alongside prior tunnel traces; require explicit `--tool-profile` and fail loudly on corrupt non-string `tool_profile` values.
+- **Systemd `EnvironmentFile=` Unquoted Single-Path Syntax (`relaypass/tunnel_service.py`, #79):** Emit `EnvironmentFile=-<abs_path>` without surrounding quotes (valid under `systemd-analyze --user verify` for space-containing paths), preserving custom `%%` escaping and default `%h`.
+
 ## [2.4.2] - 2026-12-21 — Pre-Freeze Security, Gate, Lock & Resilience Hardening
 
 ### Security & Policy
