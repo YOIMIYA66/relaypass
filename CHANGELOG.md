@@ -4,6 +4,13 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2026-12-21 — Remote MCP Tool Profiles & Tunnel Doctor Refresh Hints
+
+### Added
+
+- **MCP Tool Surface Profiles (`relaypass/mcp_profiles.py`, `relaypass/mcp_policy.py`, `relaypass/mcp_server.py`, `relaypass/mcp_http.py`, `relaypass/tunnel.py`, #74):** Added optional vendor-neutral `--tool-profile {full,hub-review}` to `relaypass mcp` and `relaypass tunnel init`, enforced fail-closed across both `tools/list` and `tools/call` over stdio and Streamable HTTP. `full` (default) exposes all 40 tools; `hub-review` trims the exposed surface to 16 collaboration and read-only repository inspection tools (`relaypass_repo_*`, `relaypass_thread_*`, `relaypass_post_message`, `relaypass_inbox`, `relaypass_artifact_*`, `relaypass_decisions`, `relaypass_submit_decision`, `relaypass_submit_review`, `relaypass_request_revision`), reducing remote schema token overhead and blocking local execution/mutation tools.
+- **Tunnel Doctor MCP Tool-Catalog Refresh Detection (`relaypass/tunnel_doctor.py`, #74):** Added an `mcp_tools` diagnostic check reporting `version`, `tool_profile`, `tool_count`, and deterministic SHA-256 `tools_hash` compared against a symlink-safe `mcp_tools_snapshot.json` baseline (without creating missing tunnel directories). When an upgrade or profile change modifies exported tools, `tunnel doctor` emits `status: "warn"` with `refresh_recommended: true` reminding operators to refresh the remote connector and start a new conversation.
+
 ## [2.4.0] - 2026-12-21 — Gate X-Ray Inline Diff Annotations, Flow Profile Refs, Cross-Platform Tunnel Templates & Eval Export
 
 ### Added
