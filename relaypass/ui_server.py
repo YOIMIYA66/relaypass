@@ -24,6 +24,7 @@ from .hub_store import HubStore
 from .notify import TicketNotifier
 from .store import JobStore
 from .ui_api import (
+    action_annotations,
     action_apply_job,
     action_approve,
     action_reject,
@@ -51,7 +52,8 @@ _HUB_ROUTES = {"/api/threads": "threads", "/api/inbox": "inbox", "/api/tunnel": 
 _XRAY_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/xray")
 _LINEAGE_ROUTE = re.compile(rf"/api/jobs/({_JOB_ID})/lineage")
 _ACTION_ROUTE = re.compile(
-    rf"/api/(approvals|decisions|jobs|threads)/({_HUB_ID})/(approve|reject|resolve|apply|revert|archive|state|close-archive)"
+    rf"/api/(approvals|decisions|jobs|threads)/({_HUB_ID})/"
+    r"(approve|reject|resolve|apply|revert|archive|state|close-archive|annotations(?:/delete|/submit-rework)?)"
 )
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -70,6 +72,9 @@ _ACTION_FIELDS = {
     ("approvals", "approve"): frozenset({"note"}),
     ("approvals", "reject"): frozenset({"reason"}),
     ("decisions", "resolve"): frozenset({"decision", "rationale", "must_preserve"}),
+    ("jobs", "annotations"): frozenset({"path", "side", "line", "severity", "behavior_tag", "comment", "line_excerpt"}),
+    ("jobs", "annotations/delete"): frozenset({"annotation_id"}),
+    ("jobs", "annotations/submit-rework"): frozenset({"annotation_ids", "summary", "thread_id"}),
     ("jobs", "apply"): frozenset({"confirm"}),
     ("jobs", "revert"): frozenset({"confirm"}),
 }
@@ -128,6 +133,8 @@ def _run_action(
             hub, record_id, decision=_string(body, "decision", required=True),
             rationale=_string(body, "rationale"), must_preserve=pins,
         )
+    if verb.startswith("annotations"):
+        return action_annotations(store, hub, record_id, verb, body)
     if body.get("confirm") is not True:
         raise _RequestError(400, "confirmation_required", "Confirm the selected job action explicitly.")
     if verb == "apply":
@@ -219,7 +226,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if len(values) != 1 or re.fullmatch(r"[0-9]{1,10}", values[0]) is None:
             return
         size = int(values[0])
-        if 0 < size <= _MAX_BODY:
+        if 0 < size <= _MAX_BODY * 2:
             try:
                 self.rfile.read(size)
             except OSError:
@@ -351,6 +358,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         action = _ACTION_ROUTE.fullmatch(self.path)
         if action is None or (action[1], action[3]) not in _ACTION_FIELDS:
             raise _RequestError(404, "not_found", "Unknown workbench action.")
+        if action[3].startswith("annotations"):
+            if not self.headers.get("Origin"):
+                raise _RequestError(403, "invalid_origin", "Workbench origin required.")
+            if not self.headers.get("Authorization"):
+                raise _RequestError(403, "invalid_token", "Bearer authentication required.")
         body = self._read_json()
         if not self.app.mutation.acquire(blocking=False):
             raise _RequestError(409, "action_busy", "Another local workbench action is running.")
@@ -372,6 +384,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             message = str(error.get("message", exc.code))[:4000]
             if self.path.startswith(("/api/threads", "/api/inbox", "/api/artifacts", "/api/tunnel")):
                 message = "The requested Hub or tunnel operation could not be completed."
+            if "/annotations" in self.path:
+                message = "The annotation action could not be completed."
             self._error(status, exc.code, message)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True

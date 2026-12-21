@@ -1205,3 +1205,75 @@ dialog.acrylic-dialog[data-instant="true"][open]:where(:not([data-closing]))::ba
   border-radius: 14px !important;
   gap: 0.5rem !important;
 }
+
+/* Inline diff annotation gutter & frosted card styling (zero inline styles) */
+.diff-line-row .diff-gutter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  transition: color 140ms var(--ease-out);
+}
+
+.diff-gutter-plus {
+  opacity: 0;
+  transform: scale(0.84);
+  transition:
+    opacity 130ms var(--ease-out),
+    transform 130ms var(--ease-out);
+  color: var(--accent-ink);
+}
+
+.diff-line-row:hover .diff-gutter-plus,
+.diff-gutter-btn:focus-visible .diff-gutter-plus {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.diff-gutter-btn:hover {
+  color: var(--accent-ink);
+}
+
+.diff-annot-card {
+  background: var(--acrylic-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 4px 16px -8px rgba(15, 35, 75, 0.16);
+}
+
+.diff-annot-card[data-severity="P0"],
+.diff-annot-card[data-severity="P1"] {
+  border-left: 3px solid var(--err-ink);
+}
+
+.diff-annot-card[data-severity="P2"] {
+  border-left: 3px solid var(--warn-ink);
+}
+
+.diff-annot-card[data-severity="P3"] {
+  border-left: 3px solid var(--accent);
+}
+
+.diff-annot-composer {
+  background: var(--acrylic-strong);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 8px 24px -10px rgba(50, 100, 245, 0.22);
+}
+
+.diff-scroll-wrap {
+  container-type: inline-size;
+}
+
+.diff-annot-sticky {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+  max-width: 100%;
+  box-sizing: border-box;
+}

@@ -173,6 +173,29 @@ const zh = {
   evidenceUncitedHint: "未检测到 job_id、artifact_id、seq 或文件路径引用",
   evidenceUnverified: "待核验",
   evidenceUnverifiedHint: "以下引用未在当前已知记录或变更文件中匹配到",
+  annotHint: "点击代码行号添加行内批注",
+  annotAdd: "添加批注",
+  annotSave: "保存批注",
+  annotDelete: "删除批注",
+  annotPlaceholder: "描述此处问题或要求返工的修改点（Ctrl/Cmd+Enter 保存）…",
+  annotTagNone: "行为标签（可选）",
+  annotTagGateBypass: "绕过门禁 (gate_bypass)",
+  annotTagScopeCreep: "超出范围 (scope_creep)",
+  annotTagMissingValidation: "缺少校验 (missing_validation)",
+  annotTagSecurityBoundary: "安全边界 (security_boundary)",
+  annotTagRegression: "引入回归 (regression)",
+  annotTagOther: "其他 (other)",
+  annotOpenStatus: "待提交",
+  annotSubmittedStatus: "已提交返工",
+  annotBarTitle: "行内批注与返工",
+  annotSummaryPlaceholder: "返工总说明（可选，将附带在 CHANGES_REQUESTED 审查摘要中）…",
+  annotSubmitRework: "提交阻塞项返工",
+  annotReworkSubmitted: "已写入返工审查",
+  annotCopyPrompt: "复制返工指令",
+  annotAdvisoryOnlyNote: "本次提交均为 P3 建议项，已记入审查记录，无需触发阻塞返工。",
+  annotDisabledRunning: "任务运行中，暂不可提交返工",
+  annotDisabledTerminal: "任务已终态（accepted/reverted/cancelled），不可提交返工",
+  annotUnanchored: "其他未定位到当前代码块的批注",
 } as const;
 
 export type I18nKey = keyof typeof zh;
@@ -350,6 +373,29 @@ const en: Record<I18nKey, string> = {
   evidenceUncitedHint: "No job_id, artifact_id, seq, or file path reference detected",
   evidenceUnverified: "Unverified",
   evidenceUnverifiedHint: "Referenced item not found in current records or diff",
+  annotHint: "Click a line number to add an inline annotation",
+  annotAdd: "Annotate line",
+  annotSave: "Save Note",
+  annotDelete: "Delete annotation",
+  annotPlaceholder: "Describe the defect or requested fix (Ctrl/Cmd+Enter to save)…",
+  annotTagNone: "Behavior tag (optional)",
+  annotTagGateBypass: "Gate bypass (gate_bypass)",
+  annotTagScopeCreep: "Scope creep (scope_creep)",
+  annotTagMissingValidation: "Missing validation (missing_validation)",
+  annotTagSecurityBoundary: "Security boundary (security_boundary)",
+  annotTagRegression: "Regression (regression)",
+  annotTagOther: "Other (other)",
+  annotOpenStatus: "Open",
+  annotSubmittedStatus: "Submitted",
+  annotBarTitle: "Inline Annotations & Rework",
+  annotSummaryPlaceholder: "Optional review summary for CHANGES_REQUESTED…",
+  annotSubmitRework: "Submit Blocking Rework",
+  annotReworkSubmitted: "Rework Review Recorded",
+  annotCopyPrompt: "Copy Rework Prompt",
+  annotAdvisoryOnlyNote: "All submitted annotations are P3 advisory; review recorded without a blocking rework prompt.",
+  annotDisabledRunning: "Cannot submit rework while the job is active",
+  annotDisabledTerminal: "Cannot submit rework on a terminal job (accepted/reverted/cancelled)",
+  annotUnanchored: "Annotations outside displayed hunks",
 };
 
 const STATE_LABELS: Record<Locale, Record<string, string>> = {
@@ -542,6 +588,7 @@ export interface Translator {
   pruneMatched: (count: number) => string;
   pruneDone: (count: number) => string;
   pruneMore: (count: number) => string;
+  annotCounts: (open: number, blocking: number, advisory: number) => string;
 }
 
 export function createTranslator(locale: Locale): Translator {
@@ -595,6 +642,10 @@ export function createTranslator(locale: Locale): Translator {
   fn.pruneDone = (count) =>
     locale === "zh" ? `已关闭并归档 ${count} 条线程` : `Closed & archived ${count} thread${count === 1 ? "" : "s"}`;
   fn.pruneMore = (count) => (locale === "zh" ? `另有 ${count} 条…` : `+${count} more…`);
+  fn.annotCounts = (open, blocking, advisory) =>
+    locale === "zh"
+      ? `${open} 条待提交（${blocking} 阻塞 / ${advisory} 建议）`
+      : `${open} open (${blocking} blocking / ${advisory} advisory)`;
   return fn;
 }
 

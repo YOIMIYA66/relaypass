@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   FileDiff,
   GitMerge,
+  MessageSquarePlus,
   RotateCcw,
+  Send,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
@@ -16,7 +20,7 @@ import { EvidenceBadge } from "../components/EvidenceBadge";
 import { ModalDialog } from "../components/ModalDialog";
 import { checkFindingEvidence } from "../evidence";
 import { shortTime, type Translator } from "../i18n";
-import type { JobXrayResponse, SnapshotJob } from "../types";
+import type { AnnotationSeverity, AnnotationSide, JobXrayResponse, SnapshotJob, SubmitReworkResult } from "../types";
 
 export function XrayView({
   jobs,
@@ -40,6 +44,17 @@ export function XrayView({
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [confirmKind, setConfirmKind] = useState<"apply" | "revert" | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reworkSummary, setReworkSummary] = useState("");
+  const [reworkResult, setReworkResult] = useState<SubmitReworkResult | null>(null);
+  const [copiedRework, setCopiedRework] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const reloadXray = useCallback(() => setReloadTick((n) => n + 1), []);
+
+  useEffect(() => {
+    setReworkResult(null);
+    setReworkSummary("");
+  }, [selectedJobId]);
 
   useEffect(() => {
     if (!selectedJobId && jobs.length > 0) {
@@ -72,7 +87,7 @@ export function XrayView({
     return () => {
       alive = false;
     };
-  }, [selectedJobId, jobs, onNotify]);
+  }, [selectedJobId, jobs, reloadTick, onNotify]);
 
   const activeFile = xray?.files.find((f) => f.path === selectedFile) ?? xray?.files[0] ?? null;
   const overlapEntries = Object.entries(xray?.overlaps ?? {});
@@ -81,6 +96,119 @@ export function XrayView({
     () => ({ knownJobIds, knownPaths: xray ? xray.files.map((f) => f.path) : undefined }),
     [knownJobIds, xray],
   );
+  const allAnnotations = useMemo(() => xray?.annotations ?? [], [xray]);
+  const openAnnotations = useMemo(() => allAnnotations.filter((a) => a.status === "open"), [allAnnotations]);
+  const openBlockingCount = useMemo(
+    () => openAnnotations.filter((a) => a.severity !== "P3").length,
+    [openAnnotations],
+  );
+  const openAdvisoryCount = openAnnotations.length - openBlockingCount;
+  const fileAnnotationCounts = useMemo(() => {
+    const counts = new Map<string, { open: number; total: number }>();
+    for (const ann of allAnnotations) {
+      const cur = counts.get(ann.path) ?? { open: 0, total: 0 };
+      cur.total += 1;
+      if (ann.status === "open") cur.open += 1;
+      counts.set(ann.path, cur);
+    }
+    return counts;
+  }, [allAnnotations]);
+  const activeFileAnnotations = useMemo(
+    () => (activeFile ? allAnnotations.filter((a) => a.path === activeFile.path) : []),
+    [allAnnotations, activeFile],
+  );
+
+  const isJobActive = Boolean(
+    xray && ["queued", "running", "verifying", "reviewing", "fixing"].includes(xray.state),
+  );
+  const isJobTerminal = Boolean(xray && ["accepted", "reverted", "cancelled"].includes(xray.state));
+  const submitDisabledReason = isJobActive
+    ? t("annotDisabledRunning")
+    : isJobTerminal
+      ? t("annotDisabledTerminal")
+      : "";
+
+  const handleCreateAnnotation = useCallback(
+    async (payload: {
+      side: AnnotationSide;
+      line: number;
+      severity: AnnotationSeverity;
+      behavior_tag: string;
+      comment: string;
+      line_excerpt: string;
+    }): Promise<boolean> => {
+      if (!selectedJobId || !activeFile) return false;
+      setBusy(true);
+      try {
+        await api.createAnnotation(selectedJobId, {
+          path: activeFile.path,
+          side: payload.side,
+          line: payload.line,
+          severity: payload.severity,
+          behavior_tag: payload.behavior_tag || undefined,
+          comment: payload.comment,
+          line_excerpt: payload.line_excerpt || undefined,
+        });
+        onNotify(t("actionSuccess"));
+        reloadXray();
+        return true;
+      } catch (err) {
+        onNotify((err as Error).message, true);
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [selectedJobId, activeFile, onNotify, reloadXray, t],
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    async (annotationId: string): Promise<void> => {
+      if (!selectedJobId) return;
+      setBusy(true);
+      try {
+        await api.deleteAnnotation(selectedJobId, annotationId);
+        onNotify(t("actionSuccess"));
+        reloadXray();
+      } catch (err) {
+        onNotify((err as Error).message, true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [selectedJobId, onNotify, reloadXray, t],
+  );
+
+  const handleSubmitRework = async () => {
+    if (!selectedJobId || openAnnotations.length === 0 || submitDisabledReason) return;
+    setBusy(true);
+    try {
+      const res = await api.submitAnnotationRework(selectedJobId, {
+        summary: reworkSummary.trim() || undefined,
+      });
+      setReworkResult(res);
+      setReworkSummary("");
+      onNotify(t("annotReworkSubmitted"));
+      reloadXray();
+      onRefresh();
+    } catch (err) {
+      onNotify((err as Error).message, true);
+      reloadXray();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyReworkPrompt = async () => {
+    if (!reworkResult?.rework_prompt) return;
+    try {
+      await navigator.clipboard.writeText(reworkResult.rework_prompt);
+      setCopiedRework(true);
+      window.setTimeout(() => setCopiedRework(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const handleConfirmAction = async () => {
     if (!selectedJobId || !confirmKind) return;
@@ -327,40 +455,134 @@ export function XrayView({
               </div>
             )}
 
+            {/* Inline Annotations & Blocking Rework Bar */}
+            {(openAnnotations.length > 0 || reworkResult) && (
+              <div className="acrylic-inset panel-enter space-y-2.5 rounded-xl p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+                      <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--accent-ink)]" />
+                      {t("annotBarTitle")}
+                    </span>
+                    {openAnnotations.length > 0 && (
+                      <Badge tone={openBlockingCount > 0 ? "err" : "accent"}>
+                        {t.annotCounts(openAnnotations.length, openBlockingCount, openAdvisoryCount)}
+                      </Badge>
+                    )}
+                  </div>
+                  {openAnnotations.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy || Boolean(submitDisabledReason)}
+                      title={submitDisabledReason || undefined}
+                      onClick={() => void handleSubmitRework()}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {t("annotSubmitRework")}
+                    </button>
+                  )}
+                </div>
+
+                {openAnnotations.length > 0 && (
+                  <input
+                    type="text"
+                    value={reworkSummary}
+                    onChange={(e) => setReworkSummary(e.target.value)}
+                    placeholder={t("annotSummaryPlaceholder")}
+                    className="field-acrylic w-full rounded-xl px-3 py-1.5 text-xs text-[var(--ink-primary)]"
+                  />
+                )}
+
+                {reworkResult && (
+                  <div className="space-y-2 rounded-xl border border-[var(--accent-border)] bg-[var(--acrylic-strong)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="ok">{t("annotReworkSubmitted")}</Badge>
+                        <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">
+                          {reworkResult.review_id}
+                        </span>
+                      </div>
+                      {reworkResult.rework_prompt && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyReworkPrompt()}
+                          className="btn-acrylic inline-flex items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-medium text-[var(--ink-primary)]"
+                        >
+                          <span className="copy-morph-wrap" aria-hidden="true">
+                            <Copy className="copy-morph-icon h-3 w-3" data-shown={!copiedRework} />
+                            <Check className="copy-morph-icon h-3 w-3 text-[var(--ok-ink)]" data-shown={copiedRework} />
+                          </span>
+                          {copiedRework ? t("copied") : t("annotCopyPrompt")}
+                        </button>
+                      )}
+                    </div>
+                    {reworkResult.rework_prompt ? (
+                      <pre className="scroller max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-[var(--acrylic-inset)] p-2.5 font-mono-code text-[11.5px] leading-relaxed text-[var(--ink-primary)]">
+                        {reworkResult.rework_prompt}
+                      </pre>
+                    ) : (
+                      <p className="text-[12px] text-[var(--ink-secondary)]">{t("annotAdvisoryOnlyNote")}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* File list + DiffViewer */}
             {xray.files.length === 0 ? (
               <p className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("noPatchFiles")}</p>
             ) : (
-              <div className="grid grid-cols-1 gap-3 xl:grid-cols-[240px_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 gap-3 2xl:grid-cols-[220px_minmax(0,1fr)]">
                 <div className="space-y-1">
-                  {xray.files.map((file) => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      data-active={activeFile?.path === file.path}
-                      onClick={() => setSelectedFile(file.path)}
-                      className="row-interactive w-full rounded-xl p-2 text-left"
-                    >
-                      <div title={file.path} className="truncate font-mono-code text-xs text-[var(--ink-primary)]">
-                        {file.path}
-                      </div>
-                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
-                        <Badge
-                          tone={file.scope === "allowed" ? "ok" : file.scope === "denied" ? "err" : "warn"}
-                          title={file.scope}
-                        >
-                          {t.state(file.scope)}
-                        </Badge>
-                        <span className="shrink-0 font-mono-code tabular-nums">
-                          <span className="text-[var(--ok-ink)]">+{file.added}</span>{" "}
-                          <span className="text-[var(--err-ink)]">-{file.removed}</span>
-                        </span>
-                      </div>
-                    </button>
-                  ))}
+                  {xray.files.map((file) => {
+                    const fCount = fileAnnotationCounts.get(file.path);
+                    return (
+                      <button
+                        key={file.path}
+                        type="button"
+                        data-active={activeFile?.path === file.path}
+                        onClick={() => setSelectedFile(file.path)}
+                        className="row-interactive w-full rounded-xl p-2 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div title={file.path} className="min-w-0 truncate font-mono-code text-xs text-[var(--ink-primary)]">
+                            {file.path}
+                          </div>
+                          {fCount && fCount.total > 0 && (
+                            <Badge tone={fCount.open > 0 ? "accent" : "neutral"} className="shrink-0 px-1.5 py-0 text-[10px]">
+                              {fCount.open > 0 ? fCount.open : fCount.total}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
+                          <Badge
+                            tone={file.scope === "allowed" ? "ok" : file.scope === "denied" ? "err" : "warn"}
+                            title={file.scope}
+                          >
+                            {t.state(file.scope)}
+                          </Badge>
+                          <span className="shrink-0 font-mono-code tabular-nums">
+                            <span className="text-[var(--ok-ink)]">+{file.added}</span>{" "}
+                            <span className="text-[var(--err-ink)]">-{file.removed}</span>
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
                 <div className="min-w-0">
-                  {activeFile && <DiffViewer hunks={activeFile.hunks} title={activeFile.path} t={t} />}
+                  {activeFile && (
+                    <DiffViewer
+                      hunks={activeFile.hunks}
+                      title={activeFile.path}
+                      t={t}
+                      annotations={activeFileAnnotations}
+                      onCreateAnnotation={handleCreateAnnotation}
+                      onDeleteAnnotation={handleDeleteAnnotation}
+                      annotatingBusy={busy}
+                    />
+                  )}
                 </div>
               </div>
             )}
