@@ -4,6 +4,21 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-21 — Gate X-Ray Inline Diff Annotations, Flow Profile Refs, Cross-Platform Tunnel Templates & Eval Export
+
+### Added
+
+- **Gate X-Ray Inline Diff Annotations & Blocking-Only Rework Bridge (`relaypass/hub_store.py`, `relaypass/ui_api.py`, `relaypass/ui_server.py`, `web/`, #72):** Added additive SQLite `diff_annotations` persistence, authenticated Bearer+Origin Workbench routes (`POST /api/jobs/<id>/annotations`, `/annotations/delete`, `/annotations/submit-rework`), and bilingual (`中文 / EN`) Frosted Acrylic inline diff gutter composers + sticky `100cqi` annotation cards in both unified and split views. Open annotations support severity (`P0`–`P3`) and optional behavior tags (`gate_bypass`, `scope_creep`, `missing_validation`, `security_boundary`, `regression`, `other`) and submit atomically as a `CHANGES_REQUESTED` external review with a ready-to-copy blocking-only rework prompt.
+- **Privacy-Sanitized Failure-Case Exporter (`relaypass/eval_export.py`, `relaypass eval export`, #72):** Added read-only, zero-dependency TraceDance-style failure capture extracting mechanical gate blocks, failed verification runs, blocking review findings, and human Gate X-Ray inline annotations into versioned `relaypass.failure_case.v1` JSONL/JSON with mandatory credential and local path/username scrubbing (`<WORKSPACE>`, `<HOME>`, `<STATE>`, `<PATH>`, `<USER>`), read-only WAL safety, and symlink/junction guards.
+- **Flow Agent Profile References (`relaypass/flow_spec.py`, `relaypass/schemas_flow.py`, `docs/schemas/flow-spec.schema.json`, #70):** Allowed `[agents.<name>]` in `flow.toml` to reference `[profiles.<name>]` from `.relaypass.toml` / global config via `profile = "<name>"`. Explicit scalar/`allow`/`verify_cmds` keys override the profile while `deny` and `audit_logs` are strictly unioned (fail-closed) so protective rules cannot be dropped.
+- **Cross-Platform Tunnel Supervision Templates (`relaypass/tunnel_service.py`, `relaypass/tunnel.py`, #71):** Added `relaypass tunnel service-template --platform {auto,launchd,systemd}` generating validated macOS `launchd` LaunchAgent `.plist` and Linux `systemd --user` `.service` templates (with `plistlib` verification, safe quoting, control-character/symlink rejection, `--output`, `--raw`, and zero embedded secrets) alongside existing Windows Task Scheduler + DPAPI support.
+
+### Fixed
+
+- **Diff Context Line Numbering (`web/src/components/DiffViewer.tsx`, #72):** Handled backend `kind === "context"` lines alongside `"ctx"` so context lines display accurate old/new line numbers and subsequent added/deleted line anchors never drift.
+- **Windows 413 Socket Drain (`relaypass/ui_server.py`, #72):** Bounded error-response request draining to `2 * _MAX_BODY` (128 KiB) so Windows Winsock delivers `413 body_too_large` cleanly without intermittent `WinError 10054` TCP RST.
+- **Cycle Self-Review Warning (`relaypass/validate.py`, #70):** Suppressed false self-review warnings on `cycle` steps that declare `reviewers = [...]`.
+
 ## [2.3.1] - 2026-12-18 — File-Lock PID-Reuse Deadlock Fix
 
 ### Fixed
