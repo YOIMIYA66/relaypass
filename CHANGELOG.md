@@ -4,6 +4,26 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.2] - 2026-12-21 — Pre-Freeze Security, Gate, Lock & Resilience Hardening
+
+### Security & Policy
+
+- **Eval Export Multiline & Path Redaction (`relaypass/eval_export.py`, #76):** Redact YAML multiline block scalars (`|`, `|-`, `|+`, `>`, `>-`, `>+`, indent indicators, diff prefixes) and indented plain multiline continuations fail-closed, and sanitize quoted/space-containing paths without leaking trailing path segments.
+- **Remote `relaypass_flow_run` Policy Enforcement (`relaypass/mcp_policy.py`, #76):** Validate resolved `FlowSpec` and `AgentSpec` plans (including inherited `.relaypass.toml` profiles) against `read_only`, `allowed_backends`, `require_worktree`, `disable_verify_cmds`, `verify_cmd_allowlist`, `require_approval`, and `resume_from` root provenance before executing any backend.
+- **Flow Checkpoint Resource Isolation (`relaypass/mcp_policy.py`, #76):** Enforce `--allowed-roots` fail-closed on `relaypass://flow/<flow_id>` resources across both `resources/list` and `resources/read`, and reject unknown resource URI schemes when roots are restricted.
+- **Mechanical Gate Re-Verification on `apply` & `accept` (`relaypass/hub_store.py`, `relaypass/hub_review.py`, `relaypass/apply.py`, `relaypass/runner_admin.py`, #77):** Keep mechanical failure states intact when external or Gate X-Ray reviews are recorded, and run shared `assert_job_mechanically_applicable` under `store.hold_job` before both `apply` and `accept` so patches with failed mechanical gates, failed enforced verification, or unresolved blocking reviews (`changes_requested` / `review_failed`) fail closed while preserving the worktree.
+
+### Fixed
+
+- **Flow DAG Failure & Pause Halting (`relaypass/flow.py`, #76):** Unified `StepResult.ok` and checkpoint `_stage_succeeded` on a single non-OK state set so `verify_failed`, `need_input`, `review_failed`, `budget_exceeded`, `changes_requested`, and `waiting_approval` stop downstream DAG layers immediately.
+- **Unborn-Repo & Unscanned-File Content Gates (`relaypass/policy_content.py`, `relaypass/policy.py`, #76):** Detect unborn `HEAD` repos locale-independently (`symbolic-ref` + `show-ref`) and diff against git's empty tree so staged files are counted and secret-scanned before the initial commit; report oversized (>512 KiB) or unreadable files in `unscanned_files` and fail closed under `block_secrets=True`.
+- **MCP HTTP `initialize` Session Lifecycle (`relaypass/mcp_http.py`, #76):** Allocate and emit `Mcp-Session-Id` only after `initialize` RPC validation succeeds.
+- **File-Lock Live Holder Protection (`relaypass/process.py`, #77):** Evict a non-expired live lock for PID reuse only when both recorded and current process `born` timestamps are known and differ; unknown `born` timestamps no longer evict live locks.
+- **Active-Slot Fail-Closed Reads & Locked Thread Pruning (`relaypass/store.py`, `relaypass/ui_hub_api.py`, `relaypass/hub_cli.py`, #77):** Treat `PermissionError`, `OSError`, or corrupt `active.json` fail-closed instead of returning `{}` or overwriting live slots, and hold `store.lock_path` across active-slot lookup and `hub.prune_threads` in both Workbench and CLI `thread-prune`.
+- **Hub/Job External Review Dual-Write Recovery & Thread Binding (`relaypass/ui_api.py`, `relaypass/hub_store.py`, `relaypass/hub_review.py`, `relaypass/mcp_hub_tools.py`, #77):** Commit Hub SQLite before mutating `job.json`, derive deterministic per-wave `xray-*` review IDs for idempotent partial-failure retries while supporting subsequent default waves, make `record_external_review` and `apply_external_review_to_job` idempotent on exact replay, and reject cross-job `thread_id` bindings inside the write transaction.
+- **Atomic `tunnel init` & `service-template` Escaping (`relaypass/tunnel.py`, `relaypass/tunnel_service.py`, #77):** Stage tunnel client initialization in a temp directory before swapping YAML/`profile.json` so failures preserve prior credentials and `tool_profile`, prevent silent widening to `full` when prior tunnel traces exist, emit `refresh_recommended` hints on profile switches, resolve custom `--env-file` paths to absolute paths, and escape literal `%` as `%%` in systemd `EnvironmentFile=` without doubling `$`.
+- **Docs Sync (`skills/relaypass/SKILL.md`, `docs/ROADMAP.md`, #77):** Updated built-in `SKILL.md` capability summary to match `v2.4.x` (40 MCP tools, `--tool-profile`, Streamable HTTP, Hub, Workbench, Tunnel, and `eval export`).
+
 ## [2.4.1] - 2026-12-21 — Remote MCP Tool Profiles & Tunnel Doctor Refresh Hints
 
 ### Added
