@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import secrets
+import shlex
 import subprocess
 import sys
 import threading
@@ -14,7 +16,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from relaypass import cli, tunnel
+from relaypass import cli, tunnel, tunnel_service
 from relaypass.cli_parsers import build_parser
 from relaypass.core import RelayError
 from relaypass.mcp_http import run_mcp_command
@@ -347,3 +349,296 @@ def test_apply_restart(tmp_path: Path, capsys: pytest.CaptureFixture[str], monke
     assert result["restarted"] and result["ready"] and not result["restart_required"]
     restart.assert_called_once_with(d.resolve(), wait=20.0)
     assert (root.resolve() in load_allowed_roots_file(d / "projects.txt")) == (action == "add-root")
+
+
+def _quoted_systemd(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
+def test_launchd_plist_rendering_default_and_special_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = secrets.token_hex(16)
+    monkeypatch.setenv("CONTROL_PLANE_API_KEY", secret)
+    state = Path(str(tmp_path) + " state & <dir>")
+    python = str(tmp_path / "python bin" / "python&<3")
+    log_dir = tmp_path / "logs & <out>"
+    content = tunnel_service.render_launchd_plist(
+        state_dir=state, python_executable=python, label="com.relaypass.tunnel.abc & <xyz>",
+        log_dir=log_dir,
+    )
+    parsed = plistlib.loads(content.encode("utf-8"))
+    assert parsed["Label"] == "com.relaypass.tunnel.abc & <xyz>"
+    assert parsed["ProgramArguments"] == [
+        python, "-m", "relaypass", "tunnel", "supervise", "--state-dir", str(state),
+    ]
+    assert parsed["RunAtLoad"] is True
+    assert parsed["KeepAlive"] == {"SuccessfulExit": False}
+    assert parsed["ThrottleInterval"] == 5
+    assert parsed["StandardOutPath"] == f"{log_dir}/launchd.out.log"
+    assert parsed["StandardErrorPath"] == f"{log_dir}/launchd.err.log"
+    assert secret not in content
+    assert "&amp;" in content and "&lt;" in content
+
+
+def test_launchd_plist_env_file_uses_shell_quoting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = secrets.token_hex(16)
+    monkeypatch.setenv("CONTROL_PLANE_API_KEY", secret)
+    state = tmp_path / "state dir"
+    python = str(tmp_path / "py thon")
+    env_file = tmp_path / "env dir" / "tunnel.env"
+    content = tunnel_service.render_launchd_plist(
+        state_dir=state, python_executable=python, label="com.relaypass.tunnel.test",
+        log_dir=tmp_path / "logs", env_file=env_file,
+    )
+    parsed = plistlib.loads(content.encode("utf-8"))
+    assert parsed["ProgramArguments"][:2] == ["/bin/sh", "-c"]
+    script = parsed["ProgramArguments"][2]
+    assert "set -a" in script and "set +a" in script
+    assert f". {shlex.quote(str(env_file))}" in script
+    assert f"exec {shlex.quote(python)} -m relaypass tunnel supervise --state-dir {shlex.quote(str(state))}" in script
+    assert secret not in content
+
+
+def test_systemd_unit_rendering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = secrets.token_hex(16)
+    monkeypatch.setenv("CONTROL_PLANE_API_KEY", secret)
+    state = tmp_path / "state dir"
+    python = str(tmp_path / "python dir" / "python3")
+    unit = "relaypass-tunnel-0123456789abcdef.service"
+    content = tunnel_service.render_systemd_unit(
+        state_dir=state, python_executable=python, unit_name=unit,
+    )
+    for section in ("[Unit]", "[Service]", "[Install]"):
+        assert section in content
+    for line in (
+        "Description=Relaypass private tunnel supervisor",
+        "After=network-online.target",
+        "Type=simple",
+        "EnvironmentFile=-%h/.config/relaypass/tunnel.env",
+        "Restart=on-failure",
+        "RestartSec=5",
+        "KillMode=control-group",
+        "WantedBy=default.target",
+    ):
+        assert line in content
+    expected_exec = (
+        f"ExecStart={_quoted_systemd(python)} -m relaypass tunnel supervise --state-dir {_quoted_systemd(str(state))}"
+    )
+    assert expected_exec in content
+    assert secret not in content
+    env_file = tmp_path / "env dir" / "tunnel.env"
+    explicit = tunnel_service.render_systemd_unit(
+        state_dir=state, python_executable=python, unit_name=unit, env_file=env_file,
+    )
+    assert f"EnvironmentFile=-{env_file}" in explicit
+
+
+@pytest.mark.parametrize("bad", ["line\nbreak", "carriage\rreturn", "nul\x00byte"])
+@pytest.mark.parametrize("field", ["state_dir", "python_executable", "env_file", "label", "log_dir", "api_key_env"])
+def test_launchd_rejects_control_characters(tmp_path: Path, field: str, bad: str) -> None:
+    kwargs: dict[str, object] = dict(
+        state_dir=tmp_path / "state", python_executable="python3",
+        label="com.relaypass.tunnel.test", log_dir=tmp_path / "logs",
+        env_file=tmp_path / "tunnel.env", api_key_env="CONTROL_PLANE_API_KEY",
+    )
+    kwargs[field] = bad if field in ("python_executable", "label", "api_key_env") else Path("safe") / bad
+    with pytest.raises(RelayError) as caught:
+        tunnel_service.render_launchd_plist(**kwargs)
+    assert caught.value.code == "tunnel_error"
+
+
+@pytest.mark.parametrize("bad", ["line\nbreak", "carriage\rreturn", "nul\x00byte"])
+@pytest.mark.parametrize("field", ["state_dir", "python_executable", "env_file", "unit_name", "api_key_env"])
+def test_systemd_rejects_control_characters(tmp_path: Path, field: str, bad: str) -> None:
+    kwargs: dict[str, object] = dict(
+        state_dir=tmp_path / "state", python_executable="python3",
+        unit_name="relaypass-tunnel-0123456789abcdef.service",
+        env_file=tmp_path / "tunnel.env", api_key_env="CONTROL_PLANE_API_KEY",
+    )
+    kwargs[field] = bad if field in ("python_executable", "unit_name", "api_key_env") else Path("safe") / bad
+    with pytest.raises(RelayError) as caught:
+        tunnel_service.render_systemd_unit(**kwargs)
+    assert caught.value.code == "tunnel_error"
+
+
+@pytest.mark.parametrize("name", ["", "1KEY", "BAD-NAME", "KEY;rm", "KEY X", "KEY\nX"])
+def test_api_key_env_name_validation(tmp_path: Path, name: str) -> None:
+    with pytest.raises(RelayError) as caught:
+        tunnel_service.render_systemd_unit(
+            state_dir=tmp_path, python_executable="python3", unit_name="unit.service", api_key_env=name,
+        )
+    assert caught.value.code == "tunnel_error"
+
+
+def test_platform_resolution_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert tunnel_service.resolve_platform("launchd") == "launchd"
+    assert tunnel_service.resolve_platform("systemd") == "systemd"
+    for plat, expected in (("darwin", "launchd"), ("linux", "systemd"), ("linux2", "systemd")):
+        monkeypatch.setattr(sys, "platform", plat)
+        assert tunnel_service.resolve_platform("auto") == expected
+    for plat in ("win32", "freebsd14"):
+        monkeypatch.setattr(sys, "platform", plat)
+        with pytest.raises(RelayError) as caught:
+            tunnel_service.resolve_platform("auto")
+        assert caught.value.code == "tunnel_error"
+    with pytest.raises(RelayError):
+        tunnel_service.resolve_platform("windows")
+
+
+@pytest.mark.parametrize("platform", ["launchd", "systemd"])
+def test_build_service_template_metadata(tmp_path: Path, platform: str) -> None:
+    state = tmp_path / "state dir"
+    env_file = tmp_path / "tunnel.env"
+    first = tunnel_service.build_service_template(state_dir=state, platform=platform, env_file=env_file)
+    again = tunnel_service.build_service_template(state_dir=state, platform=platform, env_file=env_file)
+    other = tunnel_service.build_service_template(state_dir=tmp_path / "other", platform=platform, env_file=env_file)
+    assert first["platform"] == platform
+    assert first["service_id"] == again["service_id"]
+    assert first["service_id"] != other["service_id"]
+    assert first["env_file"] == str(env_file)
+    assert "written_to" not in first
+    assert "chmod 600" in first["security_note"] and "keychain" in first["security_note"]
+    if platform == "launchd":
+        assert first["service_id"].startswith("com.relaypass.tunnel.")
+        assert len(first["service_id"].rsplit(".", 1)[1]) == 16
+        assert first["filename"] == f"{first['service_id']}.plist"
+        assert "LaunchAgents" in Path(first["recommended_path"]).parts
+        assert any("launchctl bootstrap gui/$(id -u)" in command for command in first["install_commands"])
+        assert any("launchctl bootout gui/$(id -u)/" in command for command in first["uninstall_commands"])
+        plistlib.loads(first["content"].encode("utf-8"))
+    else:
+        assert first["service_id"].startswith("relaypass-tunnel-") and first["service_id"].endswith(".service")
+        assert len(first["service_id"].removeprefix("relaypass-tunnel-").removesuffix(".service")) == 16
+        assert first["filename"] == first["service_id"]
+        assert "systemd" in Path(first["recommended_path"]).parts
+        assert any(
+            command == f"systemctl --user daemon-reload && systemctl --user enable --now {first['service_id']}"
+            for command in first["install_commands"]
+        )
+        assert any(f"systemctl --user disable --now {first['service_id']}" in command
+                   for command in first["uninstall_commands"])
+
+
+def test_service_template_cli_output_and_raw(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    out = tmp_path / "out dir" / "timer.service"
+    rc = cli.main([
+        "tunnel", "service-template", "--platform", "systemd", "--state-dir", str(state), "--output", str(out),
+    ])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["platform"] == "systemd"
+    assert Path(data["written_to"]) == out
+    assert out.read_text(encoding="utf-8") == data["content"]
+    assert {path.name for path in out.parent.iterdir()} == {"timer.service"}
+    assert not state.exists()
+    rc = cli.main(["tunnel", "service-template", "--platform", "launchd", "--state-dir", str(state), "--raw"])
+    assert rc == 0
+    raw = capsys.readouterr().out.replace("\r\n", "\n")
+    assert raw.startswith("<?xml")
+    plistlib.loads(raw.encode("utf-8"))
+
+
+def test_service_template_output_replaces_existing_atomically(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "existing" / "unit.service"
+    out.parent.mkdir()
+    out.write_text("stale", encoding="utf-8")
+    assert cli.main([
+        "tunnel", "service-template", "--platform", "systemd", "--state-dir", str(tmp_path / "state"),
+        "--output", str(out),
+    ]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert out.read_text(encoding="utf-8") == data["content"]
+    assert {path.name for path in out.parent.iterdir()} == {"unit.service"}
+
+
+def test_link_checks_tolerate_posix_stat_without_windows_attributes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class PosixStat:
+        st_mode = 0o100644
+
+    monkeypatch.setattr(Path, "lstat", lambda self: PosixStat())
+    monkeypatch.setattr(Path, "is_junction", None, raising=False)
+    target = tmp_path / "nested" / "unit.service"
+    assert tunnel_service._is_link(target) is False
+    assert tunnel_service._safe_output_path(target) == target.absolute()
+
+
+@pytest.mark.parametrize("linked_parent", [True, False])
+def test_service_template_output_rejects_symlinks(tmp_path: Path, linked_parent: bool) -> None:
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real_file = real_dir / "unit.service"
+    real_file.write_text("original", encoding="utf-8")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real_dir if linked_parent else real_file, target_is_directory=linked_parent)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    out = link / "unit.service" if linked_parent else link
+    with pytest.raises(RelayError) as caught:
+        tunnel_service.build_service_template(
+            state_dir=tmp_path / "state", platform="systemd", output=out,
+        )
+    assert caught.value.code == "tunnel_error"
+    assert real_file.read_text(encoding="utf-8") == "original"
+
+
+def test_service_template_cli_json_and_profile_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    (state / "tunnel").mkdir(parents=True)
+    (state / "tunnel" / "profile.json").write_text(json.dumps({"key": "MY_CUSTOM_KEY"}), encoding="utf-8")
+    assert cli.main(["tunnel", "service-template", "--platform", "systemd", "--state-dir", str(state)]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert set(data) == {
+        "platform", "service_id", "filename", "recommended_path", "env_file", "content",
+        "install_commands", "uninstall_commands", "security_note",
+    }
+    assert data["platform"] == "systemd"
+    assert "MY_CUSTOM_KEY" in data["security_note"]
+    assert data["content"].startswith("[Unit]")
+    assert {path.relative_to(state).as_posix() for path in state.rglob("*")} == {"tunnel", "tunnel/profile.json"}
+
+
+def test_service_template_cli_launchd_default_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["tunnel", "service-template", "--platform", "launchd", "--state-dir", str(tmp_path / "state")]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["platform"] == "launchd"
+    assert "CONTROL_PLANE_API_KEY" in data["security_note"]
+    plistlib.loads(data["content"].encode("utf-8"))
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("darwin", "launchd"), ("linux", "systemd"), ("win32", None)])
+def test_init_hints_service_template_on_unix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, expected: str | None
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    state = tmp_path / "state"
+    d = state / "tunnel"
+    d.mkdir(parents=True)
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, "", "")))
+    monkeypatch.setattr(sys, "platform", platform)
+    args = build_parser().parse_args([
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--root", str(root), "--tunnel-bin", sys.executable,
+    ])
+    result = tunnel._init(d.resolve(), args)
+    if expected is None:
+        assert "service_template_command" not in result
+    else:
+        hint = result["service_template_command"]
+        assert f"--platform {expected}" in hint
+        assert "tunnel service-template" in hint
+        assert str(d.resolve().parent) in hint
