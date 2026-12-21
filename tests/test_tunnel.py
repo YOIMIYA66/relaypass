@@ -482,17 +482,17 @@ def test_init_missing_profile_with_traces_never_widens_to_full(
     run.assert_not_called()
 
     snapshot_path = d / "mcp_tools_snapshot.json"
-    snapshot_path.write_text(json.dumps({
+    snapshot_text = json.dumps({
         "version": "2.4.1", "tool_profile": "hub-review", "tool_count": 16, "tools_hash": "0" * 16,
-    }), encoding="utf-8")
-    assert cli.main(base) == 0
-    init_out = json.loads(capsys.readouterr().out)
-    assert init_out["tool_profile"] == "hub-review"
-    profile = json.loads((d / "profile.json").read_text("utf-8"))
-    assert profile["tool_profile"] == "hub-review"
-    argv = [list(map(str, call.args[0])) for call in run.call_args_list][0]
-    mcp_cmd = argv[argv.index("--mcp-command") + 1]
-    assert "--tool-profile hub-review" in mcp_cmd
+    })
+    snapshot_path.write_text(snapshot_text, encoding="utf-8")
+    assert cli.main(base) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "--tool-profile" in error["message"]
+    assert not (d / "profile.json").exists()
+    assert yaml_path.read_text("utf-8") == "name: relaypass\n"
+    assert snapshot_path.read_text("utf-8") == snapshot_text
+    run.assert_not_called()
 
 
 def test_init_missing_profile_with_corrupt_trace_fails_closed(
@@ -555,6 +555,42 @@ def test_init_profile_switch_reports_refresh_and_doctor_warns(
     assert mcp_check["refresh_recommended"] is True
     assert mcp_check["tool_profile"] == "hub-review"
     assert mcp_check["previous_tool_profile"] == "full"
+
+
+def test_init_missing_profile_after_profile_switch_never_falls_back_to_diagnostic_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("TEST_TUNNEL_KEY", "dummy-key")
+    run = Mock(side_effect=_init_and_help_side_effect)
+    monkeypatch.setattr(subprocess, "run", run)
+    base = [
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--root", str(root), "--tunnel-bin", sys.executable, "--api-key-env", "TEST_TUNNEL_KEY",
+    ]
+    assert cli.main(base) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["tool_profile"] == "full"
+    assert cli.main([*base, "--tool-profile", "hub-review"]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["tool_profile"] == "hub-review"
+
+    d = state / "tunnel"
+    snapshot = json.loads((d / "mcp_tools_snapshot.json").read_text("utf-8"))
+    assert snapshot["tool_profile"] == "full"
+    profile_path = d / "profile.json"
+    profile_path.unlink()
+    calls_before = len(run.call_args_list)
+
+    assert cli.main(base) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "tunnel_error"
+    assert "--tool-profile" in error["message"]
+    assert len(run.call_args_list) == calls_before
+    assert not profile_path.exists()
+    assert json.loads((d / "mcp_tools_snapshot.json").read_text("utf-8"))["tool_profile"] == "full"
 
 
 @pytest.mark.parametrize("action", ["add-root", "remove-root"])
@@ -664,7 +700,9 @@ def test_systemd_unit_rendering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     explicit = tunnel_service.render_systemd_unit(
         state_dir=state, python_executable=python, unit_name=unit, env_file=env_file,
     )
-    assert f"EnvironmentFile={_quoted_systemd(f'-{env_file.resolve()}')}" in explicit
+    expected_env_line = f"EnvironmentFile=-{str(env_file.resolve()).replace('%', '%%')}"
+    assert expected_env_line in explicit
+    assert 'EnvironmentFile="' not in explicit
 
 
 def test_service_template_custom_env_file_absolute_and_escaped(
@@ -683,8 +721,10 @@ def test_service_template_custom_env_file_absolute_and_escaped(
     assert systemd["env_file"] == str(resolved)
     assert launchd["env_file"] == str(resolved)
     line = next(row for row in systemd["content"].splitlines() if row.startswith("EnvironmentFile="))
-    assert "EnvironmentFile=-conf" not in line
-    assert str(resolved).replace("\\", "/") in line.replace("\\\\", "\\").replace("\\", "/")
+    assert line == f"EnvironmentFile=-{resolved}"
+    assert line.startswith("EnvironmentFile=-")
+    assert not line.startswith('EnvironmentFile="')
+    assert '"' not in line
     script = plistlib.loads(launchd["content"].encode("utf-8"))["ProgramArguments"][2]
     assert f". {shlex.quote(str(resolved))}" in script
 
@@ -693,8 +733,12 @@ def test_service_template_custom_env_file_absolute_and_escaped(
         state_dir=state, platform="systemd", env_file=spaced,
     )
     spaced_line = next(row for row in systemd_spaced["content"].splitlines() if row.startswith("EnvironmentFile="))
-    assert spaced_line == f"EnvironmentFile={_quoted_systemd(f'-{spaced.resolve()}')}"
-    assert spaced_line.startswith('EnvironmentFile="-')
+    spaced_resolved = str(spaced.resolve())
+    assert spaced_line == f"EnvironmentFile=-{spaced_resolved}"
+    assert spaced_line[len("EnvironmentFile=-"):] == spaced_resolved
+    assert spaced_line.startswith("EnvironmentFile=-")
+    assert not spaced_line.startswith('EnvironmentFile="')
+    assert '"' not in spaced_line
     launchd_spaced = tunnel_service.build_service_template(
         state_dir=state, platform="launchd", env_file=spaced,
     )
@@ -708,8 +752,10 @@ def test_service_template_custom_env_file_absolute_and_escaped(
     percent_line = next(
         row for row in systemd_percent["content"].splitlines() if row.startswith("EnvironmentFile=")
     )
+    assert percent_line == f"EnvironmentFile=-{str(percent.resolve()).replace('%', '%%')}"
     assert "dir_%%h" in percent_line
     assert "dir_%h" not in percent_line
+    assert '"' not in percent_line
     launchd_percent = tunnel_service.build_service_template(
         state_dir=state, platform="launchd", env_file=percent,
     )

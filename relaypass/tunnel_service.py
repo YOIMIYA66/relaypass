@@ -64,9 +64,8 @@ def _systemd_env_file(env_file: Path | None) -> str:
     if resolved is None:
         return f"-{_SYSTEMD_DEFAULT_ENV_FILE}"
     escaped = str(resolved).replace("%", "%%")
-    if any(ch.isspace() or ch in '"\'\\' for ch in escaped):
-        quoted = escaped.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"-{quoted}"'
+    if escaped != escaped.strip():
+        raise _fail("invalid env file: leading or trailing whitespace is not allowed")
     return f"-{escaped}"
 
 

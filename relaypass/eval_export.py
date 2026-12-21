@@ -53,7 +53,7 @@ Record = dict[str, Any]
 
 
 def _strip_diff_prefix(line: str, diff_mode: bool) -> str:
-    if line[:1] in ("+", "-") or (diff_mode and line[:1] == " "):
+    if diff_mode and line[:1] in ("+", "-", " "):
         return line[1:]
     return line
 
@@ -66,8 +66,8 @@ def redact_sensitive_text(text: str) -> str:
     # Remove entire PEM bodies before the shared detector replaces just the header.
     text = redact_secrets(_PRIVATE.sub("[REDACTED]", text))[0]
     source_lines = text.splitlines()
-    diff_mode = any(
-        line.startswith(("diff --git ", "@@ ", "+++ ", "--- ")) or (line[:1] in ("+", "-") and len(line) > 1)
+    diff_mode = any(line.startswith(("diff --git ", "@@ ", "+++ ", "--- ")) for line in source_lines) or any(
+        _CREDENTIAL.search(line) is not None and (line[:1] == "+" or (line[:1] == "-" and line[1:2] != " "))
         for line in source_lines
     )
     lines: list[str] = []
@@ -75,6 +75,7 @@ def redact_sensitive_text(text: str) -> str:
     base_indent = 0
     block_indent: int | None = None
     plain_indented = False
+    inline_value = False
     fail_closed = False
     for line in source_lines:
         body = _strip_diff_prefix(line, diff_mode)
@@ -114,7 +115,7 @@ def redact_sensitive_text(text: str) -> str:
                     lines.append("[REDACTED]")
                     plain_indented = True
                     continue
-                if not plain_indented:
+                if not plain_indented and not inline_value:
                     lines.append("[REDACTED]")
                     mode = None
                     continue
@@ -132,9 +133,10 @@ def redact_sensitive_text(text: str) -> str:
             block_indent = base_indent + int(digit.group()) if digit else None
             fail_closed = False
         else:
-            mode = "plain" if not remainder else None
+            mode = "plain"
             base_indent = _indent_width(body)
             plain_indented = False
+            inline_value = bool(remainder)
     return "\n".join(lines)
 
 
@@ -167,12 +169,25 @@ def _path_end(text: str, start: int, pos: int, *, quoted: bool) -> int:
                 j += 1
             if j >= end or text[j] in _PATH_HARD_STOPS or text[j] in "\r\n\t":
                 break
-            k = j
-            while k < end and text[k] not in " \t\r\n" and text[k] not in _PATH_HARD_STOPS:
-                k += 1
-            if not _path_looks_continued(text[j:k]):
+            scan = j
+            continued_end = -1
+            while scan < end:
+                if text[scan] in _PATH_HARD_STOPS or text[scan] in "\r\n\t":
+                    break
+                k = scan
+                while k < end and text[k] not in " \t\r\n" and text[k] not in _PATH_HARD_STOPS:
+                    k += 1
+                if _path_looks_continued(text[scan:k]):
+                    continued_end = k
+                    break
+                if k >= end or text[k] in _PATH_HARD_STOPS or text[k] in "\r\n\t":
+                    break
+                scan = k
+                while scan < end and text[scan] == " ":
+                    scan += 1
+            if continued_end < 0:
                 break
-            pos = j
+            pos = continued_end
             continue
         pos += 1
     while pos > start and text[pos - 1] == ".":

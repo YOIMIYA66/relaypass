@@ -14,7 +14,7 @@ from .core import RelayError
 from .hub_store import HubStore
 from .hub_workbench import build_handoff_prompt
 from .mcp_async import AsyncJobManager
-from .mcp_policy import McpPolicy, approval_required_action, check_resource_policy, check_tool_policy
+from .mcp_policy import FlowCache, McpPolicy, approval_required_action, check_resource_policy, check_tool_policy
 from .mcp_profiles import filter_tool_definitions
 from .mcp_prompts import get_prompt, list_prompt_definitions
 from .mcp_resources import list_job_resources, list_resource_templates, read_job_resource
@@ -211,10 +211,11 @@ class RelaypassMcpServer:
         _notify_progress(notify, token, 0, f"Starting {name}")
         on_event = _progress_reporter(name, notify, token) if notify is not None and token is not None else None
         # Stray stdout writes from a tool must land on stderr, never on the JSON-RPC transport stream.
+        flow_cache: FlowCache = {}
         try:
             if self.policy is not None:
-                check_tool_policy(self.policy, self.store, name, arguments)
-                gate = approval_required_action(self.policy, name, arguments)
+                check_tool_policy(self.policy, self.store, name, arguments, flow_cache=flow_cache)
+                gate = approval_required_action(self.policy, name, arguments, flow_cache=flow_cache)
                 if gate is not None:
                     payload = self._pause_for_approval(name, arguments, gate[0], gate[1])
                     _notify_progress(notify, token, 100, f"Waiting approval for {name}")
@@ -224,7 +225,8 @@ class RelaypassMcpServer:
                     )
             with contextlib.redirect_stdout(sys.stderr):
                 payload = dispatch_tool_call(
-                    self.store, name, arguments, on_event=on_event, async_manager=self.async_manager
+                    self.store, name, arguments, on_event=on_event, async_manager=self.async_manager,
+                    flow_cache=flow_cache,
                 )
         except RelayError as exc:
             _notify_progress(notify, token, 100, f"Failed {name}")

@@ -244,3 +244,54 @@ def test_sanitizer_redacts_space_and_quoted_paths_without_leaking_tail():
     assert prose == "failed at <PATH>: permission denied."
     comma = sanitize_export_text("see /opt/Shared Team/Finance/private.txt, then retry")
     assert comma == "see <PATH>, then retry"
+    multiword = sanitize_export_text("/opt/Shared Team Alpha/Finance/private.txt")
+    assert multiword == "<PATH>"
+    multiword_prose = sanitize_export_text(
+        "failed at /opt/Shared Team Alpha/Finance/private.txt: permission denied."
+    )
+    assert multiword_prose == "failed at <PATH>: permission denied."
+    multiword_comma = sanitize_export_text("see /opt/Shared Team Alpha/Finance/private.txt, then retry")
+    assert multiword_comma == "see <PATH>, then retry"
+    assert sanitize_export_text("error in /opt/a/b.py when loading") == "error in <PATH> when loading"
+
+
+def test_yaml_list_does_not_enable_diff_stripping_and_inline_continuations_redact():
+    yaml_list = "items:\n- demo\npassword: |\n SAMPLE_ONLY"
+    safe = sanitize_export_text(yaml_list)
+    assert "SAMPLE_ONLY" not in safe and "[REDACTED]" in safe
+    assert "- demo" in safe
+    yaml_list_cred = "items:\n- password: |\n  SAMPLE_ONLY"
+    safe_cred = sanitize_export_text(yaml_list_cred)
+    assert "SAMPLE_ONLY" not in safe_cred and "[REDACTED]" in safe_cred
+    inline = "password: FIRST_ONLY\n  SECOND_ONLY\n  THIRD_ONLY\nnext: ok"
+    inline_safe = sanitize_export_text(inline)
+    for leak in ("FIRST_ONLY", "SECOND_ONLY", "THIRD_ONLY"):
+        assert leak not in inline_safe
+    assert "[REDACTED]" in inline_safe and "next: ok" in inline_safe
+    for payload in ("password:\n  SAMPLE_ONLY\n  DEMO_ONLY", "password:\nSAMPLE_ONLY"):
+        safe_empty = sanitize_export_text(payload)
+        assert "SAMPLE_ONLY" not in safe_empty and "DEMO_ONLY" not in safe_empty
+
+
+def test_export_failure_cases_redacts_residual_patterns_end_to_end(tmp_path):
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "residual", "state": "gate_failed", "gate_passed": False,
+        "brief": "items:\n- demo\npassword: |\n SAMPLE_ONLY",
+        "rounds": [{"round_index": 1, "gate": {"passed": False, "violations": [
+            "password: FIRST_ONLY\n  SECOND_ONLY\n  THIRD_ONLY",
+            "leaked /opt/Shared Team Alpha/Finance/private.txt",
+        ]}}],
+    })
+    (store.job_dir("residual") / "changes.patch").write_text(
+        "+items:\n+- demo\n+password: |\n+ SAMPLE_ONLY\n+password: FIRST_ONLY\n+  SECOND_ONLY\n"
+        "+leaked /opt/Shared Team Alpha/Finance/private.txt\n",
+        encoding="utf-8",
+    )
+    report = export_failure_cases(store)
+    assert report["count"] == 1
+    output = tmp_path / "residual.jsonl"
+    write_failure_cases(report, output, "jsonl")
+    for raw in (json.dumps(report), output.read_text(encoding="utf-8")):
+        for leak in ("SAMPLE_ONLY", "FIRST_ONLY", "SECOND_ONLY", "THIRD_ONLY", "Team Alpha", "private.txt"):
+            assert leak not in raw

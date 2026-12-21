@@ -187,7 +187,7 @@ def _submit_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _precheck_review_target(store: JobStore, hub: HubStore, job_id: str, thread_id: str | None) -> None:
+def _precheck_review_target(store: JobStore, hub: HubStore, job_id: str, thread_id: str | None) -> dict[str, Any]:
     job = store.load_job(job_id)
     state = job.get("state")
     if state in _TERMINAL_JOB_STATES:
@@ -201,6 +201,44 @@ def _precheck_review_target(store: JobStore, hub: HubStore, job_id: str, thread_
         thread = hub.get_thread(thread_id, include_details=False)
         if thread.get("job_id") not in (None, job_id):
             raise RelayError("invalid_args", f"Thread {thread_id!r} belongs to another job")
+    return job
+
+
+def _unsynced_review_id(
+    hub: HubStore,
+    job: dict[str, Any],
+    *,
+    job_id: str,
+    thread_id: str | None,
+    reviewer: str,
+    normalized: dict[str, Any],
+) -> str | None:
+    synced = {
+        entry.get("review_id")
+        for entry in (job.get("external_reviews") or [])
+        if isinstance(entry, dict)
+    }
+    expected_preserve = list(normalized["must_preserve"])
+    if thread_id is not None:
+        thread = hub.get_thread(thread_id, include_details=False)
+        thread_preserve = thread.get("must_preserve")
+        if isinstance(thread_preserve, list):
+            expected_preserve = list(dict.fromkeys([*thread_preserve, *expected_preserve]))
+    for review in hub.list_external_reviews(job_id=job_id, limit=50):
+        if review.get("review_id") in synced:
+            continue
+        if (
+            review.get("thread_id") == thread_id
+            and review.get("verdict") == normalized["verdict"]
+            and review.get("reviewer") == reviewer
+            and review.get("summary") == normalized["summary"]
+            and review.get("body") == normalized["body"]
+            and review.get("findings") == normalized["findings"]
+            and review.get("blocking_findings") == normalized["blocking_findings"]
+            and review.get("must_preserve") == expected_preserve
+        ):
+            return str(review["review_id"])
+    return None
 
 
 def _run_review(store: JobStore, args: dict[str, Any], *, verdict: str) -> dict[str, Any]:
@@ -221,7 +259,12 @@ def _run_review_locked(store: JobStore, args: dict[str, Any], *, verdict: str) -
         body=_arg(args, "body", ""),
         must_preserve=args.get("must_preserve"),
     )
-    _precheck_review_target(store, hub, job_id, thread_id)
+    job = _precheck_review_target(store, hub, job_id, thread_id)
+    review_id = args.get("review_id")
+    if review_id is None:
+        review_id = _unsynced_review_id(
+            hub, job, job_id=job_id, thread_id=thread_id, reviewer=reviewer, normalized=normalized,
+        )
     record = hub.record_external_review(
         job_id=job_id,
         verdict=normalized["verdict"],
@@ -232,7 +275,7 @@ def _run_review_locked(store: JobStore, args: dict[str, Any], *, verdict: str) -
         thread_id=thread_id,
         must_preserve=normalized["must_preserve"],
         body=normalized["body"],
-        review_id=args.get("review_id"),
+        review_id=review_id,
     )
     normalized["must_preserve"] = record["must_preserve"]
     applied = apply_external_review_to_job(

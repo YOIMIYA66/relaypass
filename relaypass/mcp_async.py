@@ -25,6 +25,7 @@ from .mcp_async_store import (
     _require_int,
     _validate_idempotency_key,
 )
+from .mcp_policy import FlowCache
 from .process import get_process_born, pid_alive as pid_alive, same_born as same_born
 from .store import ACTIVE_JOB_STATES, JobStore, _atomic_write_json, _retry_sharing_violation as _retry_sharing_violation
 
@@ -38,7 +39,7 @@ DISPATCHABLE_TOOLS = frozenset(
 )
 
 EventCallback = Callable[[dict[str, Any]], None]
-Executor = Callable[[dict[str, Any], EventCallback], dict[str, Any]]
+Executor = Callable[..., dict[str, Any]]
 
 
 class AsyncJobManager(_AsyncTaskStore):
@@ -54,6 +55,7 @@ class AsyncJobManager(_AsyncTaskStore):
         arguments: dict[str, Any],
         execute: Executor,
         idempotency_key: str | None = None,
+        flow_cache: FlowCache | None = None,
     ) -> dict[str, Any]:
         if tool not in DISPATCHABLE_TOOLS:
             raise RelayError("invalid_args", f"Tool {tool!r} is not async-dispatchable")
@@ -129,7 +131,9 @@ class AsyncJobManager(_AsyncTaskStore):
                     mapping_written = True
                 self._write_event(store, task_id, {"event": "task_queued"})
                 thread = threading.Thread(
-                    target=self._run_task, args=(store, task_id, handle, execute, exec_args), daemon=True
+                    target=self._run_task,
+                    args=(store, task_id, handle, execute, exec_args, flow_cache),
+                    daemon=True,
                 )
                 handle.thread = thread
                 thread.start()
@@ -149,7 +153,13 @@ class AsyncJobManager(_AsyncTaskStore):
         return result
 
     def _run_task(
-        self, store: JobStore, task_id: str, handle: _LiveTask, execute: Executor, exec_args: dict[str, Any]
+        self,
+        store: JobStore,
+        task_id: str,
+        handle: _LiveTask,
+        execute: Executor,
+        exec_args: dict[str, Any],
+        flow_cache: FlowCache | None = None,
     ) -> None:
         def on_event(event: dict[str, Any]) -> None:
             if isinstance(event, dict):
@@ -158,7 +168,11 @@ class AsyncJobManager(_AsyncTaskStore):
         try:
             self._update_record(store, task_id, status="running")
             self._write_event(store, task_id, {"event": "task_started"})
-            result = execute(exec_args, on_event)
+            result = (
+                execute(exec_args, on_event, flow_cache=flow_cache)
+                if flow_cache is not None
+                else execute(exec_args, on_event)
+            )
         except RelayError as exc:
             if exc.code == "job_cancelled":
                 self._finish(store, task_id, "cancelled", error=exc.to_dict(), event_name="task_cancelled")

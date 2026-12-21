@@ -766,6 +766,35 @@ def test_corrupt_active_json_fails_closed_without_overwrite(tmp_path: Path, payl
     assert store.active_path.read_text(encoding="utf-8") == payload
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"jobA": None},
+        {"jobA": {"pid": "not-an-int"}},
+        {"jobA": {"pid": True}},
+        {"jobA": {"pid": 0}},
+        {"jobA": {"pid": 123, "allow_globs": "src/*.py"}},
+        {"jobA": {"pid": 123, "expires_at": True}},
+    ],
+)
+def test_corrupt_active_slot_entry_fails_closed_without_overwrite(tmp_path: Path, payload: dict) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    raw = json.dumps(payload)
+    store.active_path.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(RelayError) as exc_read:
+        store.active_slots()
+    assert exc_read.value.code == "active_slots_corrupt"
+
+    with pytest.raises(RelayError) as exc_acquire:
+        store.acquire_slot("new-job", cwd=repo, role="worker", allow_globs=[])
+    assert exc_acquire.value.code == "active_slots_corrupt"
+
+    assert store.active_path.read_text(encoding="utf-8") == raw
+
+
 def test_unreadable_active_json_permission_error_fails_closed_without_overwrite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -807,8 +836,12 @@ def test_corrupt_active_json_and_failed_atomic_write_cleanup(
     from relaypass import store as store_mod
 
     store = JobStore(tmp_path / "state")
-    store.active_path.write_text('{"bad": "entry"}\n', encoding="utf-8")
-    assert store.active_slots() == {}
+    raw = '{"bad": "entry"}\n'
+    store.active_path.write_text(raw, encoding="utf-8")
+    with pytest.raises(RelayError) as exc:
+        store.active_slots()
+    assert exc.value.code == "active_slots_corrupt"
+    assert store.active_path.read_text(encoding="utf-8") == raw
 
     target = tmp_path / "state" / "fail.json"
     monkeypatch.setattr(store_mod.os, "replace", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))

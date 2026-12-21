@@ -274,6 +274,35 @@ class JobStore:
 
     # ---- Bounded multi-open concurrency & write-overlap slots ----
 
+    def _validate_active_slot(self, jid: Any, slot: Any) -> None:
+        def corrupt(reason: str) -> RelayError:
+            return RelayError(
+                "active_slots_corrupt",
+                f"Active slot file {self.active_path} has invalid entry {jid!r}: {reason}",
+            )
+        if not isinstance(jid, str) or not jid:
+            raise corrupt("job id must be a non-empty string")
+        if not isinstance(slot, dict):
+            raise corrupt("slot must be a JSON object")
+        pid = slot.get("pid")
+        if type(pid) is not int or pid <= 0:
+            raise corrupt("pid must be a positive integer")
+        if "role" in slot and not isinstance(slot["role"], str):
+            raise corrupt("role must be a string")
+        if "cwd_key" in slot and not isinstance(slot["cwd_key"], str):
+            raise corrupt("cwd_key must be a string")
+        if "allow_globs" in slot:
+            allow_globs = slot["allow_globs"]
+            if not isinstance(allow_globs, list) or any(
+                not isinstance(item, str) for item in allow_globs
+            ):
+                raise corrupt("allow_globs must be a list of strings")
+        expires_at = slot.get("expires_at")
+        if expires_at is not None and (
+            isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))
+        ):
+            raise corrupt("expires_at must be a number or null")
+
     def _read_active_unlocked(self) -> dict[str, dict[str, Any]]:
         try:
             raw = json.loads(self.active_path.read_text(encoding="utf-8"))
@@ -291,10 +320,9 @@ class JobStore:
             raise RelayError("active_slots_corrupt", f"Active slot file {self.active_path} is not a JSON object")
         alive: dict[str, dict[str, Any]] = {}
         for jid, slot in raw.items():
-            if not isinstance(slot, dict):
-                continue
-            pid = slot.get("pid")
-            if not isinstance(pid, int) or not pid_alive(pid):
+            self._validate_active_slot(jid, slot)
+            pid = slot["pid"]
+            if not pid_alive(pid):
                 continue
             recorded_born = slot.get("born")
             current_born = get_process_born(pid)
