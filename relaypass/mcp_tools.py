@@ -14,6 +14,7 @@ from .doctor import run_doctor
 from .flow_spec import load_flow_spec, run_flow_spec
 from .mcp_async import AsyncJobManager
 from .mcp_hub_tools import build_hub_tool_specs
+from .mcp_policy import FlowCache, _flow_cache_key
 from .mcp_remote_tools import build_remote_tool_specs
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
@@ -226,10 +227,20 @@ def _report(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _flow_run(
-    store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
+    store: JobStore,
+    args: dict[str, Any],
+    *,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    flow_cache: FlowCache | None = None,
 ) -> dict[str, Any]:
     cwd = _path(args["cwd"])
-    spec = load_flow_spec(_path(args["spec_path"]), config_cwd=cwd)
+    spec_path = _path(args["spec_path"])
+    key = _flow_cache_key(str(cwd), str(spec_path))
+    spec = flow_cache.get(key) if flow_cache is not None else None
+    if spec is None:
+        spec = load_flow_spec(spec_path, config_cwd=cwd)
+        if flow_cache is not None:
+            flow_cache[key] = spec
     return run_flow_spec(
         spec,
         cwd=cwd,
@@ -539,6 +550,7 @@ def dispatch_tool_call(
     *,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     async_manager: AsyncJobManager | None = None,
+    flow_cache: FlowCache | None = None,
 ) -> dict[str, Any]:
     """Execute one MCP tool call and return its JSON-serializable payload.
 
@@ -548,8 +560,12 @@ def dispatch_tool_call(
     if handler is None:
         raise RelayError("unknown_tool", f"Unknown tool {name!r}; call tools/list for the available tools")
     validated = validate_arguments(name, arguments)
+    if name == "relaypass_dispatch":
+        return handler(store, validated, async_manager=async_manager, flow_cache=flow_cache)
     if name in _ASYNC_TOOLS:
         return handler(store, validated, async_manager=async_manager)
+    if name == "relaypass_flow_run":
+        return handler(store, validated, on_event=on_event, flow_cache=flow_cache)
     if on_event is not None and name in _STREAMING_TOOLS:
         return handler(store, validated, on_event=on_event)
     return handler(store, validated)

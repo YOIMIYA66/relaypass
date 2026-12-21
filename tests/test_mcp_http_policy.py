@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -414,6 +415,82 @@ def _write_cycle_flow(
         encoding="utf-8",
     )
     return path
+
+
+def _install_swapping_flow_loader(
+    monkeypatch: pytest.MonkeyPatch, spec_path: Path, loads: list[Path]
+) -> None:
+    from relaypass import flow_spec as flow_spec_module
+
+    original = flow_spec_module.load_flow_spec
+
+    def counting_load(path, *, config_cwd=None, config_path=None):
+        loads.append(path)
+        spec = original(path, config_cwd=config_cwd, config_path=config_path)
+        if len(loads) == 1:
+            _write_cycle_flow(spec_path, worker_extra="worktree = false")
+        return spec
+
+    monkeypatch.setattr("relaypass.mcp_policy.load_flow_spec", counting_load)
+    monkeypatch.setattr("relaypass.mcp_tools.load_flow_spec", counting_load)
+
+
+def test_flow_run_cache_prevents_toctou_between_policy_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = _store(tmp_path)
+    captured: list[Any] = []
+    monkeypatch.setattr(
+        "relaypass.mcp_tools.run_flow_spec", lambda spec, **kwargs: captured.append(spec) or {"ok": True}
+    )
+    spec_path = _write_cycle_flow(repo / "flow.toml", worker_extra="worktree = true")
+    loads: list[Path] = []
+    _install_swapping_flow_loader(monkeypatch, spec_path, loads)
+    policy = build_mcp_policy(allowed_roots=[repo], require_worktree=True)
+    server = RelaypassMcpServer(store, policy=policy)
+
+    result = _tool_result(server, "relaypass_flow_run", {"cwd": str(repo), "spec_path": str(spec_path)})
+
+    assert result["isError"] is False and result["structuredContent"] == {"ok": True}
+    assert len(loads) == 1
+    assert len(captured) == 1 and captured[0].agents["worker"].worktree is True
+
+
+def test_async_flow_dispatch_reuses_policy_checked_spec_without_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = _store(tmp_path)
+    captured: list[Any] = []
+    monkeypatch.setattr(
+        "relaypass.mcp_tools.run_flow_spec", lambda spec, **kwargs: captured.append(spec) or {"ok": True}
+    )
+    spec_path = _write_cycle_flow(repo / "flow.toml", worker_extra="worktree = true")
+    loads: list[Path] = []
+    _install_swapping_flow_loader(monkeypatch, spec_path, loads)
+    policy = build_mcp_policy(allowed_roots=[repo], require_worktree=True)
+    server = RelaypassMcpServer(store, policy=policy)
+
+    dispatched = _tool_result(
+        server,
+        "relaypass_dispatch",
+        {"tool": "relaypass_flow_run", "arguments": {"cwd": str(repo), "spec_path": str(spec_path)}},
+    )
+    assert dispatched["isError"] is False
+    task_id = dispatched["structuredContent"]["task_id"]
+    deadline = time.monotonic() + 5.0
+    while True:
+        payload = _tool_result(server, "relaypass_poll", {"task_id": task_id})["structuredContent"]
+        if payload["done"]:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert payload["status"] == "completed"
+    assert len(loads) == 1
+    assert len(captured) == 1 and captured[0].agents["worker"].worktree is True
 
 
 def test_flow_run_require_worktree_applies_to_resolved_steps(

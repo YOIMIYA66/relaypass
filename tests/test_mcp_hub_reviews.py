@@ -549,3 +549,92 @@ def test_submit_review_id_reuse_with_different_payload_fails_closed(tmp_path: Pa
             })
         assert exc.value.code == "review_exists"
     assert len(hub.list_external_reviews()) == 1
+
+
+def test_submit_review_retry_without_review_id_reconciles_unsynced_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    job_id = _create_job(store, job_id="job-idem-default", state="awaiting_review", rounds=[])
+    original_save = store.save_job
+    failures = {"left": 1}
+
+    def flaky_save(job):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise OSError("injected job save failure")
+        original_save(job)
+
+    monkeypatch.setattr(store, "save_job", flaky_save)
+    args = {
+        "job_id": job_id,
+        "verdict": "PASS",
+        "reviewer": "external",
+        "summary": "Looks good",
+    }
+    with pytest.raises(OSError):
+        _call(store, "relaypass_submit_review", args)
+    committed = hub.list_external_reviews(job_id=job_id)
+    assert len(committed) == 1
+    review_id = committed[0]["review_id"]
+    assert review_id.startswith("rev-")
+    assert not store.load_job(job_id).get("external_reviews")
+
+    result = _call(store, "relaypass_submit_review", args)
+
+    reviews = hub.list_external_reviews(job_id=job_id)
+    assert len(reviews) == 1
+    assert reviews[0]["review_id"] == review_id
+    assert result["review"]["review_id"] == review_id
+    job = store.load_job(job_id)
+    assert len(job["external_reviews"]) == 1
+    assert job["external_reviews"][0]["review_id"] == review_id
+    assert job["state"] == "ready_for_final_review"
+
+    follow_up = _call(store, "relaypass_submit_review", {
+        "job_id": job_id,
+        "verdict": "PASS",
+        "reviewer": "external",
+        "summary": "Second look",
+    })
+    assert follow_up["review"]["review_id"] != review_id
+    assert len(hub.list_external_reviews(job_id=job_id)) == 2
+
+
+@pytest.mark.parametrize("with_thread", [False, True])
+def test_submit_review_id_reuse_with_different_must_preserve_fails_closed(
+    tmp_path: Path, with_thread: bool
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    job_id = _create_job(store, job_id="job-preserve-dup", state="awaiting_review")
+    args: dict[str, Any] = {
+        "job_id": job_id,
+        "verdict": "PASS",
+        "reviewer": "external",
+        "summary": "Original",
+        "must_preserve": ["A"],
+        "review_id": "rev-preserve-1",
+    }
+    thread_id: str | None = None
+    if with_thread:
+        thread_id = _call(store, "relaypass_thread_create", {
+            "title": "Preserve",
+            "job_id": job_id,
+        })["thread_id"]
+        args["thread_id"] = thread_id
+    first = _call(store, "relaypass_submit_review", args)
+    assert first["review"]["must_preserve"] == ["A"]
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_review", {**args, "must_preserve": ["B"]})
+    assert exc.value.code == "review_exists"
+    reviews = hub.list_external_reviews(job_id=job_id)
+    assert len(reviews) == 1
+    assert reviews[0]["must_preserve"] == ["A"]
+    job = store.load_job(job_id)
+    assert job["external_reviews"][0]["must_preserve"] == ["A"]
+    if thread_id is not None:
+        thread = hub.get_thread(thread_id, include_details=False)
+        assert thread["must_preserve"] == ["A"]

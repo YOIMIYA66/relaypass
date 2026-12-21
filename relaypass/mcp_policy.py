@@ -1,9 +1,4 @@
-"""Fail-closed server-side caller policy for MCP tool calls and resource reads.
-
-This module is intentionally transport-agnostic and dependency-free: it inspects the
-same JSON arguments that `relaypass.mcp_tools` validates, so a caller cannot bypass a
-policy by reaching a different transport (stdio or HTTP).
-"""
+"""Fail-closed server-side caller policy for MCP tool calls and resource reads."""
 
 from __future__ import annotations
 
@@ -50,6 +45,7 @@ _JOB_URI_PREFIX = "relaypass://job/"
 _FLOW_URI_PREFIX = "relaypass://flow/"
 _REPORT_SUFFIX = "/report"
 _MAX_DISPATCH_DEPTH = 8
+FlowCache = dict[tuple[str, str], FlowSpec]
 
 
 @dataclass(frozen=True)
@@ -146,7 +142,6 @@ def _is_link_or_junction(path: Path) -> bool:
 
 
 def _root_entries(path: Path) -> list[Path]:
-    """Read a regular UTF-8 file. Allow stale entries for tunnel remove-root."""
     try:
         path = path.expanduser().absolute()
         for part in (path, *path.parents):
@@ -163,7 +158,6 @@ def _root_entries(path: Path) -> list[Path]:
 
 
 def load_allowed_roots_file(path: Path) -> list[Path]:
-    """Apply the same expansion and validation as repeated --allowed-root."""
     entries = _root_entries(path)
     if not entries:
         raise RelayError("invalid_args", "allowed roots file has no entries")
@@ -194,7 +188,6 @@ def canonicalize_under_roots(
     label: str = "path",
     allow_missing_leaf: bool = False,
 ) -> Path:
-    """Resolve `path`, rejecting traversal and symlink/junction escapes outside `allowed_roots`."""
     raw = Path(path).expanduser()
     if not raw.is_absolute():
         raw = Path.cwd() / raw
@@ -210,7 +203,6 @@ def canonicalize_under_roots(
 
 
 def is_mutating_tool(name: str, arguments: dict[str, Any] | None, *, _depth: int = 0) -> bool:
-    """Classify a tool call; unknown tools and malformed dispatch targets are mutating (fail closed)."""
     if _depth > _MAX_DISPATCH_DEPTH:
         return True
     args = arguments if isinstance(arguments, dict) else {}
@@ -365,12 +357,22 @@ def _check_verify(policy: McpPolicy, name: str, args: dict[str, Any]) -> None:
         _check_verify_commands(name, raw, policy)
 
 
-def _load_flow_spec_from_args(args: dict[str, Any]) -> FlowSpec:
+def _flow_cache_key(cwd: str, spec_path: str) -> tuple[str, str]:
+    return (str(Path(cwd).expanduser().resolve()), str(Path(spec_path).expanduser().resolve()))
+
+
+def _load_flow_spec_from_args(args: dict[str, Any], flow_cache: FlowCache | None = None) -> FlowSpec:
     spec_path = args.get("spec_path")
     cwd = args.get("cwd")
     if not isinstance(spec_path, str) or not spec_path.strip() or not isinstance(cwd, str) or not cwd.strip():
         raise RelayError("policy_denied", "relaypass_flow_run requires non-empty string 'cwd' and 'spec_path'")
-    return load_flow_spec(Path(spec_path).expanduser(), config_cwd=Path(cwd).expanduser())
+    key = _flow_cache_key(cwd, spec_path)
+    if flow_cache is not None and key in flow_cache:
+        return flow_cache[key]
+    spec = load_flow_spec(Path(spec_path).expanduser(), config_cwd=Path(cwd).expanduser())
+    if flow_cache is not None:
+        flow_cache[key] = spec
+    return spec
 
 
 def _referenced_agents(spec: FlowSpec, step: StepSpec) -> list[tuple[str, AgentSpec]]:
@@ -390,8 +392,8 @@ def _writing_step_agent(spec: FlowSpec, step: StepSpec) -> AgentSpec | None:
     return agent_spec
 
 
-def _check_flow_spec_policy(policy: McpPolicy, args: dict[str, Any]) -> None:
-    spec = _load_flow_spec_from_args(args)
+def _check_flow_spec_policy(policy: McpPolicy, args: dict[str, Any], flow_cache: FlowCache | None = None) -> None:
+    spec = _load_flow_spec_from_args(args, flow_cache)
     for step in spec.steps:
         for name, agent_spec in _referenced_agents(spec, step):
             if policy.allowed_backends:
@@ -406,10 +408,10 @@ def _check_flow_spec_policy(policy: McpPolicy, args: dict[str, Any]) -> None:
             raise RelayError("policy_denied", f"relaypass_flow_run step {step.id!r} must run in an isolated worktree when require_worktree is enabled")
 
 
-def _flow_approval_gate(policy: McpPolicy, args: dict[str, Any]) -> tuple[str, str] | None:
+def _flow_approval_gate(policy: McpPolicy, args: dict[str, Any], flow_cache: FlowCache | None = None) -> tuple[str, str] | None:
     if args.get("dry_run") is True:
         return None
-    spec = _load_flow_spec_from_args(args)
+    spec = _load_flow_spec_from_args(args, flow_cache)
     for step in spec.steps:
         worker = _writing_step_agent(spec, step)
         if worker is None:
@@ -426,9 +428,9 @@ def approval_required_action(
     name: str,
     arguments: dict[str, Any] | None,
     *,
+    flow_cache: FlowCache | None = None,
     _depth: int = 0,
 ) -> tuple[str, str] | None:
-    """Return `(action, summary)` when `policy.require_approval` pauses a high-risk mutation."""
     if not policy.require_approval or _depth > _MAX_DISPATCH_DEPTH:
         return None
     args = arguments if isinstance(arguments, dict) else {}
@@ -437,7 +439,7 @@ def approval_required_action(
         inner = args.get("arguments")
         if isinstance(target, str) and target.strip():
             return approval_required_action(
-                policy, target, inner if isinstance(inner, dict) else {}, _depth=_depth + 1
+                policy, target, inner if isinstance(inner, dict) else {}, _depth=_depth + 1, flow_cache=flow_cache
             )
         return None
     if name == "relaypass_apply" and not (args.get("check_overlaps") is True or args.get("check") is True):
@@ -445,7 +447,7 @@ def approval_required_action(
     if name == "relaypass_revert":
         return ("relaypass_revert", f"Revert workspace changes from job {args.get('job_id')!r}")
     if name == "relaypass_flow_run":
-        return _flow_approval_gate(policy, args)
+        return _flow_approval_gate(policy, args, flow_cache)
     role = args.get("role")
     is_worker = (name == "relaypass_start" and (role is None or role == "worker")) or name == "relaypass_cycle"
     if is_worker and not (args.get("worktree") is True or args.get("worktree_mode") == "always"):
@@ -464,6 +466,7 @@ def check_tool_policy(
     name: str,
     arguments: dict[str, Any] | None,
     *,
+    flow_cache: FlowCache | None = None,
     _depth: int = 0,
 ) -> None:
     """Raise `RelayError("policy_denied", ...)` when a tool call violates `policy`."""
@@ -486,7 +489,7 @@ def check_tool_policy(
                 raise RelayError("policy_denied", "relaypass_flow_run resume_from must be a valid flow id")
             _check_flow_resource(policy, store, f"{_FLOW_URI_PREFIX}{resume_from.strip()}", resume_from.strip())
         if args.get("dry_run") is not True:
-            _check_flow_spec_policy(policy, args)
+            _check_flow_spec_policy(policy, args, flow_cache)
     if name == "relaypass_dispatch":
         target = args.get("tool")
         if not isinstance(target, str) or not target.strip():
@@ -494,7 +497,7 @@ def check_tool_policy(
         inner_args = args.get("arguments")
         if inner_args is not None and not isinstance(inner_args, dict):
             raise RelayError("policy_denied", "relaypass_dispatch 'arguments' must be an object")
-        check_tool_policy(policy, store, target, inner_args, _depth=_depth + 1)
+        check_tool_policy(policy, store, target, inner_args, _depth=_depth + 1, flow_cache=flow_cache)
 
 
 def _job_id_from_uri(uri: str) -> str | None:
@@ -519,7 +522,6 @@ def _is_managed_worktree(store: JobStore, path: Path) -> bool:
 
 
 def _check_flow_resource_path(store: JobStore, roots: tuple[Path, ...], value: Any, label: str) -> bool:
-    """Return True when `value` is a managed worktree under `store.root`, else require allowed_roots."""
     if not isinstance(value, str) or not value.strip():
         raise RelayError("policy_denied", f"{label} is missing or empty")
     try:
@@ -595,7 +597,6 @@ def _check_flow_resource(policy: McpPolicy, store: JobStore, uri: str, flow_id: 
 
 
 def check_resource_policy(policy: McpPolicy, store: JobStore, uri: str) -> None:
-    """Enforce `allowed_roots` for job and flow resources, failing closed on unknown URIs."""
     roots = policy.allowed_roots
     if not roots:
         return
@@ -633,7 +634,6 @@ def audit_mcp_policy(
     host: str = "127.0.0.1",
     allow_no_auth: bool = False,
 ) -> dict[str, Any]:
-    """Return structured `pass`/`warn`/`fail` diagnostics for `relaypass doctor` integration."""
     checks: list[dict[str, Any]] = []
     if transport == "http" and not policy.allowed_roots:
         checks.append({

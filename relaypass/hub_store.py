@@ -406,6 +406,8 @@ class HubStore(ArtifactStore):
             trow = self._require_thread(conn, thread_id) if thread_id is not None else None
             if trow is not None and trow["job_id"] not in (None, job_id):
                 raise RelayError("invalid_args", f"Thread {thread_id!r} belongs to another job")
+            if trow is not None:
+                preserve = _merge_unique(_list_field(trow, "must_preserve_json"), preserve)
             existing = conn.execute("SELECT * FROM external_reviews WHERE review_id=?", (rid,)).fetchone()
             if existing is not None:
                 same = (
@@ -417,12 +419,11 @@ class HubStore(ArtifactStore):
                     and existing["body"] == body
                     and _list_field(existing, "findings_json") == find
                     and _list_field(existing, "blocking_findings_json") == blocking
+                    and _list_field(existing, "must_preserve_json") == preserve
                 )
                 if not same:
                     raise RelayError("review_exists", f"Review {rid!r} already exists")
                 return _review_dict(existing)
-            if trow is not None:
-                preserve = _merge_unique(_list_field(trow, "must_preserve_json"), preserve)
             try:
                 _insert(conn, "external_reviews", {
                     "review_id": rid, "thread_id": thread_id, "job_id": job_id, "verdict": verdict, "reviewer": reviewer,

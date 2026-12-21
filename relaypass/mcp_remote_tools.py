@@ -15,6 +15,7 @@ from .mcp_async import (
     MAX_WAIT_SECONDS,
     AsyncJobManager,
 )
+from .mcp_policy import FlowCache
 from .mcp_repo_tools import (
     DEFAULT_OUTPUT_BYTES,
     DEFAULT_STATUS_ENTRIES,
@@ -196,6 +197,7 @@ def build_remote_tool_specs(
         args: dict[str, Any],
         *,
         async_manager: AsyncJobManager | None = None,
+        flow_cache: FlowCache | None = None,
     ) -> dict[str, Any]:
         target_tool = args["tool"]
         if target_tool not in DISPATCHABLE_TOOLS:
@@ -209,9 +211,12 @@ def build_remote_tool_specs(
         manager = async_manager if async_manager is not None else _DEFAULT_ASYNC_MANAGER
 
         def _execute(
-            exec_args: dict[str, Any], on_event: Callable[[dict[str, Any]], None]
+            exec_args: dict[str, Any],
+            on_event: Callable[[dict[str, Any]], None],
+            *,
+            flow_cache: FlowCache | None = None,
         ) -> dict[str, Any]:
-            return dispatch_sync(store, target_tool, exec_args, on_event=on_event)
+            return dispatch_sync(store, target_tool, exec_args, on_event=on_event, flow_cache=flow_cache)
 
         return manager.dispatch(
             store,
@@ -219,6 +224,7 @@ def build_remote_tool_specs(
             arguments=inner_args,
             execute=_execute,
             idempotency_key=args["idempotency_key"],
+            flow_cache=flow_cache,
         )
 
     async_specs: tuple[ToolSpec, ...] = (

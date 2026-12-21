@@ -344,7 +344,7 @@ def _resolve_tool_profile(
     if raw is not None:
         return normalize_tool_profile(raw)
     recorded = previous.get("tool_profile")
-    if isinstance(recorded, str):
+    if recorded is not None:
         return normalize_tool_profile(recorded)
     if config_exists:
         return normalize_tool_profile(None)
@@ -353,12 +353,6 @@ def _resolve_tool_profile(
     has_traces = snapshot_path.exists() or (profiles.is_dir() and any(profiles.iterdir()))
     if not has_traces:
         return normalize_tool_profile(None)
-    snapshot = _read_snapshot(snapshot_path)
-    if snapshot is not None and snapshot["tool_profile"] is not None:
-        try:
-            return normalize_tool_profile(snapshot["tool_profile"])
-        except RelayError:
-            pass
     raise _fail("existing tunnel state found without profile.json; pass --tool-profile explicitly")
 
 
