@@ -420,7 +420,7 @@ export function App() {
                     relaypass
                   </span>
                   <span className="pill-accent shrink-0 rounded-md px-1.5 py-0.2 font-mono-code text-[10px] font-medium">
-                    v2.2
+                    v2.4
                   </span>
                 </div>
                 <p className="hide-in-compact mt-0.5 truncate text-[11.5px] text-[var(--ink-muted)]" title={t("brandSub")}>
