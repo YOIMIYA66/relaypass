@@ -108,9 +108,13 @@ def build_config_schema() -> dict[str, Any]:
 def _flow_agent_schema() -> dict[str, Any]:
     return {
         "type": "object",
-        "required": ["backend"],
+        "anyOf": [
+            {"required": ["backend"]},
+            {"required": ["profile"]},
+        ],
         "additionalProperties": False,
         "properties": {
+            "profile": {"type": "string", "minLength": 1},
             "backend": {"type": "string", "minLength": 1},
             "model": {"type": "string"},
             "effort": {"type": "string"},

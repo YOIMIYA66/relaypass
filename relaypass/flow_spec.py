@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from . import flow_approval
+from .config import resolve_config
 from .core import RelayError
 from .events import validate_flow_id
 from .flow import AgentSpec, FlowContext, StepResult, agent, flow
@@ -18,7 +19,7 @@ _FLOW_KEYS = frozenset({"id", "auto_revert_on_gate_fail", "quiet", "shared_workt
 _AGENT_KEYS = frozenset({
     "backend", "model", "effort", "role", "allow", "deny", "audit_logs", "verify_cmds",
     "enforce_verify", "worktree", "forbid_commit", "allow_non_git", "timeout",
-    "block_secrets", "max_files_changed", "max_diff_lines", "resume_reviewer",
+    "block_secrets", "max_files_changed", "max_diff_lines", "resume_reviewer", "profile",
 })
 _COMMON_STEP_KEYS = frozenset({"id", "kind", "depends_on", "prompt", "require_approval", "approval_summary"})
 _KIND_STEP_KEYS = {
@@ -100,46 +101,92 @@ def _strings(value: Any, label: str, *, non_empty: bool = False) -> tuple[str, .
     return tuple(value)
 
 
-def _parse_agent(name: str, raw: Any) -> AgentSpec:
+def _profile_settings(
+    name: str, raw_profile: Any, *, config_cwd: Path | None, config_path: Path | None
+) -> dict[str, Any]:
+    label = f"agents.{name}"
+    profile_name = _string(raw_profile, f"{label}.profile", non_empty=True)
+    try:
+        return resolve_config(cwd=config_cwd, profile=profile_name, config_path=config_path)["resolved"]
+    except RelayError as exc:
+        raise _invalid(exc.message, details={"profile": profile_name, "cause": exc.code}) from exc
+
+
+def _parse_agent(
+    name: str,
+    raw: Any,
+    *,
+    config_cwd: Path | None = None,
+    config_path: Path | None = None,
+) -> AgentSpec:
     label = f"agents.{name}"
     data = _mapping(raw, label)
     _check_keys(data, _AGENT_KEYS, label)
-    if "backend" not in data:
-        raise _invalid(f"{label}.backend is required")
+    profile = (
+        _profile_settings(name, data["profile"], config_cwd=config_cwd, config_path=config_path)
+        if "profile" in data else None
+    )
+
+    def pick(key: str, default: Any) -> Any:
+        if key in data:
+            return data[key]
+        if profile is not None and profile.get(key) is not None:
+            return profile[key]
+        return default
+
+    def optional_string(key: str) -> str | None:
+        if key in data:
+            return _string(data[key], f"{label}.{key}")
+        if profile is not None:
+            value = profile.get(key)
+            return value if value is None else _string(value, f"{label}.{key}")
+        return None
+
+    def optional_int(key: str) -> int | None:
+        if key in data:
+            return _int(data[key], f"{label}.{key}", minimum=1)
+        if profile is not None and profile.get(key) is not None:
+            return _int(profile[key], f"{label}.{key}", minimum=1)
+        return None
+
+    def inherited_list(key: str) -> tuple[str, ...]:
+        if profile is not None and key not in data:
+            return tuple(profile.get(key, []))
+        return _strings(data.get(key, []), f"{label}.{key}")
+
+    def union_list(key: str) -> tuple[str, ...]:
+        explicit = _strings(data.get(key, []), f"{label}.{key}")
+        if profile is None:
+            return explicit
+        return tuple(dict.fromkeys([*profile.get(key, []), *explicit]))
+
+    if "backend" in data:
+        backend_raw = data["backend"]
+    else:
+        backend_raw = profile.get("backend") if profile is not None else None
+        if backend_raw is None:
+            raise _invalid(f"{label}.backend is required")
+
     role = _string(data.get("role", "worker"), f"{label}.role")
     if role not in ("worker", "readonly"):
         raise _invalid(f"{label}.role must be 'worker' or 'readonly'")
-    optional_strings = {
-        key: _string(data[key], f"{label}.{key}") if key in data else None
-        for key in ("model", "effort")
-    }
-    lists = {
-        key: _strings(data.get(key, []), f"{label}.{key}")
-        for key in ("allow", "deny", "audit_logs", "verify_cmds")
-    }
     return agent(
-        _string(data["backend"], f"{label}.backend", non_empty=True),
-        optional_strings["model"],
-        effort=optional_strings["effort"],
+        _string(backend_raw, f"{label}.backend", non_empty=True),
+        optional_string("model"),
+        effort=optional_string("effort"),
         role=role,
-        timeout=_int(data.get("timeout", 900), f"{label}.timeout", minimum=1),
-        allow=lists["allow"],
-        deny=lists["deny"],
-        audit_logs=lists["audit_logs"],
-        verify_cmds=lists["verify_cmds"],
-        forbid_commit=_bool(data.get("forbid_commit", True), f"{label}.forbid_commit"),
-        worktree=_bool(data.get("worktree", False), f"{label}.worktree"),
-        allow_non_git=_bool(data.get("allow_non_git", False), f"{label}.allow_non_git"),
-        enforce_verify=_bool(data.get("enforce_verify", False), f"{label}.enforce_verify"),
-        block_secrets=_bool(data.get("block_secrets", False), f"{label}.block_secrets"),
-        max_files_changed=(
-            _int(data["max_files_changed"], f"{label}.max_files_changed", minimum=1)
-            if "max_files_changed" in data else None
-        ),
-        max_diff_lines=(
-            _int(data["max_diff_lines"], f"{label}.max_diff_lines", minimum=1)
-            if "max_diff_lines" in data else None
-        ),
+        timeout=_int(pick("timeout", 900), f"{label}.timeout", minimum=1),
+        allow=inherited_list("allow"),
+        deny=union_list("deny"),
+        audit_logs=union_list("audit_logs"),
+        verify_cmds=inherited_list("verify_cmds"),
+        forbid_commit=_bool(pick("forbid_commit", True), f"{label}.forbid_commit"),
+        worktree=_bool(pick("worktree", False), f"{label}.worktree"),
+        allow_non_git=_bool(pick("allow_non_git", False), f"{label}.allow_non_git"),
+        enforce_verify=_bool(pick("enforce_verify", False), f"{label}.enforce_verify"),
+        block_secrets=_bool(pick("block_secrets", False), f"{label}.block_secrets"),
+        max_files_changed=optional_int("max_files_changed"),
+        max_diff_lines=optional_int("max_diff_lines"),
         resume_reviewer=(
             _bool(data["resume_reviewer"], f"{label}.resume_reviewer")
             if "resume_reviewer" in data else None
@@ -197,8 +244,10 @@ def _validate_template(step: StepSpec) -> None:
         raise _invalid(f"Step {step.id!r} contains an invalid steps template")
 
 
-def parse_flow_spec(data: dict[str, Any]) -> FlowSpec:
-    """Parse and validate a TOML-compatible dictionary without performing I/O."""
+def parse_flow_spec(
+    data: dict[str, Any], *, config_cwd: Path | None = None, config_path: Path | None = None
+) -> FlowSpec:
+    """Parse and validate a TOML-compatible dictionary; only agents referencing profiles read config files."""
     _check_keys(data, frozenset({"flow", "agents", "steps"}), "top-level")
     flow_data = _mapping(data.get("flow", {}), "flow")
     _check_keys(flow_data, _FLOW_KEYS, "flow")
@@ -211,7 +260,10 @@ def parse_flow_spec(data: dict[str, Any]) -> FlowSpec:
     raw_agents = _mapping(data.get("agents"), "agents")
     if not raw_agents:
         raise _invalid("agents must declare at least one agent")
-    agents = {name: _parse_agent(name, raw) for name, raw in raw_agents.items()}
+    agents = {
+        name: _parse_agent(name, raw, config_cwd=config_cwd, config_path=config_path)
+        for name, raw in raw_agents.items()
+    }
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         raise _invalid("steps must be a non-empty array of tables")
@@ -251,13 +303,16 @@ def parse_flow_spec(data: dict[str, Any]) -> FlowSpec:
     return spec
 
 
-def load_flow_spec(path: Path) -> FlowSpec:
+def load_flow_spec(
+    path: Path, *, config_cwd: Path | None = None, config_path: Path | None = None
+) -> FlowSpec:
     """Load a UTF-8 TOML workflow, converting file and syntax failures to RelayError."""
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise _invalid(f"Cannot load flow specification {path}: {exc}", details={"path": str(path)}) from exc
-    return parse_flow_spec(data)
+    resolved_cwd = config_cwd if config_cwd is not None else path.resolve().parent
+    return parse_flow_spec(data, config_cwd=resolved_cwd, config_path=config_path)
 
 
 def execution_layers(spec: FlowSpec) -> list[list[StepSpec]]:

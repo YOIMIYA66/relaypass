@@ -83,7 +83,7 @@ def _flow_warnings(spec: FlowSpec, known_backends: set[str]) -> list[str]:
         if agent.enforce_verify and not agent.verify_cmds:
             warnings.append(f"{label}: enforce_verify = true without verify_cmds does nothing")
     for step in spec.steps:
-        if step.kind == "cycle" and step.reviewer is None:
+        if step.kind == "cycle" and step.reviewer is None and not step.reviewers:
             warnings.append(
                 f"steps.{step.id}: cycle step declares no reviewer, so the worker model reviews its own output"
             )
