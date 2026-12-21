@@ -190,3 +190,57 @@ def test_linked_input_and_state_collision(tmp_path):
         pytest.skip("Cannot create links")
     with pytest.raises(RelayError, match="unsafe_path"):
         export_failure_cases(store)
+
+
+def test_multiline_block_scalar_credentials_are_redacted():
+    payloads = [
+        "password: |\n  SAMPLE_ONLY\n  DEMO_ONLY",
+        "+password: |-\n+  SAMPLE_ONLY\n+\n+  DEMO_ONLY",
+        "secret: >\n  SAMPLE_ONLY",
+        "password: |2-\n  SAMPLE_ONLY\n  DEMO_ONLY",
+        "+password: >+\n+  SAMPLE_ONLY\n+\n+  DEMO_ONLY",
+        "password: | # comment\n  SAMPLE_ONLY",
+        "password:\n  SAMPLE_ONLY\n  DEMO_ONLY",
+    ]
+    for payload in payloads:
+        safe = sanitize_export_text(payload)
+        assert "SAMPLE_ONLY" not in safe and "DEMO_ONLY" not in safe
+        assert "[REDACTED]" in safe
+    bounded = sanitize_export_text("password: |\n  SAMPLE_ONLY\nnext: ok")
+    assert "SAMPLE_ONLY" not in bounded and "next: ok" in bounded
+    ambiguous = sanitize_export_text("password: |2\n SAMPLE_ONLY\nDEMO_ONLY")
+    assert "SAMPLE_ONLY" not in ambiguous and "DEMO_ONLY" not in ambiguous
+
+
+def test_export_failure_cases_redacts_multiline_credentials_end_to_end(tmp_path):
+    store = JobStore(tmp_path / "state")
+    store.create_job({
+        "job_id": "multiline", "state": "gate_failed", "gate_passed": False,
+        "brief": "password: |\n  SAMPLE_ONLY\n  DEMO_ONLY",
+        "rounds": [{"round_index": 1, "gate": {"passed": False, "violations": [
+            "Potential secret detected (mock) in password: |\n  SAMPLE_ONLY\n  DEMO_ONLY",
+        ]}}],
+    })
+    (store.job_dir("multiline") / "changes.patch").write_text(
+        "+password: |-\n+  SAMPLE_ONLY\n+\n+  DEMO_ONLY\n", encoding="utf-8")
+    report = export_failure_cases(store)
+    assert report["count"] == 1
+    output = tmp_path / "export.jsonl"
+    write_failure_cases(report, output, "jsonl")
+    for raw in (json.dumps(report), output.read_text(encoding="utf-8")):
+        assert "SAMPLE_ONLY" not in raw and "DEMO_ONLY" not in raw
+
+
+def test_sanitizer_redacts_space_and_quoted_paths_without_leaking_tail():
+    assert sanitize_export_text("/opt/Shared Team/Finance/private.txt") == "<PATH>"
+    assert sanitize_export_text('"/opt/Shared Team/Finance/private.txt"') == '"<PATH>"'
+    assert sanitize_export_text("C:/Program Files/My App/file.txt") == "<PATH>"
+    assert sanitize_export_text('"C:/Program Files/My App/file.txt"') == '"<PATH>"'
+    quoted_home = sanitize_export_text('"C:/Users/Alice/My Docs/secret.txt"')
+    assert "<HOME>" in quoted_home and "My Docs" not in quoted_home and "secret.txt" not in quoted_home
+    workspace = sanitize_export_text("/opt/Shared Team/Finance/private.txt", cwd="/opt/Shared Team")
+    assert workspace == "<WORKSPACE>"
+    prose = sanitize_export_text("failed at /opt/Shared Team/Finance/private.txt: permission denied.")
+    assert prose == "failed at <PATH>: permission denied."
+    comma = sanitize_export_text("see /opt/Shared Team/Finance/private.txt, then retry")
+    assert comma == "see <PATH>, then retry"

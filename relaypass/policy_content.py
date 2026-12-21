@@ -22,6 +22,8 @@ _SECRET_RULES = tuple(
     )
 )
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_SECRET_SCAN_MAX_BYTES = 512 * 1024
+_EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
 def validate_content_gate_args(
@@ -39,23 +41,29 @@ def _paths(touched_files: list[str]) -> list[str]:
     return sorted({_norm_rel(path) for path in touched_files if _norm_rel(path)})
 
 
-def _text_file(path: Path, *, max_bytes: int | None = None) -> str | None:
+def _read_text(path: Path, *, max_bytes: int | None = None) -> tuple[str | None, str | None]:
     if path.is_symlink():
-        return None
+        return None, "unreadable"
     try:
         with path.open("rb") as stream:
             first = stream.read(8192)
-            if b"\x00" in first or (max_bytes is not None and len(first) > max_bytes):
-                return None
+            if b"\x00" in first:
+                return None, None
+            if max_bytes is not None and len(first) > max_bytes:
+                return None, "oversized"
             if max_bytes is not None:
                 rest = stream.read(max_bytes - len(first) + 1)
                 if len(first) + len(rest) > max_bytes:
-                    return None
+                    return None, "oversized"
             else:
                 rest = stream.read()
-        return (first + rest).decode("utf-8", errors="replace")
+        return (first + rest).decode("utf-8", errors="replace"), None
     except OSError:
-        return None
+        return None, "unreadable"
+
+
+def _text_file(path: Path, *, max_bytes: int | None = None) -> str | None:
+    return _read_text(path, max_bytes=max_bytes)[0]
 
 
 def _untracked_files(cwd: Path, paths: list[str]) -> list[str]:
@@ -75,14 +83,33 @@ def _line_findings(rule_path: str, line_number: int, text: str) -> list[dict[str
     ]
 
 
+def _diff_base(cwd: Path, base_head: str | None) -> str:
+    if base_head:
+        return base_head
+    result = _git(cwd, "rev-parse", "--verify", "HEAD")
+    if result.returncode == 0:
+        head = result.stdout.strip()
+        if head:
+            return head
+    sym = _git(cwd, "symbolic-ref", "--quiet", "HEAD")
+    ref = sym.stdout.strip()
+    if sym.returncode == 0 and ref:
+        # Unborn branch iff symbolic HEAD points to a ref that does not yet exist.
+        ref_check = _git(cwd, "show-ref", "--verify", "--quiet", ref)
+        if ref_check.returncode == 1 and not ref_check.stderr.strip():
+            return _EMPTY_TREE_HASH
+    error = result.stderr.strip() or sym.stderr.strip()
+    raise RelayError("git_diff_failed", f"git HEAD baseline check failed: {error or 'unknown error'}")
+
+
 def count_diff_lines(cwd: Path, touched_files: list[str], *, base_head: str | None = None) -> int:
     paths = _paths(touched_files)
     if not paths:
         return 0
     if not _is_git_repo(cwd):
         return sum(len(text.splitlines()) for path in paths if (text := _text_file(cwd / path)) is not None)
-    args = ("diff", "--numstat", base_head, "--", *paths) if base_head else ("diff", "--numstat", "--", *paths)
-    result = _git(cwd, "--literal-pathspecs", *args)
+    base = _diff_base(cwd, base_head)
+    result = _git(cwd, "--literal-pathspecs", "diff", "--numstat", base, "--", *paths)
     if result.returncode != 0:
         raise RelayError("git_diff_failed", f"git diff --numstat failed: {result.stderr.strip()}")
     total = 0
@@ -139,8 +166,8 @@ def _diff_path(header: str) -> str | None:
 
 
 def _tracked_secret_findings(cwd: Path, paths: list[str], base_head: str | None) -> list[dict[str, Any]]:
-    args = ("diff", "--unified=0", base_head, "--", *paths) if base_head else ("diff", "--unified=0", "--", *paths)
-    result = _git(cwd, "--literal-pathspecs", *args)
+    base = _diff_base(cwd, base_head)
+    result = _git(cwd, "--literal-pathspecs", "diff", "--unified=0", base, "--", *paths)
     if result.returncode != 0:
         raise RelayError("git_diff_failed", f"git added-line diff failed: {result.stderr.strip()}")
     findings: list[dict[str, Any]] = []
@@ -163,20 +190,36 @@ def _tracked_secret_findings(cwd: Path, paths: list[str], base_head: str | None)
     return findings
 
 
+def _scan_added_secrets(
+    cwd: Path, paths: list[str], base_head: str | None
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    is_git = _is_git_repo(cwd)
+    findings = _tracked_secret_findings(cwd, paths, base_head) if is_git else []
+    new_files = _untracked_files(cwd, paths) if is_git else paths
+    unscanned: list[dict[str, str]] = []
+    for rel in new_files:
+        text, reason = _read_text(cwd / rel, max_bytes=_SECRET_SCAN_MAX_BYTES)
+        if text is not None:
+            for line_number, line in enumerate(text.splitlines(), 1):
+                findings.extend(_line_findings(rel, line_number, line))
+        elif reason is not None:
+            unscanned.append({"path": rel, "reason": reason})
+    return findings, sorted(unscanned, key=lambda item: item["path"])
+
+
 def scan_added_secrets(
-    cwd: Path, touched_files: list[str], *, base_head: str | None = None
+    cwd: Path,
+    touched_files: list[str],
+    *,
+    base_head: str | None = None,
+    unscanned_files: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     paths = _paths(touched_files)
     if not paths:
         return []
-    is_git = _is_git_repo(cwd)
-    findings = _tracked_secret_findings(cwd, paths, base_head) if is_git else []
-    new_files = _untracked_files(cwd, paths) if is_git else paths
-    for rel in new_files:
-        text = _text_file(cwd / rel, max_bytes=512 * 1024)
-        if text is not None:
-            for line_number, line in enumerate(text.splitlines(), 1):
-                findings.extend(_line_findings(rel, line_number, line))
+    findings, unscanned = _scan_added_secrets(cwd, paths, base_head)
+    if unscanned_files is not None:
+        unscanned_files.extend(unscanned)
     return sorted(findings, key=lambda finding: (finding["path"], finding["line"], finding["rule"]))
 
 
@@ -188,11 +231,14 @@ def evaluate_content_gates(
     max_files_changed: int | None = None,
     max_diff_lines: int | None = None,
     block_secrets: bool = False,
+    details: dict[str, Any] | None = None,
 ) -> list[str]:
     validate_content_gate_args(
         max_files_changed=max_files_changed, max_diff_lines=max_diff_lines, block_secrets=block_secrets
     )
     paths = _paths(touched_files)
+    if details is not None:
+        details.setdefault("unscanned_files", [])
     if cwd is None or not paths:
         return []
     violations: list[str] = []
@@ -203,11 +249,20 @@ def evaluate_content_gates(
         if changed > max_diff_lines:
             violations.append(f"Changed diff lines {changed} exceeds --max-diff-lines {max_diff_lines}")
     if block_secrets:
-        findings = scan_added_secrets(cwd, paths, base_head=base_head)
+        unscanned: list[dict[str, str]] = []
+        findings = scan_added_secrets(cwd, paths, base_head=base_head, unscanned_files=unscanned)
         for finding in findings[:10]:
             violations.append(
                 f"Potential secret detected ({finding['rule']}) in added line: {finding['path']}:{finding['line']}"
             )
         if len(findings) > 10:
             violations.append(f"(+{len(findings) - 10} more)")
+        if details is not None:
+            details["unscanned_files"] = unscanned
+        for item in unscanned[:10]:
+            violations.append(
+                f"Secret scan could not inspect touched file (unscanned_files): {item['path']} ({item['reason']})"
+            )
+        if len(unscanned) > 10:
+            violations.append(f"(+{len(unscanned) - 10} more unscanned files)")
     return violations

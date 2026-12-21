@@ -255,10 +255,8 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
     def _route_message(self, request: Any) -> None:
         app = self._app
         method = request.get("method") if isinstance(request, dict) else None
-        session_id: str | None = None
-        if method == "initialize" and isinstance(request, dict) and "id" in request:
-            session_id = app.create_session()
-        else:
+        is_initialize = method == "initialize" and isinstance(request, dict) and "id" in request
+        if not is_initialize:
             header = self.headers.get("Mcp-Session-Id")
             if header is not None and not app.has_session(header):
                 self._send_json(404, {"error": "session_not_found"})
@@ -271,12 +269,15 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
             self._send_status(202)
             return
         if self._prefers_sse(request):
-            self._stream_sse(request, session_id)
+            self._stream_sse(request, None)
             return
         try:
             response = app.handle_message(request)
         except Exception as exc:
             response = _rpc_error(None, INTERNAL_ERROR, "Internal error", {"detail": str(exc)})
+        session_id: str | None = None
+        if is_initialize and isinstance(response, dict) and "error" not in response:
+            session_id = app.create_session()
         headers = {"Mcp-Session-Id": session_id} if session_id is not None else None
         self._send_json(200, response if response is not None else {}, headers)
 

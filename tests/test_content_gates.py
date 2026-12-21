@@ -10,11 +10,13 @@ from pathlib import Path
 
 import pytest
 
+import relaypass.policy_content as policy_content_mod
 import relaypass.runner_cycle as cycle_mod
 import relaypass.runner_worker as worker_mod
 from relaypass.core import RelayError
 from relaypass.policy import (
     VerifyResult,
+    capture_snapshot,
     evaluate_gate,
     export_worktree_patch,
     format_verify_failure,
@@ -374,3 +376,91 @@ def test_structural_reexports_and_limits():
         lines = (root / relative).read_text(encoding="utf-8").splitlines()
         effective = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in lines)
         assert effective <= 450, (relative, effective)
+
+
+def test_unborn_repo_staged_file_is_counted_and_secret_scanned(tmp_path: Path):
+    repo = tmp_path / "unborn"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "core.autocrlf", "false")
+    secret = _secret_values()["github_token"]
+    _write(repo / "staged.txt", f"one\ntwo\ncredential = '{secret}'\n")
+    _git(repo, "add", "staged.txt")
+
+    assert count_diff_lines(repo, ["staged.txt"]) == 3
+    assert scan_added_secrets(repo, ["staged.txt"]) == [
+        {"rule": "github_token", "path": "staged.txt", "line": 3}
+    ]
+    violations = evaluate_content_gates(repo, ["staged.txt"], max_diff_lines=2, block_secrets=True)
+    assert any("Changed diff lines 3 exceeds --max-diff-lines 2" in v for v in violations)
+    assert any("github_token" in v and "staged.txt:3" in v for v in violations)
+
+
+def test_unsaved_git_baseline_probe_failure_is_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    real_git = policy_content_mod._git
+
+    def fake_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[:3] == ("rev-parse", "--verify", "HEAD"):
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: unexpected baseline failure")
+        return real_git(cwd, *args)
+
+    monkeypatch.setattr(policy_content_mod, "_git", fake_git)
+    with pytest.raises(RelayError) as exc:
+        count_diff_lines(repo, ["tracked.txt"])
+    assert exc.value.code == "git_diff_failed"
+    with pytest.raises(RelayError):
+        scan_added_secrets(repo, ["tracked.txt"])
+
+
+def test_oversized_and_unreadable_files_are_reported_and_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _write(repo / "clean.txt", "clean = True\n")
+    (repo / "binary.bin").write_bytes(b"abc\x00def\n")
+    _write(repo / "large.txt", "x" * (512 * 1024 + 1))
+    _write(repo / "unreadable.txt", "clean = True\n")
+    real_open = Path.open
+
+    def deny_unreadable(self: Path, *args, **kwargs):
+        if self.name == "unreadable.txt":
+            raise PermissionError("denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_unreadable)
+    paths = ["clean.txt", "binary.bin", "large.txt", "unreadable.txt"]
+    unscanned: list[dict[str, str]] = []
+    assert scan_added_secrets(repo, paths, unscanned_files=unscanned) == []
+    assert unscanned == [
+        {"path": "large.txt", "reason": "oversized"},
+        {"path": "unreadable.txt", "reason": "unreadable"},
+    ]
+    details: dict[str, object] = {}
+    violations = evaluate_content_gates(repo, paths, block_secrets=True, details=details)
+    assert details["unscanned_files"] == unscanned
+    assert any("unscanned_files" in v and "large.txt" in v and "oversized" in v for v in violations)
+    assert any("unscanned_files" in v and "unreadable.txt" in v and "unreadable" in v for v in violations)
+    assert not any("clean.txt" in v or "binary.bin" in v for v in violations)
+    assert evaluate_content_gates(repo, ["clean.txt", "binary.bin"], block_secrets=True) == []
+
+
+def test_evaluate_gate_surfaces_unscanned_files_and_fails_closed(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _write(repo / "large.txt", "x" * (512 * 1024 + 1))
+    before = capture_snapshot(repo)
+    after = capture_snapshot(repo)
+
+    gate = evaluate_gate(
+        before, after, role="worker", touched_override=["large.txt"], cwd=repo, block_secrets=True
+    )
+    assert not gate.passed
+    assert gate.unscanned_files == [{"path": "large.txt", "reason": "oversized"}]
+    assert gate.to_dict()["unscanned_files"] == gate.unscanned_files
+    assert any("unscanned_files" in v and "large.txt" in v for v in gate.violations)
+    assert "unscanned_files" not in evaluate_gate(before, after, role="worker", cwd=repo).to_dict()

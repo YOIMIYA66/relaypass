@@ -393,9 +393,13 @@ class GateResult:
     violations: list[str]
     head_before: str | None
     head_after: str | None
+    unscanned_files: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if not data["unscanned_files"]:
+            data.pop("unscanned_files")
+        return data
 
 
 def evaluate_gate(
@@ -417,6 +421,7 @@ def evaluate_gate(
 ) -> GateResult:
     """Enforce mechanical post-round invariants."""
     violations: list[str] = []
+    unscanned_files: list[dict[str, str]] = []
     if touched_override is not None:
         touched = sorted(set(touched_override))
     else:
@@ -469,6 +474,7 @@ def evaluate_gate(
             elif allow and not matches_any(path, allow):
                 violations.append(f"Modified path outside --allow whitelist: {path}")
         if max_files_changed is not None or max_diff_lines is not None or block_secrets:
+            content_details: dict[str, Any] = {}
             violations.extend(evaluate_content_gates(
                 cwd,
                 touched,
@@ -476,7 +482,9 @@ def evaluate_gate(
                 max_files_changed=max_files_changed,
                 max_diff_lines=max_diff_lines,
                 block_secrets=block_secrets,
+                details=content_details,
             ))
+            unscanned_files = list(content_details.get("unscanned_files") or [])
 
     return GateResult(
         passed=not violations,
@@ -484,6 +492,7 @@ def evaluate_gate(
         violations=violations,
         head_before=before.head,
         head_after=after.head,
+        unscanned_files=unscanned_files,
     )
 
 

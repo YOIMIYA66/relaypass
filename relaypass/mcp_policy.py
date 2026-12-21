@@ -16,6 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from .core import RelayError
+from .flow import AgentSpec
+from .flow_spec import FlowSpec, StepSpec, load_flow_spec
+from .flows_admin import show_flow
 from .mcp_profiles import DEFAULT_TOOL_PROFILE, allowed_tools_for_profile, normalize_tool_profile
 from .store import JOB_ID_RE, JobStore
 
@@ -44,6 +47,7 @@ _READ_ONLY_TOOLS = frozenset({
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _SHELL_META_RE = re.compile(r"[;&|`$(){}<>\n\r]")
 _JOB_URI_PREFIX = "relaypass://job/"
+_FLOW_URI_PREFIX = "relaypass://flow/"
 _REPORT_SUFFIX = "/report"
 _MAX_DISPATCH_DEPTH = 8
 
@@ -342,20 +346,79 @@ def _command_allowed(command: str, allowlist: tuple[str, ...]) -> bool:
     return False
 
 
-def _check_verify(policy: McpPolicy, name: str, args: dict[str, Any]) -> None:
-    raw = args.get("verify_cmds")
-    if not isinstance(raw, list):
-        return
-    commands = [command for command in raw if isinstance(command, str) and command.strip()]
-    if not commands:
+def _check_verify_commands(label: str, commands: Iterable[str], policy: McpPolicy) -> None:
+    filtered = [command for command in commands if isinstance(command, str) and command.strip()]
+    if not filtered:
         return
     if policy.disable_verify_cmds:
-        raise RelayError("policy_denied", f"{name}: verify_cmds are disabled by policy")
+        raise RelayError("policy_denied", f"{label}: verify_cmds are disabled by policy")
     if not policy.verify_cmd_allowlist:
         return
-    for command in commands:
+    for command in filtered:
         if not _command_allowed(command, policy.verify_cmd_allowlist):
-            raise RelayError("policy_denied", f"{name}: verify command {command!r} is not in the allowlist")
+            raise RelayError("policy_denied", f"{label}: verify command {command!r} is not in the allowlist")
+
+
+def _check_verify(policy: McpPolicy, name: str, args: dict[str, Any]) -> None:
+    raw = args.get("verify_cmds")
+    if isinstance(raw, list):
+        _check_verify_commands(name, raw, policy)
+
+
+def _load_flow_spec_from_args(args: dict[str, Any]) -> FlowSpec:
+    spec_path = args.get("spec_path")
+    cwd = args.get("cwd")
+    if not isinstance(spec_path, str) or not spec_path.strip() or not isinstance(cwd, str) or not cwd.strip():
+        raise RelayError("policy_denied", "relaypass_flow_run requires non-empty string 'cwd' and 'spec_path'")
+    return load_flow_spec(Path(spec_path).expanduser(), config_cwd=Path(cwd).expanduser())
+
+
+def _referenced_agents(spec: FlowSpec, step: StepSpec) -> list[tuple[str, AgentSpec]]:
+    if step.kind in ("run", "cycle"):
+        names = [name for name in (step.agent, step.reviewer, *step.reviewers) if name is not None]
+    else:
+        names = [*step.agents, *([step.synthesizer] if step.synthesizer is not None else ())]
+    return [(name, spec.agents[name]) for name in names if name in spec.agents]
+
+
+def _writing_step_agent(spec: FlowSpec, step: StepSpec) -> AgentSpec | None:
+    if step.kind == "synthesize" or step.agent is None:
+        return None
+    agent_spec = spec.agents.get(step.agent)
+    if agent_spec is None or (step.kind != "cycle" and agent_spec.role == "readonly"):
+        return None
+    return agent_spec
+
+
+def _check_flow_spec_policy(policy: McpPolicy, args: dict[str, Any]) -> None:
+    spec = _load_flow_spec_from_args(args)
+    for step in spec.steps:
+        for name, agent_spec in _referenced_agents(spec, step):
+            if policy.allowed_backends:
+                _verify_backend(f"relaypass_flow_run agent {name!r}", agent_spec.backend, policy.allowed_backends)
+            _check_verify_commands(f"relaypass_flow_run agent {name!r}", agent_spec.verify_cmds, policy)
+        worker = _writing_step_agent(spec, step)
+        if worker is None:
+            continue
+        if policy.read_only:
+            raise RelayError("policy_denied", f"relaypass_flow_run step {step.id!r} executes a writing agent but the server is read-only")
+        if policy.require_worktree and not (worker.worktree or spec.shared_worktree):
+            raise RelayError("policy_denied", f"relaypass_flow_run step {step.id!r} must run in an isolated worktree when require_worktree is enabled")
+
+
+def _flow_approval_gate(policy: McpPolicy, args: dict[str, Any]) -> tuple[str, str] | None:
+    if args.get("dry_run") is True:
+        return None
+    spec = _load_flow_spec_from_args(args)
+    for step in spec.steps:
+        worker = _writing_step_agent(spec, step)
+        if worker is None:
+            continue
+        if not (worker.worktree or spec.shared_worktree):
+            return ("non_worktree_write", f"relaypass_flow_run step {step.id!r} requested non-worktree write in {args.get('cwd')!r}")
+        if worker.verify_cmds and not policy.verify_cmd_allowlist:
+            return ("unapproved_verify_cmds", f"relaypass_flow_run step {step.id!r} requested {len(worker.verify_cmds)} unapproved verify command(s)")
+    return None
 
 
 def approval_required_action(
@@ -381,6 +444,8 @@ def approval_required_action(
         return ("relaypass_apply", f"Apply patch from job {args.get('job_id') or args.get('job_ids')!r}")
     if name == "relaypass_revert":
         return ("relaypass_revert", f"Revert workspace changes from job {args.get('job_id')!r}")
+    if name == "relaypass_flow_run":
+        return _flow_approval_gate(policy, args)
     role = args.get("role")
     is_worker = (name == "relaypass_start" and (role is None or role == "worker")) or name == "relaypass_cycle"
     if is_worker and not (args.get("worktree") is True or args.get("worktree_mode") == "always"):
@@ -414,6 +479,14 @@ def check_tool_policy(
     _check_backends(policy, store, name, args)
     _check_require_worktree(policy, name, args)
     _check_verify(policy, name, args)
+    if name == "relaypass_flow_run":
+        resume_from = args.get("resume_from")
+        if policy.allowed_roots and resume_from is not None:
+            if not isinstance(resume_from, str) or not JOB_ID_RE.fullmatch(resume_from.strip()):
+                raise RelayError("policy_denied", "relaypass_flow_run resume_from must be a valid flow id")
+            _check_flow_resource(policy, store, f"{_FLOW_URI_PREFIX}{resume_from.strip()}", resume_from.strip())
+        if args.get("dry_run") is not True:
+            _check_flow_spec_policy(policy, args)
     if name == "relaypass_dispatch":
         target = args.get("tool")
         if not isinstance(target, str) or not target.strip():
@@ -433,23 +506,120 @@ def _job_id_from_uri(uri: str) -> str | None:
     return resource if JOB_ID_RE.fullmatch(resource) else None
 
 
-def check_resource_policy(policy: McpPolicy, store: JobStore, uri: str) -> None:
-    """Enforce `allowed_roots` for `relaypass://job/<id>[/report]` resource reads."""
+def _is_managed_worktree(store: JobStore, path: Path) -> bool:
+    root = store.root.resolve()
+    flows_root = (root / "flows").resolve()
+    job_worktrees = (root / "worktrees").resolve()
+    if path.is_relative_to(job_worktrees):
+        return True
+    if not path.is_relative_to(flows_root):
+        return False
+    rel = path.relative_to(flows_root).parts
+    return len(rel) >= 2 and JOB_ID_RE.fullmatch(rel[0]) is not None and rel[1] == "worktree"
+
+
+def _check_flow_resource_path(store: JobStore, roots: tuple[Path, ...], value: Any, label: str) -> bool:
+    """Return True when `value` is a managed worktree under `store.root`, else require allowed_roots."""
+    if not isinstance(value, str) or not value.strip():
+        raise RelayError("policy_denied", f"{label} is missing or empty")
+    try:
+        canonicalize_under_roots(value, roots, label=label, allow_missing_leaf=True)
+        return False
+    except RelayError:
+        try:
+            managed = canonicalize_under_roots(value, (store.root.resolve(),), label=label, allow_missing_leaf=True)
+        except RelayError as exc:
+            raise RelayError("policy_denied", f"{label} is outside the allowed roots") from exc
+        if not _is_managed_worktree(store, managed):
+            raise RelayError("policy_denied", f"{label} is outside the allowed roots")
+        return True
+
+
+def _check_flow_source_fields(checkpoint: dict[str, Any], roots: tuple[Path, ...], uri: str) -> bool:
+    found = False
+    for key in ("source_cwd", "shared_worktree_source_cwd"):
+        value = checkpoint.get(key)
+        if value is not None:
+            if not isinstance(value, str) or not value.strip():
+                raise RelayError("policy_denied", f"resource {uri} {key} is invalid")
+            canonicalize_under_roots(value, roots, label=f"resource {uri} {key}", allow_missing_leaf=True)
+            found = True
+    return found
+
+
+def _check_flow_checkpoint_steps(
+    store: JobStore, roots: tuple[Path, ...], uri: str, checkpoint: dict[str, Any], authorized_source: bool
+) -> None:
+    stages = checkpoint.get("completed_stages")
+    if not isinstance(stages, dict):
+        raise RelayError("policy_denied", f"resource {uri} checkpoint has invalid completed_stages")
+    for stage_id, record in stages.items():
+        if not isinstance(record, dict):
+            raise RelayError("policy_denied", f"resource {uri} step {stage_id!r} is invalid")
+        raw = record.get("raw")
+        if not isinstance(raw, dict):
+            continue
+        has_source = authorized_source
+        for key in ("source_cwd", "cwd", "worktree_path"):
+            value = raw.get(key)
+            if value is None:
+                continue
+            managed = _check_flow_resource_path(store, roots, value, f"resource {uri} step {stage_id!r} raw.{key}")
+            if key == "source_cwd" and not managed:
+                has_source = True
+            elif managed and not has_source:
+                raise RelayError("policy_denied", f"resource {uri} managed worktree step {stage_id!r} has no authorized source_cwd")
+
+
+def _check_flow_resource(policy: McpPolicy, store: JobStore, uri: str, flow_id: str) -> None:
     roots = policy.allowed_roots
-    if not roots or not isinstance(uri, str):
+    try:
+        checkpoint = show_flow(store, flow_id)
+    except (RelayError, OSError, ValueError) as exc:
+        raise RelayError("policy_denied", f"resource {uri} cannot be verified: {exc}") from exc
+    if not isinstance(checkpoint, dict):
+        raise RelayError("policy_denied", f"resource {uri} checkpoint is invalid")
+    raw_cwd = checkpoint.get("cwd")
+    if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+        raise RelayError("policy_denied", f"resource {uri} checkpoint has no verifiable cwd")
+    managed_cwd = _check_flow_resource_path(store, roots, raw_cwd, f"resource {uri} cwd")
+    authorized_source = _check_flow_source_fields(checkpoint, roots, uri)
+    if managed_cwd and not authorized_source:
+        raise RelayError("policy_denied", f"resource {uri} managed worktree has no authorized source_cwd")
+    shared_path = checkpoint.get("shared_worktree_path")
+    if shared_path is not None:
+        _check_flow_resource_path(store, roots, shared_path, f"resource {uri} shared_worktree_path")
+        if not authorized_source:
+            raise RelayError("policy_denied", f"resource {uri} shared worktree has no authorized source_cwd")
+    _check_flow_checkpoint_steps(store, roots, uri, checkpoint, authorized_source)
+
+
+def check_resource_policy(policy: McpPolicy, store: JobStore, uri: str) -> None:
+    """Enforce `allowed_roots` for job and flow resources, failing closed on unknown URIs."""
+    roots = policy.allowed_roots
+    if not roots:
         return
-    job_id = _job_id_from_uri(uri)
-    if job_id is None:
+    if not isinstance(uri, str):
+        raise RelayError("policy_denied", "resource URI must be a string")
+    if uri.startswith(_JOB_URI_PREFIX):
+        job_id = _job_id_from_uri(uri)
+        if job_id is None:
+            raise RelayError("policy_denied", f"resource {uri!r} has an invalid job id")
+        job = _load_job(store, job_id)
+        if job is None:
+            return
+        for field in ("source_cwd", "cwd"):
+            value = job.get(field)
+            if isinstance(value, str) and value.strip():
+                canonicalize_under_roots(value, roots, label=f"resource {uri} {field}", allow_missing_leaf=True)
         return
-    job = _load_job(store, job_id)
-    if job is None:
+    if uri.startswith(_FLOW_URI_PREFIX):
+        flow_id = uri[len(_FLOW_URI_PREFIX):]
+        if not JOB_ID_RE.fullmatch(flow_id):
+            raise RelayError("policy_denied", f"resource {uri!r} has an invalid flow id")
+        _check_flow_resource(policy, store, uri, flow_id)
         return
-    for field in ("source_cwd", "cwd"):
-        value = job.get(field)
-        if isinstance(value, str) and value.strip():
-            canonicalize_under_roots(
-                value, roots, label=f"resource {uri} {field}", allow_missing_leaf=True
-            )
+    raise RelayError("policy_denied", f"resource {uri!r} is not an allowed resource URI")
 
 
 def _is_loopback(host: str) -> bool:
