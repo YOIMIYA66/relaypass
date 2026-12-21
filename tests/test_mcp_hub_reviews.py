@@ -423,3 +423,129 @@ def test_two_client_end_to_end_collaboration_loop(tmp_path: Path) -> None:
     verdicts = [review["verdict"] for review in reviews]
     assert verdicts.count("CHANGES_REQUESTED") == 1
     assert verdicts.count("PASS") == 2
+
+
+def test_submit_review_rejects_thread_bound_to_another_job_without_mutation(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    job_a = _create_job(store, job_id="job-bound-a", state="awaiting_review")
+    job_b = _create_job(store, job_id="job-bound-b", state="awaiting_review")
+    thread_b = _call(store, "relaypass_thread_create", {
+        "title": "Bound B",
+        "job_id": job_b,
+        "must_preserve": ["keep B invariant"],
+    })["thread_id"]
+    thread_before = hub.get_thread(thread_b, include_details=False)
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_review", {
+            "job_id": job_a,
+            "verdict": "PASS",
+            "reviewer": "external",
+            "summary": "Looks good",
+            "thread_id": thread_b,
+        })
+
+    assert exc.value.code == "invalid_args"
+    assert "belongs to another job" in exc.value.message
+    assert hub.get_thread(thread_b, include_details=False) == thread_before
+    assert hub.list_external_reviews() == []
+    job_a_data = store.load_job(job_a)
+    assert job_a_data["state"] == "awaiting_review"
+    assert not job_a_data.get("external_reviews")
+
+
+def test_submit_review_allows_unbound_and_matching_threads(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    job_a = _create_job(store, job_id="job-free-a", state="awaiting_review")
+    job_b = _create_job(store, job_id="job-match-b", state="awaiting_review")
+    unbound = _call(store, "relaypass_thread_create", {"title": "Unbound"})["thread_id"]
+    matching = _call(store, "relaypass_thread_create", {
+        "title": "Matching",
+        "job_id": job_b,
+    })["thread_id"]
+
+    first = _call(store, "relaypass_submit_review", {
+        "job_id": job_a,
+        "verdict": "PASS",
+        "summary": "Unbound thread works",
+        "thread_id": unbound,
+    })
+    second = _call(store, "relaypass_submit_review", {
+        "job_id": job_b,
+        "verdict": "PASS",
+        "summary": "Matching thread works",
+        "thread_id": matching,
+    })
+
+    assert first["job_state"] == "ready_for_final_review"
+    assert second["job_state"] == "ready_for_final_review"
+    assert len(_hub(store).list_external_reviews(job_id=job_a)) == 1
+    assert len(_hub(store).list_external_reviews(job_id=job_b)) == 1
+
+
+def test_submit_review_retry_after_job_save_failure_reconciles_same_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    job_id = _create_job(store, job_id="job-idem-save", state="awaiting_review", rounds=[])
+    original_save = store.save_job
+    failures = {"left": 1}
+
+    def flaky_save(job):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise OSError("injected job save failure")
+        original_save(job)
+
+    monkeypatch.setattr(store, "save_job", flaky_save)
+    args = {
+        "job_id": job_id,
+        "verdict": "PASS",
+        "reviewer": "external",
+        "summary": "Looks good",
+        "review_id": "rev-idem-1",
+    }
+    with pytest.raises(OSError):
+        _call(store, "relaypass_submit_review", args)
+    assert len(hub.list_external_reviews(job_id=job_id)) == 1
+    assert not store.load_job(job_id).get("external_reviews")
+
+    result = _call(store, "relaypass_submit_review", args)
+
+    reviews = hub.list_external_reviews(job_id=job_id)
+    assert len(reviews) == 1
+    assert reviews[0]["review_id"] == "rev-idem-1"
+    assert result["review"]["review_id"] == "rev-idem-1"
+    job = store.load_job(job_id)
+    assert len(job["external_reviews"]) == 1
+    assert job["external_reviews"][0]["review_id"] == "rev-idem-1"
+    assert job["state"] == "ready_for_final_review"
+
+
+def test_submit_review_id_reuse_with_different_payload_fails_closed(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    job_a = _create_job(store, job_id="job-dup-a", state="awaiting_review")
+    job_b = _create_job(store, job_id="job-dup-b", state="awaiting_review")
+    first = _call(store, "relaypass_submit_review", {
+        "job_id": job_a,
+        "verdict": "PASS",
+        "reviewer": "external",
+        "summary": "Original",
+        "review_id": "rev-dup-1",
+    })
+    assert first["review"]["review_id"] == "rev-dup-1"
+
+    for job_id, summary in ((job_a, "Different summary"), (job_b, "Original")):
+        with pytest.raises(RelayError) as exc:
+            _call(store, "relaypass_submit_review", {
+                "job_id": job_id,
+                "verdict": "PASS",
+                "reviewer": "external",
+                "summary": summary,
+                "review_id": "rev-dup-1",
+            })
+        assert exc.value.code == "review_exists"
+    assert len(hub.list_external_reviews()) == 1

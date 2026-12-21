@@ -275,14 +275,20 @@ class JobStore:
     # ---- Bounded multi-open concurrency & write-overlap slots ----
 
     def _read_active_unlocked(self) -> dict[str, dict[str, Any]]:
-        if not self.active_path.is_file():
-            return {}
         try:
             raw = json.loads(self.active_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return {}
+        except OSError as exc:
+            raise RelayError(
+                "active_slots_unreadable", f"Cannot read active slot file {self.active_path}: {exc}"
+            ) from exc
+        except ValueError as exc:
+            raise RelayError(
+                "active_slots_corrupt", f"Active slot file {self.active_path} is not valid JSON: {exc}"
+            ) from exc
         if not isinstance(raw, dict):
-            return {}
+            raise RelayError("active_slots_corrupt", f"Active slot file {self.active_path} is not a JSON object")
         alive: dict[str, dict[str, Any]] = {}
         for jid, slot in raw.items():
             if not isinstance(slot, dict):

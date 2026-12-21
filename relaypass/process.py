@@ -605,8 +605,10 @@ def _try_evict_stale(lock_path: Path, stale_after: float) -> bool:
         if not stale and isinstance(pid, int) and not isinstance(pid, bool):
             if not pid_alive(pid):
                 stale = True
-            elif born is not None and not same_born(born, get_process_born(pid)):
-                stale = True
+            elif born is not None:
+                current_born = get_process_born(pid)
+                if current_born is not None and not same_born(born, current_born):
+                    stale = True
     except (ValueError, TypeError):
         # Partially written or unreadable: only evict if older than 5 seconds.
         try:

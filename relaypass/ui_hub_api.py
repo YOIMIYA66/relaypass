@@ -12,6 +12,7 @@ from .core import RelayError
 from .hub_store import COLLAB_STATES, HubStore, _approval_dict, _decision_dict
 from .mcp_policy import load_allowed_roots_file
 from .mcp_repo_tools import redact_secrets
+from .process import file_lock
 from .store import JobStore
 from .tunnel import _status
 from .ui_api import _int_range, _ticket_row, build_ui_thread
@@ -306,16 +307,17 @@ def prune_threads_action(store: JobStore, hub: HubStore, body: dict[str, Any]) -
     if raw_cwd is not None and not isinstance(raw_cwd, str):
         raise RelayError("invalid_args", "cwd must be a string.")
     cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
-    try:
-        active_ids = set(store.active_slots())
-    except OSError:
-        active_ids = set()
-    result = hub.prune_threads(
-        older_than_days=days,
-        cwd=cwd,
-        close=close,
-        dry_run=dry_run,
-        actor="local_user",
-        exclude_job_ids=active_ids,
-    )
+    with file_lock(store.lock_path):
+        try:
+            active_ids = set(store._read_active_unlocked())
+        except OSError as exc:
+            raise RelayError("active_slots_unreadable", f"Cannot read active slots: {exc}") from exc
+        result = hub.prune_threads(
+            older_than_days=days,
+            cwd=cwd,
+            close=close,
+            dry_run=dry_run,
+            actor="local_user",
+            exclude_job_ids=active_ids,
+        )
     return {key: _safe(value) for key, value in result.items()}

@@ -15,6 +15,7 @@ from .core import RelayError, utc_now
 from .hub_artifacts import write_verified
 from .hub_store import APPROVAL_STATES, COLLAB_STATES, DECISION_STATES, HubStore
 from .hub_workbench import normalize_workbench_snapshot, render_workbench_html
+from .process import file_lock
 from .store import JobStore
 from .validate import _is_link_or_junction
 
@@ -290,17 +291,15 @@ def run_hub_command(args: argparse.Namespace, store: JobStore) -> tuple[int, dic
     if hub_cmd == "thread-archive":
         return 0, hub.update_thread(args.thread_id, archived=not args.unarchive)
     if hub_cmd == "thread-prune":
-        try:
-            active_ids = set(store.active_slots())
-        except OSError:
-            active_ids = set()
-        return 0, hub.prune_threads(
-            older_than_days=getattr(args, "older_than_days", 7),
-            cwd=getattr(args, "thread_cwd", None),
-            close=not getattr(args, "keep_state", False),
-            dry_run=bool(getattr(args, "dry_run", False)),
-            exclude_job_ids=active_ids,
-        )
+        with file_lock(store.lock_path):
+            active_ids = set(store._read_active_unlocked())
+            return 0, hub.prune_threads(
+                older_than_days=getattr(args, "older_than_days", 7),
+                cwd=getattr(args, "thread_cwd", None),
+                close=not getattr(args, "keep_state", False),
+                dry_run=bool(getattr(args, "dry_run", False)),
+                exclude_job_ids=active_ids,
+            )
     if hub_cmd == "artifacts":
         rows = hub.list_artifacts(args.thread_id, limit=args.limit, offset=args.offset)
         return 0, {"artifacts": rows, "count": len(rows)}

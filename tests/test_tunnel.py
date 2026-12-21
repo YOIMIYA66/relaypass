@@ -24,6 +24,27 @@ from relaypass.mcp_policy import load_allowed_roots_file
 from relaypass.store import JobStore
 
 
+def _fake_client_init(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    argv = list(map(str, command))
+    if len(argv) > 1 and argv[1] == "init" and "--profile-dir" in argv:
+        stage = Path(argv[argv.index("--profile-dir") + 1])
+        profile = argv[argv.index("--profile") + 1]
+        stage.mkdir(parents=True, exist_ok=True)
+        (stage / f"{profile}.yaml").write_text("profile: ok\n", encoding="utf-8")
+    return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+
+def _init_and_help_side_effect(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    argv = list(map(str, command))
+    if len(argv) > 1 and argv[1] == "init" and "--profile-dir" in argv:
+        return _fake_client_init(command)
+    if "--help" in argv:
+        flags = ("sample_mcp_stdio_local --profile-dir" if argv[1] == "init"
+                 else "--profile-dir --health.url-file --mcp.stdio-send-initialized-notification")
+        return subprocess.CompletedProcess(command, 0, stdout=flags, stderr="")
+    return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+
 def test_load_roots_keeps_first_canonical_occurrence(tmp_path: Path) -> None:
     first, second = tmp_path / "first repo", tmp_path / "second"
     first.mkdir()
@@ -134,7 +155,7 @@ def test_init_delegates_with_only_a_key_reference(
     root.mkdir()
     secret = secrets.token_urlsafe()
     monkeypatch.setenv("TEST_TUNNEL_KEY", secret)
-    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    run = Mock(side_effect=_fake_client_init)
     monkeypatch.setattr(subprocess, "run", run)
     assert cli.main([
         "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
@@ -146,12 +167,15 @@ def test_init_delegates_with_only_a_key_reference(
         if path.is_file():
             assert secret.encode() not in path.read_bytes()
     assert load_allowed_roots_file(state / "tunnel" / "projects.txt") == [root.resolve()]
+    assert (state / "tunnel" / "profiles" / "relaypass.yaml").is_file()
     commands = [list(map(str, c.args[0])) for c in run.call_args_list]
     assert secret not in str(commands)
     assert "TEST_TUNNEL_KEY" not in run.call_args.kwargs["env"]
     argv, = [cmd for cmd in commands if cmd[1] == "init"]
     assert argv[argv.index("--sample") + 1] == "sample_mcp_stdio_local"
-    assert argv[argv.index("--profile-dir") + 1] == str(state.resolve() / "tunnel" / "profiles")
+    staging = Path(argv[argv.index("--profile-dir") + 1])
+    assert staging.parent == state.resolve() / "tunnel"
+    assert staging.name.startswith(".init-stage-")
     assert argv[argv.index("--control-plane-api-key-ref") + 1] == "env:TEST_TUNNEL_KEY"
     assert argv[argv.index("--health-listen-addr") + 1] == "127.0.0.1:0"
     assert "--force" in argv
@@ -336,7 +360,7 @@ def test_init_with_tool_profile_and_doctor_refresh_warning(
     root = tmp_path / "repo"
     root.mkdir()
     monkeypatch.setenv("TEST_TUNNEL_KEY", "dummy-key")
-    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    run = Mock(side_effect=_fake_client_init)
     monkeypatch.setattr(subprocess, "run", run)
     assert cli.main([
         "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
@@ -388,6 +412,149 @@ def test_init_with_tool_profile_and_doctor_refresh_warning(
     assert mcp_check2["status"] == "pass"
     assert mcp_check2["changed"] is False
     assert mcp_check2["refresh_recommended"] is False
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout", "missing_yaml"])
+def test_init_failure_preserves_existing_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    state = tmp_path / "state"
+    d = state / "tunnel"
+    (d / "profiles").mkdir(parents=True)
+    yaml_path = d / "profiles" / "relaypass.yaml"
+    yaml_path.write_text("name: relaypass\n", encoding="utf-8")
+    snapshot_path = d / "mcp_tools_snapshot.json"
+    snapshot_path.write_text(json.dumps({
+        "version": "2.4.1", "tool_profile": "hub-review", "tool_count": 16, "tools_hash": "abcd",
+    }), encoding="utf-8")
+    existing = {
+        "binary": "tunnel-client", "profile": "relaypass", "key": "TEST_TUNNEL_KEY",
+        "task": False, "tool_profile": "hub-review", "protected": "cHJvdGVjdGVk",
+    }
+    profile_path = d / "profile.json"
+    profile_path.write_text(json.dumps(existing), encoding="utf-8")
+    before = {
+        "profile": profile_path.read_bytes(),
+        "yaml": yaml_path.read_bytes(),
+        "snapshot": snapshot_path.read_bytes(),
+    }
+    if failure == "nonzero":
+        run = Mock(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=""))
+    elif failure == "timeout":
+        run = Mock(side_effect=subprocess.TimeoutExpired([], 60))
+    else:
+        run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    monkeypatch.setattr(subprocess, "run", run)
+    rc = cli.main([
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--tunnel-bin", sys.executable, "--api-key-env", "TEST_TUNNEL_KEY",
+    ])
+    assert rc == 1
+    capsys.readouterr()
+    assert profile_path.read_bytes() == before["profile"]
+    assert yaml_path.read_bytes() == before["yaml"]
+    assert snapshot_path.read_bytes() == before["snapshot"]
+    preserved = json.loads(profile_path.read_text("utf-8"))
+    assert preserved["tool_profile"] == "hub-review"
+    assert preserved["protected"] == "cHJvdGVjdGVk"
+    assert not [path for path in d.iterdir() if path.name.startswith(".init-stage-")]
+
+
+def test_init_missing_profile_with_traces_never_widens_to_full(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    d = state / "tunnel"
+    (d / "profiles").mkdir(parents=True)
+    yaml_path = d / "profiles" / "relaypass.yaml"
+    yaml_path.write_text("name: relaypass\n", encoding="utf-8")
+    run = Mock(side_effect=_fake_client_init)
+    monkeypatch.setattr(subprocess, "run", run)
+    base = [
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--tunnel-bin", sys.executable, "--api-key-env", "TEST_TUNNEL_KEY",
+    ]
+    assert cli.main(base) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "--tool-profile" in error["message"]
+    assert not (d / "profile.json").exists()
+    assert yaml_path.read_text("utf-8") == "name: relaypass\n"
+    run.assert_not_called()
+
+    snapshot_path = d / "mcp_tools_snapshot.json"
+    snapshot_path.write_text(json.dumps({
+        "version": "2.4.1", "tool_profile": "hub-review", "tool_count": 16, "tools_hash": "0" * 16,
+    }), encoding="utf-8")
+    assert cli.main(base) == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["tool_profile"] == "hub-review"
+    profile = json.loads((d / "profile.json").read_text("utf-8"))
+    assert profile["tool_profile"] == "hub-review"
+    argv = [list(map(str, call.args[0])) for call in run.call_args_list][0]
+    mcp_cmd = argv[argv.index("--mcp-command") + 1]
+    assert "--tool-profile hub-review" in mcp_cmd
+
+
+def test_init_missing_profile_with_corrupt_trace_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    d = state / "tunnel"
+    d.mkdir(parents=True)
+    (d / "mcp_tools_snapshot.json").write_text("{not-json", encoding="utf-8")
+    run = Mock(side_effect=_fake_client_init)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert cli.main([
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--tunnel-bin", sys.executable, "--api-key-env", "TEST_TUNNEL_KEY",
+    ]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "--tool-profile" in error["message"]
+    assert not (d / "profile.json").exists()
+    assert (d / "mcp_tools_snapshot.json").read_text("utf-8") == "{not-json"
+    run.assert_not_called()
+
+
+def test_init_profile_switch_reports_refresh_and_doctor_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("TEST_TUNNEL_KEY", "dummy-key")
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=_init_and_help_side_effect))
+    base = [
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--root", str(root), "--tunnel-bin", sys.executable, "--api-key-env", "TEST_TUNNEL_KEY",
+    ]
+    assert cli.main(base) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["tool_profile"] == "full"
+    assert "refresh_recommended" not in first
+    assert cli.main([*base, "--tool-profile", "hub-review"]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["tool_profile"] == "hub-review"
+    assert second["profile_changed"] is True
+    assert second["previous_tool_profile"] == "full"
+    assert second["refresh_recommended"] is True
+    assert "refresh" in second["refresh_hint"].lower()
+    assert "new conversation" in second["refresh_hint"]
+    d = state / "tunnel"
+    baseline = json.loads((d / "mcp_tools_snapshot.json").read_text("utf-8"))
+    assert baseline["tool_profile"] == "full"
+    monkeypatch.setattr(tunnel, "_task", Mock(return_value="Running"))
+    monkeypatch.setattr(tunnel, "_pid", Mock(return_value=123))
+    monkeypatch.setattr(tunnel, "_ready", Mock(return_value=True))
+    assert cli.main([
+        "tunnel", "doctor", "--state-dir", str(state), "--tunnel-bin", sys.executable,
+    ]) == 0
+    report = json.loads(capsys.readouterr().out)
+    mcp_check = next(row for row in report["checks"] if row["name"] == "mcp_tools")
+    assert mcp_check["status"] == "warn"
+    assert mcp_check["changed"] is True
+    assert mcp_check["refresh_recommended"] is True
+    assert mcp_check["tool_profile"] == "hub-review"
+    assert mcp_check["previous_tool_profile"] == "full"
 
 
 @pytest.mark.parametrize("action", ["add-root", "remove-root"])
@@ -497,7 +664,62 @@ def test_systemd_unit_rendering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     explicit = tunnel_service.render_systemd_unit(
         state_dir=state, python_executable=python, unit_name=unit, env_file=env_file,
     )
-    assert f"EnvironmentFile=-{env_file}" in explicit
+    assert f"EnvironmentFile={_quoted_systemd(f'-{env_file.resolve()}')}" in explicit
+
+
+def test_service_template_custom_env_file_absolute_and_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    relative = Path("conf") / "tunnel.env"
+    monkeypatch.chdir(tmp_path)
+    systemd = tunnel_service.build_service_template(
+        state_dir=state, platform="systemd", env_file=relative,
+    )
+    launchd = tunnel_service.build_service_template(
+        state_dir=state, platform="launchd", env_file=relative,
+    )
+    resolved = (tmp_path / relative).resolve()
+    assert systemd["env_file"] == str(resolved)
+    assert launchd["env_file"] == str(resolved)
+    line = next(row for row in systemd["content"].splitlines() if row.startswith("EnvironmentFile="))
+    assert "EnvironmentFile=-conf" not in line
+    assert str(resolved).replace("\\", "/") in line.replace("\\\\", "\\").replace("\\", "/")
+    script = plistlib.loads(launchd["content"].encode("utf-8"))["ProgramArguments"][2]
+    assert f". {shlex.quote(str(resolved))}" in script
+
+    spaced = tmp_path / "my dir" / "tunnel.env"
+    systemd_spaced = tunnel_service.build_service_template(
+        state_dir=state, platform="systemd", env_file=spaced,
+    )
+    spaced_line = next(row for row in systemd_spaced["content"].splitlines() if row.startswith("EnvironmentFile="))
+    assert spaced_line == f"EnvironmentFile={_quoted_systemd(f'-{spaced.resolve()}')}"
+    assert spaced_line.startswith('EnvironmentFile="-')
+    launchd_spaced = tunnel_service.build_service_template(
+        state_dir=state, platform="launchd", env_file=spaced,
+    )
+    spaced_script = plistlib.loads(launchd_spaced["content"].encode("utf-8"))["ProgramArguments"][2]
+    assert f". {shlex.quote(str(spaced.resolve()))}" in spaced_script
+
+    percent = tmp_path / "dir_%h" / "tunnel.env"
+    systemd_percent = tunnel_service.build_service_template(
+        state_dir=state, platform="systemd", env_file=percent,
+    )
+    percent_line = next(
+        row for row in systemd_percent["content"].splitlines() if row.startswith("EnvironmentFile=")
+    )
+    assert "dir_%%h" in percent_line
+    assert "dir_%h" not in percent_line
+    launchd_percent = tunnel_service.build_service_template(
+        state_dir=state, platform="launchd", env_file=percent,
+    )
+    percent_script = plistlib.loads(launchd_percent["content"].encode("utf-8"))["ProgramArguments"][2]
+    assert str(percent.resolve()) in percent_script
+    default_unit = tunnel_service.render_systemd_unit(
+        state_dir=state, python_executable="python3", unit_name="relaypass-tunnel-test.service",
+    )
+    assert "EnvironmentFile=-%h/.config/relaypass/tunnel.env" in default_unit
+    assert "%%h" not in default_unit
 
 
 @pytest.mark.parametrize("bad", ["line\nbreak", "carriage\rreturn", "nul\x00byte"])
@@ -693,7 +915,7 @@ def test_init_hints_service_template_on_unix(
     state = tmp_path / "state"
     d = state / "tunnel"
     d.mkdir(parents=True)
-    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, "", "")))
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=_fake_client_init))
     monkeypatch.setattr(tunnel.shutil, "which", lambda _name: sys.executable)
     monkeypatch.setattr(sys, "platform", platform)
     args = build_parser().parse_args([

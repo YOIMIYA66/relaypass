@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from .core import (
     extract_findings,
     utc_now,
 )
+from .hub_store import mechanical_failure_blocks_state
 from .mcp_repo_tools import (
     MAX_OUTPUT_BYTES,
     _truncate_utf8,
@@ -29,6 +31,12 @@ MAX_DIFF_BYTES = 32_768
 _EXTERNAL_VERDICTS = ("PASS", "CHANGES_REQUESTED")
 _TERMINAL_JOB_STATES = frozenset({"accepted", "reverted", "cancelled"})
 _ADVISORY_SEVERITIES = frozenset({"P3", "LOW"})
+
+
+def xray_review_id(*, job_id: str, annotation_ids: list[str] | None, summary: str, reviewer: str) -> str:
+    selection = sorted(annotation_ids) if annotation_ids is not None else None
+    payload = json.dumps([job_id, selection, summary, reviewer], ensure_ascii=False, separators=(",", ":"))
+    return "xray-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def _require_text(name: str, value: Any) -> str:
@@ -168,11 +176,34 @@ def apply_external_review_to_job(
 
     job = store.load_job(job_id)
     state = job.get("state")
+    external_reviews = job.get("external_reviews")
+    if external_reviews is None:
+        external_reviews = []
+        job["external_reviews"] = external_reviews
+    if not isinstance(external_reviews, list):
+        raise RelayError("invalid_args", "job external_reviews field is corrupt")
+    if review_id is not None:
+        for entry in external_reviews:
+            if not isinstance(entry, dict) or entry.get("review_id") != review_id:
+                continue
+            same = (
+                entry.get("verdict") == verdict
+                and entry.get("reviewer") == reviewer.strip()
+                and entry.get("summary") == summary
+                and list(entry.get("findings") or []) == list(findings)
+                and list(entry.get("blocking_findings") or []) == list(blocking)
+                and list(entry.get("must_preserve") or []) == list(must_preserve)
+            )
+            if not same:
+                raise RelayError("review_exists", f"Review {review_id!r} is already recorded with different content")
+            return {"job_id": job_id, "job_state": state, "last_review": entry}
     if state in _TERMINAL_JOB_STATES:
         raise RelayError("job_terminal", f"Cannot record external review for terminal job state {state!r}")
     if state == "running":
         raise RelayError("job_running", "Cannot record external review while job is still running")
 
+    preserve_state = mechanical_failure_blocks_state(job)
+    reviewed_at = utc_now()
     last_review: dict[str, Any] = {
         "verdict": verdict,
         "summary": summary,
@@ -183,30 +214,14 @@ def apply_external_review_to_job(
         "reviewer": reviewer.strip(),
         "source": "external",
         "review_id": review_id,
-        "reviewed_at": utc_now(),
+        "reviewed_at": reviewed_at,
     }
-    external_reviews = job.get("external_reviews")
-    if external_reviews is None:
-        external_reviews = []
-        job["external_reviews"] = external_reviews
-    if not isinstance(external_reviews, list):
-        raise RelayError("invalid_args", "job external_reviews field is corrupt")
-    external_reviews.append(
-        {
-            "verdict": verdict,
-            "summary": summary,
-            "findings": list(findings),
-            "blocking_findings": list(blocking),
-            "advisory_findings": list(advisory),
-            "must_preserve": list(must_preserve),
-            "reviewer": last_review["reviewer"],
-            "source": "external",
-            "review_id": review_id,
-            "reviewed_at": last_review["reviewed_at"],
-        }
-    )
+    external_reviews.append(dict(last_review))
     job["last_review"] = last_review
-    job["state"] = "ready_for_final_review" if verdict == "PASS" else "changes_requested"
+    rounds = job.get("rounds")
+    job["review_rounds_count"] = len(rounds) if isinstance(rounds, list) else 0
+    if not preserve_state:
+        job["state"] = "ready_for_final_review" if verdict == "PASS" else "changes_requested"
     job["updated_at"] = utc_now()
     store.save_job(job)
 

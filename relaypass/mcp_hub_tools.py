@@ -198,7 +198,9 @@ def _precheck_review_target(store: JobStore, hub: HubStore, job_id: str, thread_
     if reviews is not None and not isinstance(reviews, list):
         raise RelayError("invalid_args", "job external_reviews field is corrupt")
     if thread_id is not None:
-        hub.get_thread(thread_id, include_details=False)
+        thread = hub.get_thread(thread_id, include_details=False)
+        if thread.get("job_id") not in (None, job_id):
+            raise RelayError("invalid_args", f"Thread {thread_id!r} belongs to another job")
 
 
 def _run_review(store: JobStore, args: dict[str, Any], *, verdict: str) -> dict[str, Any]:

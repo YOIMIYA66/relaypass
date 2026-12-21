@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import utc_now
+from .hub_store import assert_job_mechanically_applicable
 from .policy import find_nonfile_drift, remove_worktree, revert_touched_files
 from .process import file_lock
 from .runner_common import _compact_payload, _reject_cancelling, _reload_under_slot
@@ -17,6 +18,7 @@ def accept_job(store: JobStore, *, job_id: str, note: str = "", keep_worktree: b
     with store.hold_job(job_id, op="accept"):
         job = store.load_job(job_id)
         _reject_cancelling(job)
+        assert_job_mechanically_applicable(job)
         wt_removed = False
         if job.get("use_worktree") and job.get("source_cwd") and job.get("worktree_path") and not keep_worktree:
             wt_removed = remove_worktree(Path(job["source_cwd"]), Path(job["worktree_path"]))

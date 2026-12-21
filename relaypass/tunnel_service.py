@@ -53,6 +53,23 @@ def _default_env_file() -> Path:
     return Path.home() / ".config" / "relaypass" / "tunnel.env"
 
 
+def _resolve_env_file(env_file: Path | None) -> Path | None:
+    if env_file is None:
+        return None
+    return Path(_text(env_file, "env file")).expanduser().resolve()
+
+
+def _systemd_env_file(env_file: Path | None) -> str:
+    resolved = _resolve_env_file(env_file)
+    if resolved is None:
+        return f"-{_SYSTEMD_DEFAULT_ENV_FILE}"
+    escaped = str(resolved).replace("%", "%%")
+    if any(ch.isspace() or ch in '"\'\\' for ch in escaped):
+        quoted = escaped.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"-{quoted}"'
+    return f"-{escaped}"
+
+
 def resolve_platform(platform: str) -> str:
     if platform in ("launchd", "systemd"):
         return platform
@@ -121,10 +138,11 @@ def render_launchd_plist(
     label_text = _text(label, "launchd label")
     log_text = _text(log_dir, "log directory")
     _validate_env_name(api_key_env)
-    if env_file is None:
+    env_path = _resolve_env_file(env_file)
+    if env_path is None:
         arguments = [python_text, "-m", "relaypass", "tunnel", "supervise", "--state-dir", state_text]
     else:
-        env_text = _text(env_file, "env file")
+        env_text = str(env_path)
         script = (
             f"set -a; . {shlex.quote(env_text)}; set +a; "
             f"exec {shlex.quote(python_text)} -m relaypass tunnel supervise --state-dir {shlex.quote(state_text)}"
@@ -181,7 +199,7 @@ def render_systemd_unit(
     python_text = _text(python_executable, "Python executable")
     _text(unit_name, "systemd unit name")
     _validate_env_name(api_key_env)
-    env_text = _SYSTEMD_DEFAULT_ENV_FILE if env_file is None else _text(env_file, "env file")
+    env_line = _systemd_env_file(env_file)
     exec_start = (
         f"{_systemd_quote(python_text)} -m relaypass tunnel supervise --state-dir {_systemd_quote(state_text)}"
     )
@@ -193,7 +211,7 @@ def render_systemd_unit(
         "[Service]\n"
         "Type=simple\n"
         f"ExecStart={exec_start}\n"
-        f"EnvironmentFile=-{env_text}\n"
+        f"EnvironmentFile={env_line}\n"
         "Restart=on-failure\n"
         "RestartSec=5\n"
         "KillMode=control-group\n"
@@ -217,7 +235,7 @@ def build_service_template(
     state_path = Path(state_text).expanduser().resolve()
     python_text = _text(sys.executable if python_executable is None else python_executable, "Python executable")
     key_env = _validate_env_name(_DEFAULT_ENV_VAR if api_key_env is None else api_key_env)
-    env_path = None if env_file is None else Path(_text(env_file, "env file")).expanduser()
+    env_path = _resolve_env_file(env_file)
     target = _safe_output_path(output) if output is not None else None
     digest = _service_hash(state_path)
     suggested_env = str(env_path) if env_path is not None else str(_default_env_file())

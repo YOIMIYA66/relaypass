@@ -13,7 +13,10 @@ from relaypass import runner as runner_mod
 from relaypass.apply import apply_job_patch, check_patch_overlaps
 from relaypass.cli import main as cli_main
 from relaypass.core import RelayError
+from relaypass.hub_review import apply_external_review_to_job, normalize_external_review
+from relaypass.hub_store import HubStore
 from relaypass.store import JobStore
+from relaypass.ui_api import action_annotations
 
 
 def _init_repo(repo: Path) -> None:
@@ -136,6 +139,166 @@ def test_check_patch_overlaps_reports_sorted_job_ids(tmp_path: Path):
     assert disjoint == {"job_ids": ["job-a", "job-c"], "has_overlaps": False, "overlaps": {}}
     assert overlap["has_overlaps"] is True
     assert overlap["overlaps"] == {"src/shared.py": ["job-a", "job-b"]}
+
+
+@pytest.mark.parametrize(
+    ("verdict", "findings"),
+    [("CHANGES_REQUESTED", ["P1: gate failure still present"]), ("PASS", [])],
+)
+def test_apply_and_accept_fail_closed_after_external_review_on_gate_failed_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str, findings: list[str]
+):
+    store, repo, started = _worktree_job(tmp_path, monkeypatch)
+    worktree = Path(started["worktree_path"])
+    job = store.load_job("apply-job")
+    job["state"] = "gate_failed"
+    job["rounds"][-1]["gate"] = {**job["rounds"][-1].get("gate", {}), "passed": False}
+    store.save_job(job)
+    review = normalize_external_review(verdict=verdict, summary="External review", findings=findings)
+
+    recorded = apply_external_review_to_job(
+        store, job_id="apply-job", review=review, reviewer="external", review_id="rev-gate"
+    )
+
+    assert recorded["job_state"] == "gate_failed"
+    assert store.load_job("apply-job")["state"] == "gate_failed"
+    for call in (
+        lambda: apply_job_patch(store, job_id="apply-job"),
+        lambda: runner_mod.accept_job(store, job_id="apply-job"),
+    ):
+        with pytest.raises(RelayError) as caught:
+            call()
+        assert caught.value.code == "job_not_applicable"
+    assert worktree.is_dir()
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+
+
+def test_xray_rework_on_gate_failed_worktree_job_preserves_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store, repo, started = _worktree_job(tmp_path, monkeypatch)
+    worktree = Path(started["worktree_path"])
+    job = store.load_job("apply-job")
+    job["state"] = "gate_failed"
+    job["rounds"][-1]["gate"] = {**job["rounds"][-1].get("gate", {}), "passed": False}
+    store.save_job(job)
+    hub = HubStore(store.root)
+    hub.create_diff_annotation("apply-job", path="src/calc.py", line=2, comment="fix gate failure")
+
+    submitted = action_annotations(store, hub, "apply-job", "annotations/submit-rework", {})
+
+    assert submitted["ok"] is True
+    assert store.load_job("apply-job")["state"] == "gate_failed"
+    for call in (
+        lambda: apply_job_patch(store, job_id="apply-job"),
+        lambda: runner_mod.accept_job(store, job_id="apply-job"),
+    ):
+        with pytest.raises(RelayError) as caught:
+            call()
+        assert caught.value.code == "job_not_applicable"
+    assert worktree.is_dir()
+    assert "return a - b" in (repo / "src" / "calc.py").read_text(encoding="utf-8")
+
+
+def test_apply_and_accept_fail_closed_on_enforced_verify_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store, _, started = _worktree_job(tmp_path, monkeypatch)
+    worktree = Path(started["worktree_path"])
+    job = store.load_job("apply-job")
+    job["state"] = "verify_failed"
+    job["enforce_verify"] = True
+    job["last_verify"] = {"passed": False, "failed_commands": ["pytest -q"]}
+    store.save_job(job)
+    review = normalize_external_review(verdict="PASS", summary="External review")
+
+    recorded = apply_external_review_to_job(
+        store, job_id="apply-job", review=review, reviewer="external", review_id="rev-verify"
+    )
+
+    assert recorded["job_state"] == "verify_failed"
+    for call in (
+        lambda: apply_job_patch(store, job_id="apply-job"),
+        lambda: runner_mod.accept_job(store, job_id="apply-job"),
+    ):
+        with pytest.raises(RelayError) as caught:
+            call()
+        assert caught.value.code == "job_not_applicable"
+    assert worktree.is_dir()
+
+
+def test_apply_and_accept_reject_unresolved_changes_requested_until_new_passing_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store, _, started = _worktree_job(tmp_path, monkeypatch)
+    worktree = Path(started["worktree_path"])
+    review = normalize_external_review(
+        verdict="CHANGES_REQUESTED", summary="Fix blocking bug", findings=["P1: blocking bug"]
+    )
+    apply_external_review_to_job(
+        store, job_id="apply-job", review=review, reviewer="external", review_id="rev-block"
+    )
+    assert store.load_job("apply-job")["state"] == "changes_requested"
+    for call in (
+        lambda: apply_job_patch(store, job_id="apply-job"),
+        lambda: runner_mod.accept_job(store, job_id="apply-job"),
+    ):
+        with pytest.raises(RelayError) as caught:
+            call()
+        assert caught.value.code == "job_not_applicable"
+    assert worktree.is_dir()
+
+    job = store.load_job("apply-job")
+    job["rounds"].append({
+        **job["rounds"][-1],
+        "round_index": len(job["rounds"]) + 1,
+        "kind": "worker",
+        "gate": {"passed": True},
+    })
+    job["state"] = "awaiting_review"
+    store.save_job(job)
+
+    applied = apply_job_patch(store, job_id="apply-job")
+    accepted = runner_mod.accept_job(store, job_id="apply-job")
+    assert applied["applied"] is True
+    assert accepted["state"] == "accepted"
+    assert not worktree.exists()
+
+
+def test_apply_and_accept_succeed_after_passing_round_clears_gate_and_verify_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store, _, started = _worktree_job(tmp_path, monkeypatch)
+    worktree = Path(started["worktree_path"])
+    job = store.load_job("apply-job")
+    job["state"] = "gate_failed"
+    job["rounds"][-1]["gate"] = {**job["rounds"][-1].get("gate", {}), "passed": False}
+    job["enforce_verify"] = True
+    job["last_verify"] = {"passed": False}
+    store.save_job(job)
+    review = normalize_external_review(
+        verdict="CHANGES_REQUESTED", summary="Fix gate", findings=["P1: fix gate"]
+    )
+    apply_external_review_to_job(
+        store, job_id="apply-job", review=review, reviewer="external", review_id="rev-recover"
+    )
+    with pytest.raises(RelayError):
+        apply_job_patch(store, job_id="apply-job")
+
+    job = store.load_job("apply-job")
+    job["rounds"].append({
+        **job["rounds"][-1],
+        "round_index": len(job["rounds"]) + 1,
+        "kind": "worker",
+        "gate": {"passed": True},
+    })
+    job["state"] = "awaiting_review"
+    job["last_verify"] = {"passed": True}
+    store.save_job(job)
+
+    assert apply_job_patch(store, job_id="apply-job")["applied"] is True
+    assert runner_mod.accept_job(store, job_id="apply-job")["state"] == "accepted"
+    assert not worktree.exists()
 
 
 def test_cycle_credit_budget_stops_before_reviewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

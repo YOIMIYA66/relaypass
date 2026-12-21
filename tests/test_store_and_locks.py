@@ -109,16 +109,39 @@ def test_file_lock_evicts_reused_pid_with_mismatched_born_even_when_stale_after_
     assert _try_evict_stale(lock, math.inf) is True
     assert not lock.exists()
 
-    # Same live PID reused by an inaccessible/system process (born returns None) -> evicted.
+    # Unknown born time (Windows ACL / transient /proc failure) must NOT evict a live lock.
     monkeypatch.setattr(process_mod, "get_process_born", lambda _pid: None)
     lock.write_text(json.dumps({"pid": 1692, "created": time.time(), "token": "t3", "born": 1500}), encoding="utf-8")
-    assert _try_evict_stale(lock, math.inf) is True
-    assert not lock.exists()
+    assert _try_evict_stale(lock, math.inf) is False
+    assert lock.exists()
 
     # Legacy lock without born stays protected while PID is alive and within stale_after.
     lock.write_text(json.dumps({"pid": 1692, "created": time.time(), "token": "t4"}), encoding="utf-8")
     assert _try_evict_stale(lock, math.inf) is False
     lock.unlink()
+
+
+@pytest.mark.parametrize(("current_born", "expected_evicted"), [(101, False), (None, False), (102, True)])
+def test_try_evict_stale_live_lock_born_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, current_born: int | None, expected_evicted: bool
+) -> None:
+    lock = tmp_path / "live.lock"
+    monkeypatch.setattr(process_mod, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(process_mod, "get_process_born", lambda _pid: current_born)
+    lock.write_text(json.dumps({"pid": 4242, "created": time.time(), "token": "live", "born": 101}), encoding="utf-8")
+    assert _try_evict_stale(lock, 300.0) is expected_evicted
+    assert lock.exists() is (not expected_evicted)
+
+
+def test_try_evict_stale_infinite_timeout_lock_survives_unknown_born(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "supervisor.lock"
+    monkeypatch.setattr(process_mod, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(process_mod, "get_process_born", lambda _pid: None)
+    lock.write_text(json.dumps({"pid": 4242, "created": time.time(), "token": "tunnel", "born": 101}), encoding="utf-8")
+    assert _try_evict_stale(lock, float("inf")) is False
+    assert json.loads(lock.read_text(encoding="utf-8"))["token"] == "tunnel"
 
 
 def test_file_lock_thread_race_mutual_exclusion_and_stale_contention(tmp_path: Path):
@@ -715,15 +738,75 @@ def test_hold_job_claims_atomically_and_blocks_rounds_without_counting_toward_li
     assert store.get_active_slot("j1") is None
 
 
+def test_active_slots_missing_file_returns_empty(tmp_path: Path) -> None:
+    store = JobStore(tmp_path / "state")
+    assert not store.active_path.exists()
+    assert store.active_slots() == {}
+
+
+@pytest.mark.parametrize("payload", ["{not json", "[]", '"text"', "null"])
+def test_corrupt_active_json_fails_closed_without_overwrite(tmp_path: Path, payload: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    store.active_path.write_text(payload, encoding="utf-8")
+
+    with pytest.raises(RelayError) as exc_read:
+        store.active_slots()
+    assert exc_read.value.code == "active_slots_corrupt"
+
+    with pytest.raises(RelayError) as exc_acquire:
+        store.acquire_slot("new-job", cwd=repo, role="worker", allow_globs=[])
+    assert exc_acquire.value.code == "active_slots_corrupt"
+
+    with pytest.raises(RelayError) as exc_release:
+        store.release_slot("old-job")
+    assert exc_release.value.code == "active_slots_corrupt"
+
+    assert store.active_path.read_text(encoding="utf-8") == payload
+
+
+def test_unreadable_active_json_permission_error_fails_closed_without_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = JobStore(tmp_path / "state")
+    sentinel = json.dumps({
+        "live": {"pid": os.getpid(), "role": "worker", "cwd_key": store_mod._cwd_key(repo), "allow_globs": []}
+    })
+    store.active_path.write_text(sentinel, encoding="utf-8")
+    original_read_text = Path.read_text
+
+    def deny_active(path: Path, *args, **kwargs):
+        if path == store.active_path:
+            raise PermissionError("access denied")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny_active)
+
+    with pytest.raises(RelayError) as exc_read:
+        store.active_slots()
+    assert exc_read.value.code == "active_slots_unreadable"
+
+    with pytest.raises(RelayError) as exc_acquire:
+        store.acquire_slot("new-job", cwd=repo, role="worker", allow_globs=[])
+    assert exc_acquire.value.code == "active_slots_unreadable"
+
+    with pytest.raises(RelayError) as exc_release:
+        store.release_slot("live")
+    assert exc_release.value.code == "active_slots_unreadable"
+
+    monkeypatch.setattr(Path, "read_text", original_read_text)
+    assert store.active_path.read_text(encoding="utf-8") == sentinel
+
+
 def test_corrupt_active_json_and_failed_atomic_write_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from relaypass import store as store_mod
 
     store = JobStore(tmp_path / "state")
-    store.active_path.write_text('["not-a-dict"]\n', encoding="utf-8")
-    assert store.active_slots() == {}
-
     store.active_path.write_text('{"bad": "entry"}\n', encoding="utf-8")
     assert store.active_slots() == {}
 

@@ -4,7 +4,7 @@ relaypass — A local-first control plane for coding agents.
 
 Delegate work across coding CLIs, coordinate decisions, verify changes, and approve results with evidence.
 
-This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0`–`v2.4.0` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
+This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0`–`v2.4.1` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
 
 ## Design Guardrails
 
@@ -150,7 +150,7 @@ Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemet
 
 ---
 
-## Follow-Up Releases (`v2.1.0`–`v2.4.0`, Shipped)
+## Follow-Up Releases (`v2.1.0`–`v2.4.1`, Shipped)
 
 - **`v2.1.0` (Shipped):** Native `relaypass tunnel` management (`init`, `supervise`, `status`, `restart`, `roots`, `add-root`, `remove-root`) with Windows DPAPI credential storage, `--allowed-roots-file`, `--notify` desktop alerts, and dynamic-root MCP startup, plus `v1.9.x` audit hardening.
 - **`v2.2.0` (Shipped):** Immutable SHA-256 Hub artifacts (`relaypass_artifact_put/get/list`), thread lifecycle/search (`relaypass_thread_update`, `--query`, `--include-archived`), `relaypass tunnel doctor` & `--apply-restart`, authenticated Workbench Hub APIs, and the componentized bilingual (`中文 / EN`) **Frosted Acrylic Dock** WebUI under `web/` compiled offline into `relaypass/ui_assets/` with strict `style-src 'self'` CSP compliance (zero runtime dependencies, zero CDN assets).
@@ -192,7 +192,7 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
 | Remote Web MCP over OpenAI Secure MCP Tunnel | Streamable HTTP over a private tunnel | `Real-client verified` | Repository status, bidirectional mailbox, and decision read/submit were exercised. This does not verify other tunnel providers or all remote mutation routes. |
 | Shared Collaboration Hub (`v1.9+`) | Local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` / `Real-client verified` | Mailbox and decision exchange exercised across local and Web MCP clients; see [Collaboration Hub](HUB.md). |
-| Local Workbench (`v2.0.0`–`v2.4.0`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts with one-click close-and-archive and stale prune preview, Inbox, Gate X-Ray with inline diff annotations & blocking-only rework submission, Lineage with `LineageDag` and parallel reviewer waves, Telemetry), `AttentionStrip` / `ActiveWorkersStrip`, evidence badges, bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
+| Local Workbench (`v2.0.0`–`v2.4.1`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts with one-click close-and-archive and stale prune preview, Inbox, Gate X-Ray with inline diff annotations & blocking-only rework submission, Lineage with `LineageDag` and parallel reviewer waves, Telemetry), `AttentionStrip` / `ActiveWorkersStrip`, evidence badges, bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
 | Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release. |
 
 ---
