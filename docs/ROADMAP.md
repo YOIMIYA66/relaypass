@@ -4,7 +4,7 @@ relaypass — A local-first control plane for coding agents.
 
 Delegate work across coding CLIs, coordinate decisions, verify changes, and approve results with evidence.
 
-This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0`–`v2.4.1` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
+This document tracks the architecture and release milestones beyond `v1.7.1`. **All three core roadmap phases (`v1.8.0`–`v2.0.0`) plus the `v2.1.0`–`v2.4.2` follow-up releases have shipped on `main`.** Future milestone scope below represents candidate priorities informed by real usage rather than fixed release dates.
 
 ## Design Guardrails
 
@@ -150,7 +150,7 @@ Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemet
 
 ---
 
-## Follow-Up Releases (`v2.1.0`–`v2.4.1`, Shipped)
+## Follow-Up Releases (`v2.1.0`–`v2.4.2`, Shipped)
 
 - **`v2.1.0` (Shipped):** Native `relaypass tunnel` management (`init`, `supervise`, `status`, `restart`, `roots`, `add-root`, `remove-root`) with Windows DPAPI credential storage, `--allowed-roots-file`, `--notify` desktop alerts, and dynamic-root MCP startup, plus `v1.9.x` audit hardening.
 - **`v2.2.0` (Shipped):** Immutable SHA-256 Hub artifacts (`relaypass_artifact_put/get/list`), thread lifecycle/search (`relaypass_thread_update`, `--query`, `--include-archived`), `relaypass tunnel doctor` & `--apply-restart`, authenticated Workbench Hub APIs, and the componentized bilingual (`中文 / EN`) **Frosted Acrylic Dock** WebUI under `web/` compiled offline into `relaypass/ui_assets/` with strict `style-src 'self'` CSP compliance (zero runtime dependencies, zero CDN assets).
@@ -158,12 +158,13 @@ Phase 1 (Inbox and Gate X-Ray) merged in PR #53 and Phase 2 (Lineage and Telemet
   - **Multi-role flow primitives & parity:** Parallel multi-reviewer cycles (`cycle.reviewers` with merged, deduplicated blocking findings), flow-level shared detached worktree (`flow.shared_worktree`, reused across resumes with parallel writers fail-closed), declarative `require_approval` / `approval_summary` pause points backed by `HubStore` (`waiting_approval`), agent content-gate/review options (`block_secrets`, `max_files_changed`, `max_diff_lines`, `resume_reviewer`), and `{{ worktree_path }}` prompt template variable.
   - **Workbench observability & lineage:** Evidence citation badges (`uncited` / `unverified` checked against loaded catalogs), top `AttentionStrip` (`decision > approval > failure > review > stuck`), `Promise.allSettled` polling with per-source `Stale` badges, tri-state `worker_alive` detection (`Worker Lost`) & task-grouped `ActiveWorkersStrip`, compact horizontal tabs (`?mode=compact`), short-viewport overflow containment, and `LineageDag` with parallel reviewer wave grouping (`review_group`).
   - **Thread lifecycle & lock hardening:** One-click atomic **close & archive** (`relaypass hub thread-close --archive`, `POST /api/threads/<id>/close-archive`), safe stale-thread batch soft-archive (`HubStore.prune_threads`, `relaypass hub thread-prune`, `POST /api/threads/prune` + live Workbench preview drawer), and `file_lock` process `born` timestamp verification preventing PID-reuse deadlocks (`v2.3.1`).
-- **`v2.4.0` & `v2.4.1` (Shipped):**
+- **`v2.4.0`–`v2.4.2` (Shipped):**
   - **Gate X-Ray inline diff annotations & rework bridge:** Click diff line numbers in unified or split view to persist `P0`–`P3` inline annotations with optional behavior tags in SQLite `hub.db`, and submit open annotations directly as a `CHANGES_REQUESTED` external review + copyable blocking-only rework prompt (with sticky `100cqi` zero-clipping layout and accurate context line numbering).
   - **Privacy-sanitized failure-case export (`relaypass eval export`):** Read-only, zero-dependency TraceDance-style JSONL/JSON exporter capturing mechanical gate blocks, verify failures, blocking review findings, and human Gate X-Ray inline annotations with mandatory credential and local path/username scrubbing.
   - **Flow profile reuse (`flow.toml`):** Reference `[profiles.<name>]` directly inside `[agents.<name>]` with fail-closed `deny`/`audit_logs` union semantics and synced `flow-spec.schema.json`.
   - **Cross-platform tunnel supervision templates:** Pure-stdlib `relaypass tunnel service-template` generating validated macOS `launchd` `.plist` and Linux `systemd --user` `.service` templates without embedding secrets.
   - **Remote MCP tool profiles & doctor refresh hints (`v2.4.1`):** Optional `--tool-profile {full,hub-review}` on `relaypass mcp` and `relaypass tunnel init` (fail-closed across `tools/list` and `tools/call`) plus `relaypass tunnel doctor` `mcp_tools` drift detection reminding operators to refresh cached remote connectors after upgrades or profile switches.
+  - **Pre-freeze security, gate, lock & resilience hardening (`v2.4.2`):** Hardened multiline/path export redaction, resolved remote `flow_run` caller policy & flow checkpoint root isolation, mechanical gate re-verification on `apply`/`accept`, unified DAG halt states, unborn-repo & unscanned-file content gates, live-lock unknown-born protection, fail-closed `active.json` & locked thread pruning, idempotent Hub/Job review dual-writes & cross-job thread-binding checks, atomic staged `tunnel init`, and `service-template` absolute/escaped `--env-file` rendering.
 
 ## Planned — `v2.5.0` Candidates: Mechanical Failure Replay & Embedded Surfaces
 
@@ -192,7 +193,7 @@ Verification tiers are explicit and honest: **Protocol support** (the wiring exi
 | Generic Streamable HTTP MCP clients (`curl`/SDK/local HTTP) | Streamable HTTP (`2025-03-26`), Bearer auth, Origin check, async dispatch/poll/wait | `Implemented` | Covered by offline/integration tests |
 | Remote Web MCP over OpenAI Secure MCP Tunnel | Streamable HTTP over a private tunnel | `Real-client verified` | Repository status, bidirectional mailbox, and decision read/submit were exercised. This does not verify other tunnel providers or all remote mutation routes. |
 | Shared Collaboration Hub (`v1.9+`) | Local SQLite WAL + `JobStore` over one `--state-dir` | `Implemented` / `Real-client verified` | Mailbox and decision exchange exercised across local and Web MCP clients; see [Collaboration Hub](HUB.md). |
-| Local Workbench (`v2.0.0`–`v2.4.1`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts with one-click close-and-archive and stale prune preview, Inbox, Gate X-Ray with inline diff annotations & blocking-only rework submission, Lineage with `LineageDag` and parallel reviewer waves, Telemetry), `AttentionStrip` / `ActiveWorkersStrip`, evidence badges, bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
+| Local Workbench (`v2.0.0`–`v2.4.2`) | Loopback HTTP, JSON, and SSE | `Implemented` / `Real-client verified` locally | Five views (Threads & Artifacts with one-click close-and-archive and stale prune preview, Inbox, Gate X-Ray with inline diff annotations & blocking-only rework submission, Lineage with `LineageDag` and parallel reviewer waves, Telemetry), `AttentionStrip` / `ActiveWorkersStrip`, evidence badges, bilingual `中文 / EN`, Light/Dark/System themes, and offline bundled assets under strict CSP; single-operator loopback use only. |
 | Embedded MCP Apps UI (`SEP-1865`, `ui://`) | MCP Apps optional surface | `Not yet available` | Planned follow-up, not part of this release. |
 
 ---
