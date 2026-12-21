@@ -61,6 +61,45 @@ relaypass tunnel init --state-dir "<state-dir>" --tunnel-id "tunnel_<32-char-id>
 relaypass tunnel restart --state-dir "<state-dir>" --wait-seconds 20
 ```
 
+### Run as a user service on macOS or Linux
+
+`relaypass tunnel service-template` renders a user-level supervisor template without installing it or
+copying secrets. It never embeds API keys: keep the key in a `0600` environment file in a `0700`
+directory (or an OS keychain/secret manager) and pass `--env-file`. For example, create
+`~/.config/relaypass/tunnel.env` containing `CONTROL_PLANE_API_KEY=<secret>` and run
+`chmod 600 ~/.config/relaypass/tunnel.env`. Never commit this file. Without `--output` the command is
+read-only; `--output <path>` writes atomically and refuses symlinked paths or parents. The JSON
+output lists the exact `filename`, `recommended_path`, `install_commands` and `uninstall_commands`.
+
+**macOS (`launchd` LaunchAgent).** Use the `filename` and label printed by the first command.
+
+```sh
+relaypass tunnel service-template --platform launchd --state-dir "<state-dir>"
+relaypass tunnel service-template --platform launchd --state-dir "<state-dir>" \
+  --env-file "$HOME/.config/relaypass/tunnel.env" \
+  --output "$HOME/Library/LaunchAgents/<filename>"
+launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/<filename>"
+launchctl kickstart -k gui/$(id -u)/<label>
+launchctl bootout gui/$(id -u)/<label>
+```
+
+**Linux (`systemd --user`).** Use the unit name printed by the first command.
+
+```sh
+relaypass tunnel service-template --platform systemd --state-dir "<state-dir>"
+relaypass tunnel service-template --platform systemd --state-dir "<state-dir>" \
+  --env-file "$HOME/.config/relaypass/tunnel.env" \
+  --output "$HOME/.config/systemd/user/<unit>"
+systemctl --user daemon-reload && systemctl --user enable --now <unit>
+systemctl --user disable --now <unit>
+systemctl --user daemon-reload
+```
+
+Optional: run `loginctl enable-linger "$USER"` so the user manager keeps the tunnel running without an
+open login session. Pass `--raw` to print only the template text for piping. `--platform auto` chooses
+`launchd` on macOS and `systemd` on Linux, and fails closed on other platforms unless `--platform` is
+explicit.
+
 **5. Check readiness and connect.**
 
 ```sh

@@ -27,6 +27,7 @@ from .mcp_policy import _case_key, _root_entries, build_mcp_policy, load_allowed
 from .process import file_lock, get_process_born, pid_alive, terminate_tree
 from .store import default_state_dir
 from .tunnel_doctor import diagnose
+from .tunnel_service import build_service_template
 
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _NULL = subprocess.DEVNULL
@@ -35,9 +36,15 @@ _NULL = subprocess.DEVNULL
 def add_tunnel_subparser(sub: Any) -> None:
     actions = sub.add_parser("tunnel", help="Manage a private stdio bridge").add_subparsers(
         dest="action", required=True)
-    for name in ("roots", "add-root", "remove-root", "init", "supervise", "status", "restart", "doctor"):
+    for name in ("roots", "add-root", "remove-root", "init", "supervise", "status", "restart", "doctor",
+                 "service-template"):
         p = actions.add_parser(name, allow_abbrev=False)
         p.add_argument("--state-dir", type=Path)
+        if name == "service-template":
+            p.add_argument("--platform", choices=("auto", "launchd", "systemd"), default="auto")
+            p.add_argument("--env-file", type=Path)
+            p.add_argument("--output", type=Path)
+            p.add_argument("--raw", action="store_true", help="Print the raw template text instead of JSON")
         if name in ("add-root", "remove-root"):
             p.add_argument("path", type=Path)
             p.add_argument("--restart", action="store_true", help="Show the restart command after editing")
@@ -335,6 +342,12 @@ def _init(d: Path, args: argparse.Namespace) -> dict[str, Any]:
     result = dict(foreground=launch, projects=str(path), restart=_command(_launch(d, "restart")))
     if os.name != "nt":
         result["background"] = f"nohup {launch} </dev/null >/dev/null 2>&1 &"
+    if sys.platform == "darwin" or sys.platform.startswith("linux"):
+        platform = "launchd" if sys.platform == "darwin" else "systemd"
+        result["service_template_command"] = _command([
+            "relaypass", "tunnel", "service-template", "--platform", platform,
+            "--state-dir", str(d.parent),
+        ])
     return result
 
 
@@ -406,6 +419,18 @@ def _restart(d: Path, wait: float) -> dict[str, Any]:
     return {"ready": False}
 
 
+def _profile_key_env(d: Path) -> str:
+    config = d / "profile.json"
+    if not config.is_file():
+        return "CONTROL_PLANE_API_KEY"
+    try:
+        profile = json.loads(config.read_text("utf-8"))
+    except (OSError, ValueError):
+        raise _fail("invalid tunnel profile") from None
+    key = profile.get("key") if isinstance(profile, dict) else None
+    return key if isinstance(key, str) and key else "CONTROL_PLANE_API_KEY"
+
+
 def run_tunnel_command(args: argparse.Namespace) -> int:
     d = (args.state_dir or default_state_dir()).expanduser().resolve() / "tunnel"
     if d.is_symlink() or (d.exists() and d.resolve() != d):
@@ -415,6 +440,18 @@ def run_tunnel_command(args: argparse.Namespace) -> int:
             report = diagnose(d, args.tunnel_bin, _status(d), _dpapi, detect_windows_proxy)
             print(json.dumps(report))
             return int(not report["ok"])
+        if args.action == "service-template":
+            result = build_service_template(
+                state_dir=d.parent, platform=args.platform, python_executable=sys.executable,
+                env_file=args.env_file, api_key_env=_profile_key_env(d), output=args.output,
+            )
+            if args.raw:
+                sys.stdout.write(result["content"])
+                if not result["content"].endswith("\n"):
+                    sys.stdout.write("\n")
+            else:
+                print(json.dumps(result))
+            return 0
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         if args.action == "supervise":
             return _supervise(d)
