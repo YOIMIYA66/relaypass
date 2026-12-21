@@ -8,11 +8,16 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .core import RelayError
+from .mcp_policy import _is_link_or_junction
+from .mcp_profiles import DEFAULT_TOOL_PROFILE, normalize_tool_profile, tool_catalog_snapshot
+from .mcp_tools import list_tool_definitions
 
 
 def _profile(d: Path) -> tuple[dict[str, Any], bool]:
@@ -74,6 +79,87 @@ def _has_key(profile: dict[str, Any], decrypt: Callable[..., bytes]) -> bool:
         return False
 
 
+def _write_snapshot(path: Path, payload: dict[str, Any]) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(json.dumps(payload).encode("utf-8"))
+            out.close()
+            tmp.replace(path)
+        finally:
+            out.close()
+            tmp.unlink(missing_ok=True)
+
+
+def _short_str(value: Any) -> str | None:
+    return value if isinstance(value, str) and 0 < len(value) <= 64 else None
+
+
+def _load_snapshot(path: Path) -> dict[str, Any] | None:
+    try:
+        if _is_link_or_junction(path) or not path.is_file():
+            return None
+        raw = json.loads(path.read_text("utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        tools_hash = _short_str(raw.get("tools_hash"))
+        tool_count = raw.get("tool_count")
+        if tools_hash is None or type(tool_count) is not int or tool_count < 0:
+            return None
+        return {
+            "version": _short_str(raw.get("version")),
+            "tool_profile": _short_str(raw.get("tool_profile")) or DEFAULT_TOOL_PROFILE,
+            "tool_count": tool_count,
+            "tools_hash": tools_hash,
+        }
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _mcp_tools_info(d: Path, profile: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    raw_profile = profile.get("tool_profile")
+    try:
+        active_profile = normalize_tool_profile(raw_profile if isinstance(raw_profile, str) else None)
+    except RelayError:
+        active_profile = DEFAULT_TOOL_PROFILE
+    current = tool_catalog_snapshot(list_tool_definitions(), version=__version__, profile=active_profile)
+    snap_path = d / "mcp_tools_snapshot.json"
+    can_persist = d.is_dir() and not _is_link_or_junction(d) and not _is_link_or_junction(snap_path)
+    previous = _load_snapshot(snap_path) if can_persist else None
+    changed = False
+    if previous is not None:
+        changed = (
+            previous["tools_hash"] != current["tools_hash"]
+            or previous["tool_count"] != current["tool_count"]
+            or previous["tool_profile"] != current["tool_profile"]
+        )
+    if can_persist and (previous is None or changed or previous["version"] != current["version"]):
+        try:
+            _write_snapshot(snap_path, current)
+        except OSError:
+            pass
+    info: dict[str, Any] = {
+        **current,
+        "changed": changed,
+        "refresh_recommended": changed,
+    }
+    if changed and previous is not None:
+        info["previous_version"] = previous["version"]
+        info["previous_tool_profile"] = previous["tool_profile"]
+        info["previous_tool_count"] = previous["tool_count"]
+        info["previous_tools_hash"] = previous["tools_hash"]
+        return (
+            "warn",
+            "Exported MCP tools changed. Refresh the connector in your remote MCP client and start a new conversation.",
+            info,
+        )
+    return (
+        "pass",
+        "Remote MCP clients cache tools/list; after upgrades or profile changes, refresh the connector and start a new conversation.",
+        info,
+    )
+
+
 def diagnose(
     d: Path, override: str | None, status: dict[str, Any], decrypt: Callable[..., bytes],
     detect_proxy: Callable[[], str | None],
@@ -117,4 +203,6 @@ def diagnose(
     check("health", "pass" if healthy else "fail",
           "Start the supervisor or run tunnel restart and check tunnel status.",
           pid_alive=status["pid_alive"], ready=status["ready"], task=task)
+    tools_status, tools_hint, tools_info = _mcp_tools_info(d, profile)
+    check("mcp_tools", tools_status, tools_hint, **tools_info)
     return {"ok": all(row["status"] != "fail" for row in checks), "checks": checks}

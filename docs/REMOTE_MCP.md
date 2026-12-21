@@ -36,6 +36,10 @@ relaypass tunnel init --state-dir "<state-dir>" --tunnel-id "tunnel_<32-char-id>
 relaypass tunnel roots --state-dir "<state-dir>"
 ```
 
+Pass `--tool-profile hub-review` to `tunnel init` (or directly to `relaypass mcp`) when the remote client only needs
+Collaboration Hub + read-only repository inspection (16 tools instead of all 40). This shrinks remote schema token
+overhead and enforces a fail-closed boundary on both `tools/list` and `tools/call`.
+
 Optionally add another trusted repository before startup. Check the list again after changes.
 
 ```sh
@@ -116,10 +120,15 @@ Select the connected tunnel in the app, enable it for the conversation and verif
 
 Run `relaypass tunnel doctor --state-dir "<state-dir>"` as the supervisor user. It checks the
 profile and YAML, probes the trusted client's `init --help` and `run --help`, counts authorized
-roots, checks credential availability and proxy detection, then reports PID, task and readiness.
+roots, checks credential availability and proxy detection, reports PID, task and readiness, and
+records the active `mcp_tools` catalog (`version`, `tool_profile`, `tool_count`, `tools_hash`).
+When an upgrade or `--tool-profile` change alters the exported tools compared to the last recorded
+snapshot, `mcp_tools` emits a `"warn"` status with `refresh_recommended: true` reminding you to
+refresh the connector in your remote MCP client and open a new conversation.
 Use `--tunnel-bin "<path>"` to test another trusted executable without changing the profile.
 The JSON report gives a hint for each check. Exit code 1 indicates a failure. Exit code 0 means
-no check failed. Credential checks are local and cannot establish whether a key has been revoked.
+no check failed (warnings still exit 0). Credential checks are local and cannot establish whether
+a key has been revoked.
 
 ### How project authorization works
 
