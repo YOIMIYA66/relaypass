@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from .core import RelayError
 from .mcp_policy import build_mcp_policy, load_allowed_roots_file
+from .mcp_profiles import DEFAULT_TOOL_PROFILE, TOOL_PROFILE_NAMES
 from .mcp_server import INTERNAL_ERROR, PARSE_ERROR, RelaypassMcpServer, serve_stdio
 from .store import JobStore
 
@@ -483,6 +484,12 @@ def add_mcp_subparser(sub: Any, add_common_store_args: Callable[[argparse.Argume
         help="Pause high-risk remote mutations (apply/revert/non-worktree writes) in WAITING_APPROVAL",
     )
     p.add_argument("--read-only", action="store_true", default=False, help="Block all mutating MCP tools")
+    p.add_argument(
+        "--tool-profile",
+        choices=TOOL_PROFILE_NAMES,
+        default=DEFAULT_TOOL_PROFILE,
+        help="Tool surface profile exposed via tools/list and enforced on tools/call (default: full)",
+    )
     p.add_argument("--disable-verify-cmds", action="store_true", default=False, help="Reject caller verify_cmds")
     p.add_argument(
         "--verify-cmd-allow", dest="verify_cmd_allowlist", action="append", default=[],
@@ -515,6 +522,7 @@ def run_mcp_command(
     roots = list(args.allowed_roots or [])
     if getattr(args, "allowed_roots_file", None) is not None:
         roots.extend(load_allowed_roots_file(args.allowed_roots_file))
+    tool_profile = getattr(args, "tool_profile", DEFAULT_TOOL_PROFILE) or DEFAULT_TOOL_PROFILE
     has_policy = any((
         roots,
         args.allowed_backends,
@@ -523,6 +531,7 @@ def run_mcp_command(
         args.disable_verify_cmds,
         args.verify_cmd_allowlist,
         getattr(args, "require_approval", False),
+        tool_profile != DEFAULT_TOOL_PROFILE,
     ))
     policy = (
         build_mcp_policy(
@@ -533,6 +542,7 @@ def run_mcp_command(
             disable_verify_cmds=bool(args.disable_verify_cmds),
             verify_cmd_allowlist=args.verify_cmd_allowlist,
             require_approval=bool(getattr(args, "require_approval", False)),
+            tool_profile=tool_profile,
         )
         if has_policy
         else None

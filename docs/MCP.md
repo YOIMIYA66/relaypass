@@ -86,7 +86,14 @@ argument list above, send an `initialize` request first, and keep the process al
 [`examples/mcp/generic_stdio.md`](../examples/mcp/generic_stdio.md) for a minimal session transcript.
 
 `relaypass mcp` also accepts the shared store flags `--max-concurrent`, `--config`, and `--profile` when you need a
-non-default slot budget or a named configuration profile.
+non-default slot budget or a named configuration profile, plus `--tool-profile {full,hub-review}` to narrow the exposed
+tool surface (enforced fail-closed on both `tools/list` and `tools/call`):
+
+- `full` (default): exposes all 40 tools.
+- `hub-review`: exposes only the 16 collaboration and read-only repository inspection tools (`relaypass_repo_*`,
+  `relaypass_thread_*`, `relaypass_post_message`, `relaypass_inbox`, `relaypass_artifact_*`, `relaypass_decisions`,
+  `relaypass_submit_decision`, `relaypass_submit_review`, and `relaypass_request_revision`), blocking all local
+  execution and workspace mutation tools (`start`, `cycle`, `dispatch`, `apply`, `revert`, `prune`, `flow_run`, etc.).
 
 ## Protocol surface
 
@@ -94,7 +101,7 @@ non-default slot budget or a named configuration profile.
 | --- | --- |
 | `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, `capabilities.prompts.listChanged = false`, and `serverInfo` with the server name and relaypass version. |
 | `ping` | Returns an empty result. |
-| `tools/list` | Returns the 40 tool definitions with their JSON Schema `inputSchema`. |
+| `tools/list` | Returns the active tool definitions (all 40 under `--tool-profile full`, or the 16 collaboration/read-only tools under `--tool-profile hub-review`) with their JSON Schema `inputSchema`. |
 | `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. A valid `params._meta.progressToken` opts into real-time `notifications/progress` messages. |
 | `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` and up to 25 recent flow checkpoints as `relaypass://flow/<flow_id>` resources (`application/json`). |
 | `resources/templates/list` | Advertises the `relaypass://job/{job_id}`, `relaypass://job/{job_id}/report`, and `relaypass://flow/{flow_id}` URI templates. |

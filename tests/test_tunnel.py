@@ -303,9 +303,12 @@ def test_doctor_checks_and_redaction(
     assert secret not in captured.out + captured.err and blob not in captured.out + captured.err
     report = json.loads(captured.out)
     checks = {row["name"]: row for row in report["checks"]}
-    assert set(checks) == {"profile", "roots", "binary", "client_flags", "credentials", "health", "proxy"}
+    assert set(checks) == {"profile", "roots", "binary", "client_flags", "credentials", "health", "proxy", "mcp_tools"}
     assert checks["roots"]["count"] == 1
     assert checks["proxy"]["source"] == "environment"
+    assert checks["mcp_tools"]["tool_profile"] == "full"
+    assert checks["mcp_tools"]["tool_count"] == 40
+    assert checks["mcp_tools"]["changed"] is False
     assert all(row["hint"] for row in checks.values())
     failure = {"timeout": "client_flags", "missing_flag": "client_flags", "bad_key": "credentials",
                "no_yaml": "profile", "offline": "health"}.get(mode)
@@ -320,9 +323,71 @@ def test_doctor_missing_profile(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert cli.main(["tunnel", "doctor", "--state-dir", str(tmp_path)]) == 1
     results = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
     assert results["client_flags"] == "skip"
+    assert results["mcp_tools"] == "pass"
     for name in ("profile", "roots", "binary", "health", "credentials"):
         assert results[name] == "fail"
     assert not (tmp_path / "tunnel").exists()
+
+
+def test_init_with_tool_profile_and_doctor_refresh_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("TEST_TUNNEL_KEY", "dummy-key")
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert cli.main([
+        "tunnel", "init", "--state-dir", str(state), "--tunnel-id", "tunnel_" + "0" * 32,
+        "--root", str(root), "--tunnel-bin", sys.executable, "--api-key-env", "TEST_TUNNEL_KEY",
+        "--tool-profile", "hub-review",
+    ]) == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["tool_profile"] == "hub-review"
+    argv = [list(map(str, c.args[0])) for c in run.call_args_list if c.args[0][1] == "init"][0]
+    mcp_cmd = argv[argv.index("--mcp-command") + 1]
+    assert "--tool-profile hub-review" in mcp_cmd
+
+    d = state / "tunnel"
+    (d / "profiles").mkdir(parents=True, exist_ok=True)
+    (d / "profiles" / "relaypass.yaml").write_text("ok: true\n", encoding="utf-8")
+    # Simulate an older snapshot from a previous release/profile to trigger refresh warning.
+    (d / "mcp_tools_snapshot.json").write_text(
+        json.dumps({"version": "2.4.0", "tool_profile": "full", "tool_count": 37, "tools_hash": "0" * 16}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tunnel, "_task", Mock(return_value="Running"))
+    monkeypatch.setattr(tunnel, "_pid", Mock(return_value=123))
+    monkeypatch.setattr(tunnel, "_ready", Mock(return_value=True))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(return_value=subprocess.CompletedProcess(
+            [], 0, "--profile-dir sample_mcp_stdio_local --health.url-file --mcp.stdio-send-initialized-notification"
+        )),
+    )
+    rc = cli.main(["tunnel", "doctor", "--state-dir", str(state), "--tunnel-bin", sys.executable])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    mcp_check = next(row for row in report["checks"] if row["name"] == "mcp_tools")
+    assert mcp_check["status"] == "warn"
+    assert mcp_check["changed"] is True
+    assert mcp_check["refresh_recommended"] is True
+    assert mcp_check["tool_profile"] == "hub-review"
+    assert mcp_check["tool_count"] == 16
+    assert mcp_check["previous_version"] == "2.4.0"
+    assert mcp_check["previous_tool_count"] == 37
+    assert "Refresh the connector" in mcp_check["hint"]
+
+    # Second run sees the updated baseline and returns pass without warning.
+    assert cli.main(["tunnel", "doctor", "--state-dir", str(state), "--tunnel-bin", sys.executable]) == 0
+    report2 = json.loads(capsys.readouterr().out)
+    mcp_check2 = next(row for row in report2["checks"] if row["name"] == "mcp_tools")
+    assert mcp_check2["status"] == "pass"
+    assert mcp_check2["changed"] is False
+    assert mcp_check2["refresh_recommended"] is False
 
 
 @pytest.mark.parametrize("action", ["add-root", "remove-root"])

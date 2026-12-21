@@ -15,6 +15,7 @@ from .hub_store import HubStore
 from .hub_workbench import build_handoff_prompt
 from .mcp_async import AsyncJobManager
 from .mcp_policy import McpPolicy, approval_required_action, check_resource_policy, check_tool_policy
+from .mcp_profiles import filter_tool_definitions
 from .mcp_prompts import get_prompt, list_prompt_definitions
 from .mcp_resources import list_job_resources, list_resource_templates, read_job_resource
 from .mcp_tools import dispatch_tool_call, list_tool_definitions
@@ -160,7 +161,10 @@ class RelaypassMcpServer:
         if method == "ping":
             return _result(request_id, {})
         if method == "tools/list":
-            return _result(request_id, {"tools": list_tool_definitions()})
+            tools = list_tool_definitions()
+            if self.policy is not None:
+                tools = filter_tool_definitions(tools, self.policy.tool_profile)
+            return _result(request_id, {"tools": tools})
         if method == "tools/call":
             return self._call_tool(request_id, params or {}, notify if notify is not None else self.notify)
         if method == "resources/list":

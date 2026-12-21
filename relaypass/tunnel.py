@@ -22,8 +22,16 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .core import RelayError
 from .mcp_policy import _case_key, _root_entries, build_mcp_policy, load_allowed_roots_file
+from .mcp_profiles import (
+    DEFAULT_TOOL_PROFILE,
+    TOOL_PROFILE_NAMES,
+    normalize_tool_profile,
+    tool_catalog_snapshot,
+)
+from .mcp_tools import list_tool_definitions
 from .process import file_lock, get_process_born, pid_alive, terminate_tree
 from .store import default_state_dir
 from .tunnel_doctor import diagnose
@@ -55,6 +63,8 @@ def add_tunnel_subparser(sub: Any) -> None:
             p.add_argument("--tunnel-id", required=True)
             p.add_argument("--tunnel-bin", default="tunnel-client")
             p.add_argument("--profile", dest="tunnel_profile", default="relaypass")
+            p.add_argument("--tool-profile", choices=TOOL_PROFILE_NAMES, default=None,
+                           help="Optional MCP tool profile for the remote client (default: full)")
             p.add_argument("--root", type=Path, action="append")
             p.add_argument("--api-key-env", default="CONTROL_PLANE_API_KEY", help="Variable name only")
             p.add_argument("--store-dpapi", action="store_true")
@@ -290,7 +300,7 @@ def _stop(d: Path, task: bool) -> None:
         (d / "health-url.txt").unlink(missing_ok=True)
 
 
-def _mcp_command(d: Path, roots_file: Path) -> str:
+def _mcp_command(d: Path, roots_file: Path, tool_profile: str = DEFAULT_TOOL_PROFILE) -> str:
     """Format --mcp-command with POSIX paths/quoting because tunnel-client parses it with shlex."""
     argv = [
         Path(sys.executable).as_posix(),
@@ -299,6 +309,8 @@ def _mcp_command(d: Path, roots_file: Path) -> str:
         "--allowed-roots-file", roots_file.as_posix(),
         "--require-worktree", "--disable-verify-cmds",
     ]
+    if tool_profile != DEFAULT_TOOL_PROFILE:
+        argv.extend(["--tool-profile", tool_profile])
     return shlex.join(argv)
 
 
@@ -319,11 +331,16 @@ def _init(d: Path, args: argparse.Namespace) -> dict[str, Any]:
     config = d / "profile.json"
     previous = json.loads(config.read_text("utf-8")) if config.exists() else {}
     task = previous.get("task", False)
+    raw_tool_profile = getattr(args, "tool_profile", None)
+    tool_profile = normalize_tool_profile(
+        raw_tool_profile if raw_tool_profile is not None else previous.get("tool_profile")
+    )
     profile = dict(binary=binary, profile=args.tunnel_profile, key=key, task=task or args.install_task,
+                   tool_profile=tool_profile,
                    protected=_credential() if args.store_dpapi else None)
     command = [binary, "init", "--sample", "sample_mcp_stdio_local", "--profile-dir", str(d / "profiles"),
                "--profile", args.tunnel_profile, "--tunnel-id", args.tunnel_id,
-               "--mcp-command", _mcp_command(d, path),
+               "--mcp-command", _mcp_command(d, path, tool_profile),
                "--control-plane-api-key-ref", f"env:{key}", "--health-listen-addr", "127.0.0.1:0", "--force"]
     _stop(d, task)
     config.unlink(missing_ok=True)
@@ -337,9 +354,15 @@ def _init(d: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.install_task:
         _task(d, "install")
     _write(config, json.dumps(profile))
+    _write(
+        d / "mcp_tools_snapshot.json",
+        json.dumps(tool_catalog_snapshot(list_tool_definitions(), version=__version__, profile=tool_profile)),
+    )
     (d / "stop").unlink(missing_ok=True)
     launch = _command(_launch(d))
-    result = dict(foreground=launch, projects=str(path), restart=_command(_launch(d, "restart")))
+    result = dict(
+        foreground=launch, projects=str(path), restart=_command(_launch(d, "restart")), tool_profile=tool_profile
+    )
     if os.name != "nt":
         result["background"] = f"nohup {launch} </dev/null >/dev/null 2>&1 &"
     if sys.platform == "darwin" or sys.platform.startswith("linux"):

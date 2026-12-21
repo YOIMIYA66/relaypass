@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import RelayError
+from .mcp_profiles import DEFAULT_TOOL_PROFILE, allowed_tools_for_profile, normalize_tool_profile
 from .store import JOB_ID_RE, JobStore
 
 _READ_ONLY_TOOLS = frozenset({
@@ -58,6 +59,7 @@ class McpPolicy:
     disable_verify_cmds: bool = False
     verify_cmd_allowlist: tuple[str, ...] = ()
     require_approval: bool = False
+    tool_profile: str = DEFAULT_TOOL_PROFILE
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -68,6 +70,7 @@ class McpPolicy:
             "disable_verify_cmds": self.disable_verify_cmds,
             "verify_cmd_allowlist": list(self.verify_cmd_allowlist),
             "require_approval": self.require_approval,
+            "tool_profile": self.tool_profile,
         }
 
 
@@ -87,8 +90,10 @@ def build_mcp_policy(
     disable_verify_cmds: bool = False,
     verify_cmd_allowlist: Iterable[str] | str | None = None,
     require_approval: bool = False,
+    tool_profile: str | None = None,
 ) -> McpPolicy:
     """Validate inputs and normalize a policy; non-existent/file roots are rejected."""
+    normalized_profile = normalize_tool_profile(tool_profile)
     roots: list[Path] = []
     seen: set[str] = set()
     for raw in _iter_values(allowed_roots):
@@ -112,6 +117,7 @@ def build_mcp_policy(
         disable_verify_cmds=disable_verify_cmds,
         verify_cmd_allowlist=allowlist,
         require_approval=require_approval,
+        tool_profile=normalized_profile,
     )
 
 
@@ -398,6 +404,9 @@ def check_tool_policy(
     """Raise `RelayError("policy_denied", ...)` when a tool call violates `policy`."""
     if _depth > _MAX_DISPATCH_DEPTH:
         raise RelayError("policy_denied", "relaypass_dispatch nesting exceeds the policy limit")
+    allowed_tools = allowed_tools_for_profile(policy.tool_profile)
+    if allowed_tools is not None and name not in allowed_tools:
+        raise RelayError("policy_denied", f"{name} is not enabled in tool profile {policy.tool_profile!r}")
     args = arguments if isinstance(arguments, dict) else {}
     if policy.read_only and is_mutating_tool(name, args):
         raise RelayError("policy_denied", f"{name} is a mutating tool but the server is read-only")
