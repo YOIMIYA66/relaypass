@@ -368,3 +368,222 @@ def test_worktree_path_template_renders_cwd(tmp_path: Path, monkeypatch: pytest.
 
     assert result["ok"] is True
     assert calls == [f"A CWD={tmp_path}"]
+
+
+_PROFILE_CONFIG = """
+[profiles.reviewer]
+backend = "fake"
+model = "profile-model"
+effort = "high"
+timeout = 321
+block_secrets = true
+max_files_changed = 7
+max_diff_lines = 99
+allow = ["src/**"]
+deny = ["secrets/**", "shared/**"]
+audit_logs = ["package-lock.json", "shared.lock"]
+verify_cmds = ["pytest -q"]
+worktree = true
+forbid_commit = false
+allow_non_git = true
+enforce_verify = true
+"""
+
+
+def _profile_data(agent: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "agents": {"worker": agent},
+        "steps": [{"id": "a", "kind": "run", "agent": "worker", "prompt": "A"}],
+    }
+
+
+def _write_config(tmp_path: Path, content: str = _PROFILE_CONFIG) -> Path:
+    path = tmp_path / "config.toml"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_agent_inherits_profile_settings(tmp_path: Path) -> None:
+    config = _write_config(tmp_path)
+
+    spec = parse_flow_spec(_profile_data({"profile": "reviewer"}), config_path=config)
+    worker = spec.agents["worker"]
+
+    assert worker.backend == "fake"
+    assert worker.model == "profile-model"
+    assert worker.effort == "high"
+    assert worker.timeout == 321
+    assert worker.block_secrets is True
+    assert worker.max_files_changed == 7
+    assert worker.max_diff_lines == 99
+    assert worker.allow == ("src/**",)
+    assert worker.deny == ("secrets/**", "shared/**")
+    assert worker.audit_logs == ("package-lock.json", "shared.lock")
+    assert worker.verify_cmds == ("pytest -q",)
+    assert worker.worktree is True
+    assert worker.forbid_commit is False
+    assert worker.allow_non_git is True
+    assert worker.enforce_verify is True
+    assert worker.role == "worker"
+    assert worker.resume_reviewer is None
+
+
+def test_agent_overrides_profile_scalars_and_unions_protective_lists(tmp_path: Path) -> None:
+    config = _write_config(tmp_path)
+    agent_table = {
+        "profile": "reviewer",
+        "backend": "fake",
+        "model": "agent-model",
+        "effort": "low",
+        "timeout": 60,
+        "block_secrets": False,
+        "max_files_changed": 2,
+        "max_diff_lines": 10,
+        "allow": ["docs/**"],
+        "deny": ["shared/**", "extra/**"],
+        "audit_logs": ["agent.lock"],
+        "verify_cmds": ["ruff check"],
+        "worktree": False,
+        "forbid_commit": True,
+        "allow_non_git": False,
+        "enforce_verify": False,
+    }
+
+    worker = parse_flow_spec(_profile_data(agent_table), config_path=config).agents["worker"]
+
+    assert worker.model == "agent-model"
+    assert worker.effort == "low"
+    assert worker.timeout == 60
+    assert worker.block_secrets is False
+    assert worker.max_files_changed == 2
+    assert worker.max_diff_lines == 10
+    assert worker.allow == ("docs/**",)
+    assert worker.deny == ("secrets/**", "shared/**", "extra/**")
+    assert worker.audit_logs == ("package-lock.json", "shared.lock", "agent.lock")
+    assert worker.verify_cmds == ("ruff check",)
+    assert worker.worktree is False
+    assert worker.forbid_commit is True
+    assert worker.allow_non_git is False
+    assert worker.enforce_verify is False
+
+    cleared = parse_flow_spec(
+        _profile_data({"profile": "reviewer", "allow": [], "verify_cmds": []}), config_path=config
+    ).agents["worker"]
+    assert cleared.allow == ()
+    assert cleared.verify_cmds == ()
+    assert cleared.deny == ("secrets/**", "shared/**")
+    assert cleared.audit_logs == ("package-lock.json", "shared.lock")
+
+
+def test_missing_profile_reports_flow_spec_invalid_with_cause(tmp_path: Path) -> None:
+    config = _write_config(tmp_path, '[profiles.present]\nbackend = "fake"\n')
+
+    with pytest.raises(RelayError) as exc:
+        parse_flow_spec(_profile_data({"profile": "ghost"}), config_path=config)
+
+    assert exc.value.code == "flow_spec_invalid"
+    assert exc.value.details == {"profile": "ghost", "cause": "profile_not_found"}
+
+
+@pytest.mark.parametrize(
+    ("content", "cause"),
+    [
+        ("not valid = [", "config_parse_error"),
+        ("unexpected = 1", "config_unknown_key"),
+        ('[profiles.p]\nbackend = 42\n', "config_invalid_type"),
+    ],
+)
+def test_profile_config_errors_wrap_as_flow_spec_invalid(
+    tmp_path: Path, content: str, cause: str
+) -> None:
+    config = _write_config(tmp_path, content)
+
+    with pytest.raises(RelayError) as exc:
+        parse_flow_spec(_profile_data({"profile": "p"}), config_path=config)
+
+    assert exc.value.code == "flow_spec_invalid"
+    assert exc.value.details == {"profile": "p", "cause": cause}
+
+
+def test_missing_explicit_config_path_wraps_as_flow_spec_invalid(tmp_path: Path) -> None:
+    with pytest.raises(RelayError) as exc:
+        parse_flow_spec(_profile_data({"profile": "p"}), config_path=tmp_path / "missing.toml")
+
+    assert exc.value.code == "flow_spec_invalid"
+    assert exc.value.details == {"profile": "p", "cause": "config_not_found"}
+
+
+def test_profile_without_backend_requires_explicit_override(tmp_path: Path) -> None:
+    config = _write_config(tmp_path, '[profiles.nobackend]\nmodel = "m"\n')
+
+    with pytest.raises(RelayError) as exc:
+        parse_flow_spec(_profile_data({"profile": "nobackend"}), config_path=config)
+    assert exc.value.code == "flow_spec_invalid"
+    assert "agents.worker.backend is required" in exc.value.message
+
+    worker = parse_flow_spec(
+        _profile_data({"profile": "nobackend", "backend": "fake"}), config_path=config
+    ).agents["worker"]
+    assert worker.backend == "fake"
+    assert worker.model == "m"
+
+
+def test_agent_with_neither_backend_nor_profile_is_invalid() -> None:
+    with pytest.raises(RelayError) as exc:
+        parse_flow_spec(_profile_data({"model": "m"}))
+
+    assert exc.value.code == "flow_spec_invalid"
+    assert "agents.worker.backend is required" in exc.value.message
+
+
+@pytest.mark.parametrize("profile", ["", "   ", 1, None])
+def test_invalid_profile_value_is_rejected(profile: Any) -> None:
+    with pytest.raises(RelayError) as exc:
+        parse_flow_spec(_profile_data({"profile": profile}))
+
+    assert exc.value.code == "flow_spec_invalid"
+    assert "agents.worker.profile" in exc.value.message
+
+
+def test_agent_without_profile_does_not_read_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(**_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("agents without a profile must not resolve config")
+
+    monkeypatch.setattr("relaypass.flow_spec.resolve_config", unexpected)
+    spec = parse_flow_spec(_data())
+    assert spec.agents["reader"].backend == "fake"
+
+
+def test_load_flow_spec_resolves_config_from_config_cwd_vs_path_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    global_config = _write_config(tmp_path, "")
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(global_config))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".relaypass.toml").write_text(
+        '[profiles.localtest]\nbackend = "fake"\nmodel = "repo-model"\n', encoding="utf-8"
+    )
+    flow_dir = tmp_path / "flows"
+    flow_dir.mkdir()
+    flow_source = (
+        '[agents.worker]\nprofile = "localtest"\n\n'
+        '[[steps]]\nid = "a"\nkind = "run"\nagent = "worker"\nprompt = "A"\n'
+    )
+    flow_path = flow_dir / "flow.toml"
+    flow_path.write_text(flow_source, encoding="utf-8")
+
+    with pytest.raises(RelayError) as exc:
+        load_flow_spec(flow_path)
+    assert exc.value.code == "flow_spec_invalid"
+    assert exc.value.details == {"profile": "localtest", "cause": "profile_not_found"}
+
+    from_cwd = load_flow_spec(flow_path, config_cwd=repo)
+    assert from_cwd.agents["worker"].backend == "fake"
+    assert from_cwd.agents["worker"].model == "repo-model"
+
+    sibling_flow = repo / "flow.toml"
+    sibling_flow.write_text(flow_source, encoding="utf-8")
+    from_parent = load_flow_spec(sibling_flow)
+    assert from_parent.agents["worker"].backend == "fake"
+    assert from_parent.agents["worker"].model == "repo-model"

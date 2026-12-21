@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from .bench import format_benchmark_output, run_benchmark
@@ -133,7 +134,8 @@ def _bench_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -
 
 
 def _flows_graph_command(args: argparse.Namespace, *, pretty: bool) -> int:
-    out = render_flow_graph(load_flow_spec(args.spec_file), fmt=args.format)
+    config_cwd = Path(args.spec_file).expanduser().resolve().parent
+    out = render_flow_graph(load_flow_spec(args.spec_file, config_cwd=config_cwd), fmt=args.format)
     if args.raw:
         sys.stdout.write(str(out.get("content") or ""))
         sys.stdout.flush()
@@ -144,7 +146,7 @@ def _flows_graph_command(args: argparse.Namespace, *, pretty: bool) -> int:
 
 def _flows_command(args: argparse.Namespace, store: JobStore, *, pretty: bool) -> int:
     if args.flows_command == "run":
-        spec = load_flow_spec(args.spec_file)
+        spec = load_flow_spec(args.spec_file, config_cwd=Path(args.cwd).expanduser().resolve())
         out = run_flow_spec(
             spec,
             cwd=args.cwd,

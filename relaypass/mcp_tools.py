@@ -228,10 +228,11 @@ def _report(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
 def _flow_run(
     store: JobStore, args: dict[str, Any], *, on_event: Callable[[dict[str, Any]], None] | None = None
 ) -> dict[str, Any]:
-    spec = load_flow_spec(_path(args["spec_path"]))
+    cwd = _path(args["cwd"])
+    spec = load_flow_spec(_path(args["spec_path"]), config_cwd=cwd)
     return run_flow_spec(
         spec,
-        cwd=_path(args["cwd"]),
+        cwd=cwd,
         store=store,
         flow_id=args["flow_id"],
         resume_from=args["resume_from"],

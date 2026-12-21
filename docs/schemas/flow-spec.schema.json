@@ -51,11 +51,24 @@
   "$defs": {
     "agentSpec": {
       "type": "object",
-      "required": [
-        "backend"
+      "anyOf": [
+        {
+          "required": [
+            "backend"
+          ]
+        },
+        {
+          "required": [
+            "profile"
+          ]
+        }
       ],
       "additionalProperties": false,
       "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
         "backend": {
           "type": "string",
           "minLength": 1

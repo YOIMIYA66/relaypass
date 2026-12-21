@@ -267,6 +267,52 @@ def test_cycle_without_reviewer_warns(tmp_path: Path) -> None:
     ]
 
 
+def test_cycle_with_reviewers_does_not_warn(tmp_path: Path) -> None:
+    source = _flow_with_steps(
+        '[[steps]]\nid = "fix"\nkind = "cycle"\nagent = "worker"\nreviewers = ["worker"]\nprompt = "Fix"\n'
+    )
+    report = validate_file(_write(tmp_path, "flow.toml", source))
+    assert report["valid"] is True
+    assert report["schema_errors"] == []
+    assert report["warnings"] == []
+
+
+def test_profile_referenced_flow_validates_and_missing_profile_is_semantic_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(_write(tmp_path, "global.toml", "")))
+    _write(tmp_path, ".relaypass.toml", VALID_CONFIG)
+    source = _flow_with_steps(
+        '[[steps]]\nid = "a"\nkind = "run"\nagent = "worker"\nprompt = "A"\n'
+    ).replace('[agents.worker]\nbackend = "fake"\n', '[agents.worker]\nprofile = "quick"\n')
+
+    report = validate_file(_write(tmp_path, "flow.toml", source))
+    assert report["valid"] is True, report
+    assert report["schema_errors"] == []
+    assert report["semantic_errors"] == []
+
+    missing = validate_file(
+        _write(tmp_path, "flow-missing.toml", source.replace('profile = "quick"', 'profile = "ghost"'))
+    )
+    assert missing["valid"] is False
+    assert missing["schema_errors"] == []
+    assert any("ghost" in error for error in missing["semantic_errors"]), missing
+
+
+def test_agent_without_backend_or_profile_fails_schema_and_semantic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAYPASS_CONFIG", str(_write(tmp_path, "global.toml", "")))
+    source = (
+        '[agents.worker]\nmodel = "m"\n\n'
+        '[[steps]]\nid = "a"\nkind = "run"\nagent = "worker"\nprompt = "A"\n'
+    )
+    report = validate_file(_write(tmp_path, "flow.toml", source))
+    assert report["valid"] is False
+    assert any("anyOf" in error for error in report["schema_errors"]), report
+    assert any("backend is required" in error for error in report["semantic_errors"]), report
+
+
 def test_config_backend_and_profile_worktree_warnings(tmp_path: Path) -> None:
     plugin_backends = """
 [defaults]

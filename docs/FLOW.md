@@ -85,6 +85,27 @@ Parallel writers are guarded: more than one `worker` task without `worktree=True
 `flow_parallel_worktree_required` **before** any round launches. Give every writer `worktree=True`, or keep a single
 non-worktree writer.
 
+### Referencing config profiles
+
+An `[agents.<name>]` table may reference a named profile from `.relaypass.toml` or the global config with
+`profile = "<name>"` instead of repeating backend, model, effort, and gate settings:
+
+```toml
+[agents.writer]
+profile = "implementer"
+model = "<model>"   # explicit keys override the profile
+```
+
+- Scalars (`backend`, `model`, `effort`, `timeout`, `forbid_commit`, `worktree`, `allow_non_git`,
+  `enforce_verify`, `block_secrets`, `max_files_changed`, `max_diff_lines`) plus `allow` and `verify_cmds`:
+  explicit `[agents.<name>]` keys override the profile; omitted keys inherit the profile value.
+- `deny` and `audit_logs` are **unioned** (deduplicated, order-preserving) across the profile and the agent table,
+  so referencing a profile can never silently drop protective rules.
+- `role` and `resume_reviewer` are not profile keys; set them directly on the agent table.
+- `backend` must resolve to a non-empty string from the profile or an explicit override. `relaypass flows run`
+  resolves repo-local `.relaypass.toml` from `--cwd`, while `flows graph` and `relaypass validate` resolve it
+  from the flow file's directory.
+
 ### `StepResult`
 
 Every step returns a `StepResult` with `job_id`, `state`, `status`, `summary`, `response_text`, `touched_files`,
