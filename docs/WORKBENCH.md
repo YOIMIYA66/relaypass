@@ -2,6 +2,10 @@
 
 `relaypass ui` opens a local browser interface for inspecting work, reading gate and review evidence, and making explicit decisions. It reads the same job files and collaboration database as the CLI. It does not launch agents, run arbitrary shell commands, or wake a remote client on its own.
 
+<p align="center">
+  <img alt="relaypass Local Workbench — Gate X-Ray with inline P1 diff annotations and mechanical scope badges" src="assets/workbench-gate-xray.png" width="100%">
+</p>
+
 ## Start the workbench
 
 Use a checkout or build that contains the workbench. Point it at the same state directory as the CLI, Hub, or private MCP server whose jobs you want to inspect.

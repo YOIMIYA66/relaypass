@@ -21,6 +21,10 @@
 
 </div>
 
+<p align="center">
+  <img alt="relaypass 15 秒终端演示：probe 探测、worktree 隔离机械门禁与盲审闭环、安全 apply 预检" src="docs/assets/terminal-demo.gif" width="92%">
+</p>
+
 ---
 
 ## 为什么做 `relaypass`？
@@ -300,6 +304,20 @@ python scripts/build_docs_site.py --out site
 ```
 
 不带 `--once` 时，`relaypass watch` 默认每秒刷新；可用 `--interval`、`--limit` 与 `--flow-limit` 调整。文档构建器仅使用 Python 标准库，`.github/workflows/docs.yml` 提供可选启用的 GitHub Pages 部署流程。可查阅本地[兼容性矩阵](docs/COMPATIBILITY.md)或浏览[在线文档站](https://yoimiya66.github.io/relaypass/)。
+
+## 本地工作台
+
+使用内置工作台指向同一个状态目录，即可在本地浏览器检查协作线程、门禁透视（Gate X-Ray 行内批注）、返工血缘与遥测统计：
+
+```bash
+relaypass ui --state-dir ./state --open
+```
+
+仅监听本地回环地址、零运行时依赖、内置中英双语与浅/深色切换；加 `?mode=compact` 可切为窄侧栏布局，加 `--notify` 可开启待办桌面提醒。详见 [本地工作台指南](docs/WORKBENCH.md)。
+
+<p align="center">
+  <img alt="relaypass 本地工作台 — Gate X-Ray 门禁透视与行内 P1 批注演示" src="docs/assets/workbench-gate-xray.png" width="100%">
+</p>
 
 ## MCP 服务与审计报告
 
