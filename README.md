@@ -21,6 +21,10 @@ Use your local official coding agents (`agy`, `claude`, `codex`, `copilot`, `cur
 
 </div>
 
+<p align="center">
+  <img alt="relaypass 15-second terminal demo: probe, isolated worktree cycle with mechanical gates and blind review, and safe apply check" src="docs/assets/terminal-demo.gif" width="92%">
+</p>
+
 ---
 
 ## Why `relaypass`?
@@ -314,6 +318,10 @@ Add `--notify` to `relaypass ui` or `relaypass watch` for desktop alerts when a 
 
 The loopback UI shows the Decision & Approval Inbox, Gate X-Ray, Cycle & Rework Lineage, and Grounded Telemetry. It does not launch agents or expose the workbench to remote clients. Append `?mode=compact` for the narrow layout. See the [Workbench guide](docs/WORKBENCH.md) for setup, security, and API details.
 
+<p align="center">
+  <img alt="relaypass Local Workbench — Gate X-Ray with inline P1 diff annotations and mechanical scope badges" src="docs/assets/workbench-gate-xray.png" width="100%">
+</p>
+
 ---
 
 ## MCP Server & Audit Reports
@@ -472,7 +480,7 @@ relaypass/
 │   └── adapters/        # Lazy-loaded provider adapters for 11 official CLIs + fake
 ├── bin/
 │   └── relaypass.cmd    # Zero-install Windows launcher
-├── docs/assets/         # Vector brand icon & Archify dual-theme workflow diagrams
+├── docs/assets/         # Brand icon, terminal demo GIF, Workbench screenshot & dual-theme workflow diagrams
 ├── skills/
 │   └── relaypass/SKILL.md  # Vendor-neutral Agent Skill
 ├── tests/               # Offline unit & CLI integration suite (Ubuntu + Windows CI)
