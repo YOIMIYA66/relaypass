@@ -259,6 +259,38 @@ def test_repo_diff_head_ref_fail_closed(tmp_path: Path, kwargs: dict[str, object
     assert excinfo.value.code == "invalid_args"
 
 
+def test_repo_diff_rejects_path_like_refs_without_leaking_working_tree(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write(repo / "sample.txt", "committed\n")
+    _commit_all(repo)
+    _write(repo / "sample.txt", "dirty working tree\n")
+
+    for kwargs in (
+        {"base_ref": "HEAD", "head_ref": "sample.txt"},
+        {"base_ref": "sample.txt", "head_ref": "HEAD"},
+        {"base_ref": "sample.txt"},
+    ):
+        with pytest.raises(RelayError) as excinfo:
+            repo_diff(repo, **kwargs)  # type: ignore[arg-type]
+        assert excinfo.value.code == "git_diff_failed"
+
+
+def test_repo_diff_single_base_ref_with_paths_separates_revision(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write(repo / "sample.txt", "one\n")
+    _write(repo / "other.txt", "one\n")
+    _commit_all(repo)
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _write(repo / "sample.txt", "two\n")
+    _write(repo / "other.txt", "two\n")
+
+    result = repo_diff(repo, base_ref=base, paths=["sample.txt"])
+
+    assert result["base_ref"] == base
+    assert "+two" in result["diff"]
+    assert "other.txt" not in result["diff"]
+
+
 def test_resolve_head_committed_and_unborn(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path / "repo")
     assert resolve_head(repo) is None

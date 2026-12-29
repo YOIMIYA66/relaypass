@@ -178,7 +178,9 @@ def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _decision_dict(row: sqlite3.Row) -> dict[str, Any]:
-    return _row_dict(row, {"options_json": "options", "must_preserve_json": "must_preserve"})
+    out = _row_dict(row, {"options_json": "options", "must_preserve_json": "must_preserve"})
+    out.pop("idempotency_payload_json", None)
+    return out
 
 
 def _review_dict(row: sqlite3.Row) -> dict[str, Any]:

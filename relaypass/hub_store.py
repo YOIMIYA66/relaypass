@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, Callable
 
 from . import hub_decisions
 from .core import RelayError, extract_blocking_findings, utc_now
@@ -168,6 +168,8 @@ class HubStore(ArtifactStore):
             conn.execute("ALTER TABLE decisions ADD COLUMN idempotency_key TEXT")
         if "message_id" not in columns:
             conn.execute("ALTER TABLE decisions ADD COLUMN message_id TEXT")
+        if "idempotency_payload_json" not in columns:
+            conn.execute("ALTER TABLE decisions ADD COLUMN idempotency_payload_json TEXT")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_thread_idempotency "
             "ON decisions(thread_id, idempotency_key) WHERE idempotency_key IS NOT NULL")
@@ -352,14 +354,20 @@ class HubStore(ArtifactStore):
                         message_body: str | None = None, message_sender: str | None = None,
                         message_role: str = "reviewer", message_kind: str = "review",
                         artifact_refs: list[str] | None = None, idempotency_key: str | None = None,
-                        cancel_decision_ids: list[str] | None = None) -> dict[str, Any]:
+                        cancel_decision_ids: list[str] | None = None,
+                        pre_resolve_check: Callable[[sqlite3.Connection, sqlite3.Row], None] | None = None,
+                        ) -> dict[str, Any]:
         with self._connect(write=True) as conn:
             return hub_decisions.submit_decision(
                 conn, decision_id, decision=decision, decided_by=decided_by, rationale=rationale,
                 must_preserve=must_preserve, next_state=next_state, message_body=message_body,
                 message_sender=message_sender, message_role=message_role, message_kind=message_kind,
                 artifact_refs=artifact_refs, idempotency_key=idempotency_key,
-                cancel_decision_ids=cancel_decision_ids)
+                cancel_decision_ids=cancel_decision_ids, pre_resolve_check=pre_resolve_check)
+
+    def latest_resolved_decision(self, thread_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            return hub_decisions.latest_resolved_decision(conn, thread_id)
 
     def get_decision(self, decision_id: str) -> dict[str, Any]:
         decision_id = self.validate_id(decision_id, "decision_id")

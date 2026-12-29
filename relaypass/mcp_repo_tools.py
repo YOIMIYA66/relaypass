@@ -206,6 +206,13 @@ def resolve_head(cwd: Path) -> str | None:
     return sha if result.returncode == 0 and sha else None
 
 
+def _resolve_commit(root: Path, ref: str, label: str) -> str:
+    result = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
+    return result.stdout.strip()
+
+
 def _safe_paths(root: Path, paths: list[str]) -> list[str]:
     if not isinstance(paths, list):
         raise RelayError("invalid_args", "paths must be a list of repository-relative strings")
@@ -246,12 +253,18 @@ def repo_diff(
     args = ["diff", "--no-ext-diff", "--no-textconv"]
     if staged:
         args.append("--cached")
-    if base_ref:
-        args.append(base_ref)
-    if head_ref:
-        args.append(head_ref)
+    if head_ref is not None:
+        if base_ref is None:
+            raise RelayError("invalid_args", "head_ref requires base_ref")
+        resolved_base = _resolve_commit(root, base_ref, "base_ref")
+        resolved_head = _resolve_commit(root, head_ref, "head_ref")
+        args.extend([resolved_base, resolved_head, "--"])
+    elif base_ref:
+        args.extend([base_ref, "--"])
+    else:
+        args.append("--")
     if safe_paths:
-        args.extend(["--", *safe_paths])
+        args.extend(safe_paths)
     result = _git(root, "--literal-pathspecs", *args)
     if result.returncode != 0:
         raise RelayError("git_diff_failed", f"git diff failed: {result.stderr.strip()}")

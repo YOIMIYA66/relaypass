@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, Callable
 
 from .core import RelayError, utc_now
 from .hub_threads import (
@@ -14,6 +14,7 @@ from .hub_threads import (
     _dumps,
     _insert,
     _list_field,
+    _loads,
     _merge_unique,
     _message_dict,
     _new_id,
@@ -196,35 +197,60 @@ def _write_message(conn: sqlite3.Connection, thread_id: str, params: dict[str, A
     return msg_id
 
 
-def _replay_matches(conn: sqlite3.Connection, row: sqlite3.Row, params: dict[str, Any]) -> bool:
-    if row["decision"] != params["decision"] or row["decided_by"] != params["decided_by"]:
-        return False
-    if (row["rationale"] or "") != params["rationale"]:
-        return False
-    existing_preserve = _list_field(row, "must_preserve_json")
-    if any(item not in existing_preserve for item in params["new_preserve"]):
-        return False
+def _canonical_submit_payload(params: dict[str, Any]) -> dict[str, Any]:
+    has_msg = params["message_body"] is not None
+    return {
+        "decision": params["decision"],
+        "decided_by": params["decided_by"],
+        "rationale": params["rationale"],
+        "must_preserve": list(dict.fromkeys(params["new_preserve"])),
+        "next_state": params["next_state"],
+        "message_body": params["message_body"],
+        "message_sender": params["sender"] if has_msg else None,
+        "message_role": params["message_role"] if has_msg else None,
+        "message_kind": params["message_kind"] if has_msg else None,
+        "artifact_refs": list(params["refs"]),
+        "cancel_decision_ids": list(params["cancel_ids"]),
+    }
+
+
+def _load_replay_payload(row: sqlite3.Row) -> dict[str, Any]:
+    raw = row["idempotency_payload_json"]
+    if not isinstance(raw, str):
+        raise RelayError("idempotency_conflict", "Idempotency key reused with different payload")
+    try:
+        payload = _loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise RelayError("idempotency_conflict", "Idempotency key reused with different payload") from exc
+    if not isinstance(payload, dict):
+        raise RelayError("idempotency_conflict", "Idempotency key reused with different payload")
+    return payload
+
+
+def _replay_message_matches(conn: sqlite3.Connection, row: sqlite3.Row, params: dict[str, Any]) -> bool:
     msg_id = row["message_id"]
     body = params["message_body"]
-    if body is not None:
-        if msg_id is None:
-            return False
-        mrow = conn.execute("SELECT * FROM messages WHERE message_id=?", (msg_id,)).fetchone()
-        if mrow is None:
-            return False
-        expected = (params["sender"], params["message_role"], params["message_kind"], body, params["refs"])
-        actual = (mrow["sender"], mrow["role"], mrow["kind"], mrow["body"],
-                  _list_field(mrow, "artifact_refs_json"))
-        if actual != expected:
-            return False
-    elif msg_id is not None:
+    if body is None:
+        return msg_id is None
+    if msg_id is None:
         return False
-    thread_id = row["thread_id"]
-    for cid in params["cancel_ids"]:
-        crow = conn.execute("SELECT thread_id, status FROM decisions WHERE decision_id=?", (cid,)).fetchone()
-        if crow is None or crow["thread_id"] != thread_id or crow["status"] != "cancelled":
-            return False
-    return True
+    mrow = conn.execute("SELECT * FROM messages WHERE message_id=?", (msg_id,)).fetchone()
+    if mrow is None:
+        return False
+    expected = (params["sender"], params["message_role"], params["message_kind"], body, params["refs"])
+    actual = (mrow["sender"], mrow["role"], mrow["kind"], mrow["body"],
+              _list_field(mrow, "artifact_refs_json"))
+    return actual == expected
+
+
+def latest_resolved_decision(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any] | None:
+    thread_id = _validate_id(thread_id, "thread_id")
+    row = conn.execute(
+        "SELECT * FROM decisions WHERE thread_id=? AND status='resolved' "
+        "ORDER BY COALESCE(resolved_at, '') DESC, decision_id DESC LIMIT 1",
+        (thread_id,),
+    ).fetchone()
+    return _decision_dict(row) if row is not None else None
 
 
 def _decision_result(
@@ -268,6 +294,7 @@ def submit_decision(
     artifact_refs: list[str] | None = None,
     idempotency_key: str | None = None,
     cancel_decision_ids: list[str] | None = None,
+    pre_resolve_check: Callable[[sqlite3.Connection, sqlite3.Row], None] | None = None,
 ) -> dict[str, Any]:
     params = _submit_params(
         decision_id, decision=decision, decided_by=decided_by, rationale=rationale,
@@ -284,9 +311,11 @@ def submit_decision(
         key = params["idempotency_key"]
         if key is None or row["status"] != "resolved" or row["idempotency_key"] != key:
             raise RelayError("decision_not_pending", f"Decision {decision_id!r} is {row['status']}")
-        if not _replay_matches(conn, row, params):
+        saved_payload = _load_replay_payload(row)
+        if saved_payload != _canonical_submit_payload(params) or not _replay_message_matches(conn, row, params):
             raise RelayError("idempotency_conflict", "Idempotency key reused with different payload")
-        return _decision_result(conn, decision_id, thread_id, cancel_ids=params["cancel_ids"],
+        return _decision_result(conn, decision_id, thread_id,
+                                cancel_ids=saved_payload["cancel_decision_ids"],
                                 message_id=row["message_id"], deduplicated=True)
     now = utc_now()
     if params["idempotency_key"] is not None:
@@ -303,6 +332,8 @@ def submit_decision(
             raise RelayError("invalid_args", f"Decision {cid!r} belongs to another thread")
         if crow["status"] != "pending":
             raise RelayError("decision_not_pending", f"Decision {cid!r} is {crow['status']}")
+    if pre_resolve_check is not None:
+        pre_resolve_check(conn, row)
     msg_id: str | None = None
     if params["message_body"] is not None:
         msg_id = _write_message(conn, thread_id, params, now)
@@ -310,10 +341,12 @@ def submit_decision(
         _cancel_row(conn, cid, decided_by=params["decided_by"],
                     rationale=f"Superseded by {decision_id}", now=now)
     merged_dec = _merge_unique(_list_field(row, "must_preserve_json"), params["new_preserve"])
+    payload_json = _dumps(_canonical_submit_payload(params)) if params["idempotency_key"] is not None else None
     _update(conn, "decisions", "decision_id", decision_id, {
         "status": "resolved", "decision": params["decision"], "rationale": params["rationale"],
         "must_preserve_json": _dumps(merged_dec), "decided_by": params["decided_by"],
         "resolved_at": now, "idempotency_key": params["idempotency_key"], "message_id": msg_id,
+        "idempotency_payload_json": payload_json,
     })
     trow = conn.execute("SELECT * FROM threads WHERE thread_id=?", (thread_id,)).fetchone()
     if trow is not None:

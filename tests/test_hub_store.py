@@ -907,6 +907,162 @@ def test_submit_decision_idempotent_replay_and_conflict(tmp_path: Path):
     assert store.get_decision(other["decision_id"])["status"] == "pending"
 
 
+def test_submit_decision_idempotent_replay_rejects_payload_drift(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    current = store.request_decision(tid, question="Ship?", requested_by="a", decision_id="dec-current")
+    doomed = store.request_decision(tid, question="B?", requested_by="a", decision_id="dec-b")
+    independent = store.request_decision(tid, question="C?", requested_by="a", decision_id="dec-c")
+    store.cancel_decision(independent["decision_id"], cancelled_by="human", reason="independent")
+
+    kwargs = dict(
+        decision="revise", decided_by="human", rationale="needs work", must_preserve=["compat"],
+        next_state="needs_revision", message_body="Please revise", message_sender="reviewer-1",
+        message_role="reviewer", message_kind="review", artifact_refs=["a.txt"],
+        idempotency_key="submit-1", cancel_decision_ids=[doomed["decision_id"]],
+    )
+    first = store.submit_decision(current["decision_id"], **kwargs)
+    assert first["cancelled_decision_ids"] == ["dec-b"]
+    assert first["thread_state"] == "needs_revision"
+
+    for change in (
+        {"cancel_decision_ids": [independent["decision_id"]]},
+        {"cancel_decision_ids": []},
+        {"must_preserve": []},
+        {"next_state": "closed"},
+    ):
+        with pytest.raises(RelayError) as exc:
+            store.submit_decision(current["decision_id"], **{**kwargs, **change})
+        assert exc.value.code == "idempotency_conflict"
+
+    replay = store.submit_decision(current["decision_id"], **kwargs)
+    assert replay["deduplicated"] is True
+    assert replay["writeback_verified"] is True
+    assert replay["cancelled_decision_ids"] == ["dec-b"]
+    assert store.get_decision(independent["decision_id"])["status"] == "cancelled"
+    assert store.get_thread(tid)["state"] == "needs_revision"
+    assert store.get_thread(tid)["messages_count"] == 1
+
+
+def test_submit_decision_thread_update_failure_rolls_back_all_writes(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    current = store.request_decision(tid, question="Current?", requested_by="a", decision_id="dec-current")
+    obsolete = store.request_decision(tid, question="Old?", requested_by="a", decision_id="dec-obsolete")
+    raw = sqlite3.connect(store.db_path)
+    try:
+        raw.execute(
+            "CREATE TRIGGER fail_thread_update BEFORE UPDATE ON threads "
+            "BEGIN SELECT RAISE(ABORT, 'boom'); END"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.submit_decision(
+            current["decision_id"], decision="ship", decided_by="human",
+            message_body="never persisted", idempotency_key="rollback-2",
+            cancel_decision_ids=[obsolete["decision_id"]],
+        )
+    assert store.get_decision(current["decision_id"])["status"] == "pending"
+    assert store.get_decision(obsolete["decision_id"])["status"] == "pending"
+    thread = store.get_thread(tid)
+    assert thread["messages_count"] == 0
+    assert thread["state"] == "waiting_decision"
+
+
+def test_request_decision_duplicate_id_rolls_back_supersede(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    store.request_decision(tid, question="Existing?", requested_by="a", decision_id="dec-dup")
+    old = store.request_decision(tid, question="Old?", requested_by="a", decision_id="dec-old")
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Duplicate?", requested_by="a", decision_id="dec-dup",
+            supersede_decision_ids=[old["decision_id"]],
+        )
+    assert exc.value.code == "decision_exists"
+    assert store.get_decision(old["decision_id"])["status"] == "pending"
+
+
+def test_submit_decision_pre_resolve_check_runs_only_on_fresh_resolution(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    current = store.request_decision(tid, question="Q?", requested_by="a", decision_id="dec-current")
+    obsolete = store.request_decision(tid, question="Old?", requested_by="a", decision_id="dec-old")
+    calls: list[str] = []
+
+    def reject(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+        calls.append(str(row["decision_id"]))
+        raise RelayError("head_mismatch", "stale")
+
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(
+            current["decision_id"], decision="ship", decided_by="human",
+            message_body="blocked", idempotency_key="check-1",
+            cancel_decision_ids=[obsolete["decision_id"]], pre_resolve_check=reject,
+        )
+    assert exc.value.code == "head_mismatch"
+    assert calls == ["dec-current"]
+    assert store.get_decision(current["decision_id"])["status"] == "pending"
+    assert store.get_decision(obsolete["decision_id"])["status"] == "pending"
+    assert store.get_thread(tid)["messages_count"] == 0
+
+    store.submit_decision(
+        current["decision_id"], decision="ship", decided_by="human",
+        idempotency_key="check-1", pre_resolve_check=lambda conn, row: calls.append("fresh"),
+    )
+    calls.clear()
+    replay = store.submit_decision(
+        current["decision_id"], decision="ship", decided_by="human",
+        idempotency_key="check-1", pre_resolve_check=reject,
+    )
+    assert replay["deduplicated"] is True
+    assert calls == []
+
+
+def test_latest_resolved_decision_orders_by_resolved_at_across_full_thread(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    raw = sqlite3.connect(store.db_path)
+    try:
+        for index in range(51):
+            decision_id = f"dec-{index:03d}"
+            resolved_at = (
+                "2099-01-02T00:00:00+00:00" if index == 0 else "2099-01-01T00:00:00+00:00"
+            )
+            raw.execute(
+                "INSERT INTO decisions (decision_id, thread_id, job_id, status, question, options_json, "
+                "context_packet, diff_excerpt, requested_by, decision, rationale, must_preserve_json, "
+                "decided_by, created_at, resolved_at) VALUES (?, ?, NULL, 'resolved', 'Q?', '[]', '', '', "
+                "'a', 'yes', '', '[]', 'human', ?, ?)",
+                (decision_id, tid, f"2026-01-01T00:00:{index:02d}+00:00", resolved_at),
+            )
+        raw.commit()
+    finally:
+        raw.close()
+
+    latest = store.latest_resolved_decision(tid)
+    assert latest is not None
+    assert latest["decision_id"] == "dec-000"
+    assert "idempotency_payload_json" not in latest
+
+    raw = sqlite3.connect(store.db_path)
+    try:
+        raw.execute(
+            "UPDATE decisions SET resolved_at='2099-01-03T00:00:00+00:00' "
+            "WHERE decision_id IN ('dec-010', 'dec-020')"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    tied = store.latest_resolved_decision(tid)
+    assert tied is not None
+    assert tied["decision_id"] == "dec-020"
+    assert store.latest_resolved_decision("thr-missing") is None
+
+
 def test_schema_migration_adds_decision_idempotency_columns(tmp_path: Path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -945,12 +1101,13 @@ def test_schema_migration_adds_decision_idempotency_columns(tmp_path: Path):
         indexes = {row[1] for row in raw.execute("PRAGMA index_list(decisions)")}
     finally:
         raw.close()
-    assert {"idempotency_key", "message_id"} <= columns
+    assert {"idempotency_key", "message_id", "idempotency_payload_json"} <= columns
     assert "idx_decisions_thread_idempotency" in indexes
     existing = store.get_decision("dec-old")
     assert existing["question"] == "Q?"
     assert existing["idempotency_key"] is None
     assert existing["message_id"] is None
+    assert "idempotency_payload_json" not in existing
 
     resolved = store.submit_decision(
         "dec-old", decision="yes", decided_by="human", message_body="Done", idempotency_key="idem-1"
@@ -959,4 +1116,7 @@ def test_schema_migration_adds_decision_idempotency_columns(tmp_path: Path):
     assert resolved["idempotency_key"] == "idem-1"
     assert resolved["message_id"]
     assert resolved["thread_state"] == "planning"
-    assert HubStore(state_dir).get_decision("dec-old")["idempotency_key"] == "idem-1"
+    reopened = HubStore(state_dir)
+    assert reopened.get_decision("dec-old")["idempotency_key"] == "idem-1"
+    assert "idempotency_payload_json" not in reopened.get_decision("dec-old")
+    assert all("idempotency_payload_json" not in d for d in reopened.list_decisions(thread_id="thr-old"))
