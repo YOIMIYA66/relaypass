@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -80,6 +82,16 @@ def test_build_hub_tool_specs_structure_and_exports() -> None:
     decisions_props = spec_map["relaypass_decisions"][2]
     assert decisions_props["status"][2]["enum"] == ["cancelled", "pending", "resolved"]
     assert decisions_props["limit"][2] == {"default": 50, "minimum": 1, "maximum": 200}
+    request_props = spec_map["relaypass_request_decision"][2]
+    assert request_props["supersede_decision_ids"][0] == "array"
+    submit_props = spec_map["relaypass_submit_decision"][2]
+    assert submit_props["message_role"][2] == {"enum": sorted(MESSAGE_ROLES), "default": "reviewer"}
+    assert submit_props["message_kind"][2] == {"enum": sorted(MESSAGE_KINDS), "default": "review"}
+    for prop_name in (
+        "message_body", "message_sender", "artifact_refs", "idempotency_key",
+        "cancel_decision_ids", "expected_head", "cwd",
+    ):
+        assert prop_name in submit_props
     reserve_props = spec_map["relaypass_reserve_files"][2]
     assert reserve_props["ttl_seconds"][2] == {"default": 1800, "minimum": 1, "maximum": 86400}
 
@@ -405,4 +417,323 @@ def test_thread_get_include_details_attaches_decisions_and_reviews(tmp_path: Pat
     assert "reviews" not in compact
     assert "messages_count" not in compact
     assert "pending_decisions" not in compact
+    assert "decision_summary" not in compact
     assert compact["exec_state"] == "changes_requested"
+
+
+# ---------------------------------------------------------------------------
+# Atomic decision writeback, expected_head, supersede & decision summary
+# ---------------------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8"
+    )
+
+
+def _init_repo(repo: Path) -> Path:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+    return repo
+
+
+def _commit_file(repo: Path, name: str, text: str, message: str = "commit") -> str:
+    (repo / name).write_text(text, encoding="utf-8", newline="\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_submit_decision_atomic_writeback_and_idempotent_retry(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Writeback"})["thread_id"]
+    current = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship the change?",
+        "auto_context": False,
+        "decision_id": "dec-current",
+    })
+    obsolete = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Old ticket?",
+        "auto_context": False,
+        "decision_id": "dec-obsolete",
+    })
+    submit_args: dict[str, Any] = {
+        "decision_id": current["decision_id"],
+        "decision": "ship",
+        "decided_by": "human",
+        "rationale": "ready",
+        "must_preserve": ["compat"],
+        "next_state": "planning",
+        "message_body": "Approved with evidence",
+        "message_role": "reviewer",
+        "message_kind": "review",
+        "artifact_refs": ["reports/verify.txt"],
+        "idempotency_key": "submit-1",
+        "cancel_decision_ids": [obsolete["decision_id"]],
+    }
+    result = _call(store, "relaypass_submit_decision", submit_args)
+    assert result["status"] == "resolved"
+    assert result["decision"] == "ship"
+    assert result["must_preserve"] == ["compat"]
+    assert result["thread_state"] == "planning"
+    assert result["remaining_pending_decisions"] == 0
+    assert result["cancelled_decision_ids"] == [obsolete["decision_id"]]
+    assert result["writeback_verified"] is True
+    assert result["deduplicated"] is False
+    assert result["verified_head"] is None
+    message = result["message"]
+    assert message["message_id"] == result["message_id"]
+    assert message["thread_id"] == thread_id
+    assert message["sender"] == "human"
+    assert message["role"] == "reviewer"
+    assert message["kind"] == "review"
+    assert message["body"] == "Approved with evidence"
+    assert message["artifact_refs"] == ["reports/verify.txt"]
+    assert hub.get_decision(obsolete["decision_id"])["status"] == "cancelled"
+    inbox = _call(store, "relaypass_inbox", {"thread_id": thread_id})
+    assert [item["message_id"] for item in inbox["messages"]] == [result["message_id"]]
+    thread = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert thread["state"] == "planning"
+    assert thread["must_preserve"] == ["compat"]
+    assert thread["messages_count"] == 1
+
+    retried = _call(store, "relaypass_submit_decision", submit_args)
+    assert retried["deduplicated"] is True
+    assert retried["message_id"] == result["message_id"]
+    assert retried["writeback_verified"] is True
+    assert len(_call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]) == 1
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {**submit_args, "decision": "different"})
+    assert exc.value.code == "idempotency_conflict"
+
+
+def test_request_decision_supersede_decision_ids_via_mcp(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Supersede"})["thread_id"]
+    old = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Old question?",
+        "auto_context": False,
+        "decision_id": "dec-old",
+    })
+    replacement = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "New question?",
+        "auto_context": False,
+        "decision_id": "dec-new",
+        "supersede_decision_ids": [old["decision_id"]],
+    })
+    assert replacement["status"] == "pending"
+    assert replacement["superseded_decision_ids"] == [old["decision_id"]]
+    cancelled = _hub(store).get_decision(old["decision_id"])
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["rationale"] == "Superseded by dec-new"
+    assert _call(store, "relaypass_thread_get", {"thread_id": thread_id})["state"] == "waiting_decision"
+
+
+def test_submit_decision_expected_head_matches_full_and_prefix(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "repo")
+    head = _commit_file(repo, "f.txt", "one\n")
+
+    thread_with_cwd = _call(store, "relaypass_thread_create", {
+        "title": "Head full",
+        "cwd": str(repo),
+    })["thread_id"]
+    first = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_with_cwd,
+        "question": "Full head?",
+        "auto_context": False,
+        "decision_id": "dec-full",
+    })
+    resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": first["decision_id"],
+        "decision": "go",
+        "expected_head": head,
+    })
+    assert resolved["status"] == "resolved"
+    assert resolved["verified_head"] == head
+
+    thread_no_cwd = _call(store, "relaypass_thread_create", {"title": "Head prefix"})["thread_id"]
+    second = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_no_cwd,
+        "question": "Prefix head?",
+        "auto_context": False,
+        "decision_id": "dec-prefix",
+    })
+    prefix_resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": second["decision_id"],
+        "decision": "go",
+        "expected_head": head[:7].upper(),
+        "cwd": str(repo),
+    })
+    assert prefix_resolved["status"] == "resolved"
+    assert prefix_resolved["verified_head"] == head
+
+    no_cwd_decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_no_cwd,
+        "question": "Missing cwd?",
+        "auto_context": False,
+        "decision_id": "dec-nocwd",
+    })
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": no_cwd_decision["decision_id"],
+            "decision": "go",
+            "expected_head": head,
+        })
+    assert exc.value.code == "invalid_args"
+    assert hub.get_decision(no_cwd_decision["decision_id"])["status"] == "pending"
+
+
+@pytest.mark.parametrize("bad_head", ["zzzzzzz", "abc123", "a" * 41, "deadbee!"])
+def test_submit_decision_expected_head_rejects_invalid_format(tmp_path: Path, bad_head: str) -> None:
+    store = _job_store(tmp_path)
+    repo = _init_repo(tmp_path / "repo")
+    _commit_file(repo, "f.txt", "one\n")
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Bad head", "cwd": str(repo)})["thread_id"]
+    decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Bad head?",
+        "auto_context": False,
+        "decision_id": "dec-bad-head",
+    })
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": decision["decision_id"],
+            "decision": "go",
+            "expected_head": bad_head,
+        })
+    assert exc.value.code == "invalid_args"
+    assert exc.value.message == "expected_head must be a 7-40 character hex git commit SHA"
+    assert _hub(store).get_decision(decision["decision_id"])["status"] == "pending"
+
+
+def test_submit_decision_expected_head_mismatch_fails_closed_without_writes(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "repo")
+    stale_head = _commit_file(repo, "f.txt", "one\n")
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Drift", "cwd": str(repo)})["thread_id"]
+    current = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship?",
+        "auto_context": False,
+        "decision_id": "dec-drift",
+    })
+    obsolete = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Obsolete?",
+        "auto_context": False,
+        "decision_id": "dec-drift-old",
+    })
+    new_head = _commit_file(repo, "f.txt", "two\n", "advance")
+    assert new_head != stale_head
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": current["decision_id"],
+            "decision": "ship",
+            "expected_head": stale_head,
+            "message_body": "must not persist",
+            "idempotency_key": "drift-key",
+            "cancel_decision_ids": [obsolete["decision_id"]],
+        })
+    assert exc.value.code == "head_mismatch"
+    assert exc.value.message == f"HEAD mismatch: expected {stale_head}, actual {new_head}"
+    assert hub.get_decision(current["decision_id"])["status"] == "pending"
+    assert hub.get_decision(obsolete["decision_id"])["status"] == "pending"
+    assert _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"] == []
+    thread = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert thread["state"] == "waiting_decision"
+    assert thread["messages_count"] == 0
+
+
+def test_submit_decision_expected_head_idempotent_retry_after_head_advances(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    repo = _init_repo(tmp_path / "repo")
+    head = _commit_file(repo, "f.txt", "one\n")
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Retry", "cwd": str(repo)})["thread_id"]
+    decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship?",
+        "auto_context": False,
+        "decision_id": "dec-retry",
+    })
+    submit_args: dict[str, Any] = {
+        "decision_id": decision["decision_id"],
+        "decision": "ship",
+        "expected_head": head,
+        "message_body": "approved",
+        "idempotency_key": "retry-key",
+    }
+    first = _call(store, "relaypass_submit_decision", submit_args)
+    assert first["status"] == "resolved"
+    assert first["deduplicated"] is False
+    assert first["verified_head"] == head
+    assert _commit_file(repo, "f.txt", "two\n", "advance") != head
+
+    retried = _call(store, "relaypass_submit_decision", submit_args)
+    assert retried["deduplicated"] is True
+    assert retried["verified_head"] is None
+    assert retried["message_id"] == first["message_id"]
+    assert len(_call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]) == 1
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {**submit_args, "decision": "other"})
+    assert exc.value.code == "idempotency_conflict"
+
+
+def test_thread_get_decision_summary_distinguishes_resolved_from_pending(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Summary"})["thread_id"]
+    older_pending = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Still open?",
+        "auto_context": False,
+        "decision_id": "dec-a-pending",
+    })
+    resolved = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship?",
+        "auto_context": False,
+        "decision_id": "dec-b-resolved",
+    })
+    submitted = _call(store, "relaypass_submit_decision", {
+        "decision_id": resolved["decision_id"],
+        "decision": "ship",
+        "decided_by": "human",
+        "rationale": "verified",
+        "message_body": "Verdict: ship",
+        "idempotency_key": "summary-key",
+    })
+    detail = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert detail["state"] == "waiting_decision"
+    assert detail["pending_decisions"] == 1
+    summary = detail["decision_summary"]
+    assert summary["thread_state"] == "waiting_decision"
+    assert summary["pending_count"] == 1
+    assert summary["pending_decision_ids"] == [older_pending["decision_id"]]
+    assert summary["latest_decision"]["decision_id"] == resolved["decision_id"]
+    assert summary["latest_decision"]["message_id"] == submitted["message_id"]
+    assert summary["latest_resolved_decision"] == {
+        "decision_id": resolved["decision_id"],
+        "status": "resolved",
+        "decision": "ship",
+        "decided_by": "human",
+        "resolved_at": submitted["resolved_at"],
+        "message_id": submitted["message_id"],
+    }
+
+    compact = _call(store, "relaypass_thread_get", {"thread_id": thread_id, "include_details": False})
+    assert "decision_summary" not in compact
