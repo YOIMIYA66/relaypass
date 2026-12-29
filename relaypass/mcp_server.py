@@ -240,6 +240,7 @@ class RelaypassMcpServer:
                 payload = dispatch_tool_call(
                     self.store, name, arguments, on_event=on_event, async_manager=self.async_manager,
                     flow_cache=flow_cache,
+                    allowed_roots=self.policy.allowed_roots if self.policy is not None else (),
                 )
         except RelayError as exc:
             _notify_progress(notify, token, 100, f"Failed {name}")

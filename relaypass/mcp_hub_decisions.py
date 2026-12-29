@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from .core import RelayError
 from .hub_review import build_decision_context_packet
 from .hub_store import COLLAB_STATES, DECISION_STATES, MESSAGE_KINDS, MESSAGE_ROLES, HubStore
 from .hub_workbench import build_handoff_prompt
+from .mcp_policy import canonicalize_under_roots
 from .mcp_repo_tools import resolve_head
 from .store import JobStore
 
@@ -34,7 +36,9 @@ def _hub(store: JobStore) -> HubStore:
     return HubStore(store.root)
 
 
-def _request_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _request_decision(
+    store: JobStore, args: dict[str, Any], *, allowed_roots: tuple[Path, ...] = ()
+) -> dict[str, Any]:
     hub = _hub(store)
     thread_id = args["thread_id"]
     thread = hub.get_thread(thread_id, include_details=False)
@@ -44,10 +48,14 @@ def _request_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     diff_excerpt = _arg(args, "diff_excerpt", "")
     auto_context = _arg(args, "auto_context", True)
     if auto_context and (not context_packet or not diff_excerpt) and (resolved_job_id or resolved_cwd):
+        cwd_path: Path | None = Path(resolved_cwd) if resolved_cwd else None
+        if resolved_cwd and allowed_roots:
+            label = "cwd" if args.get("cwd") else "thread cwd"
+            cwd_path = canonicalize_under_roots(resolved_cwd, allowed_roots, label=label)
         packet = build_decision_context_packet(
             store,
             job_id=resolved_job_id or None,
-            cwd=Path(resolved_cwd) if resolved_cwd else None,
+            cwd=cwd_path,
             extra_context=context_packet,
         )
         if not context_packet:
@@ -69,27 +77,43 @@ def _request_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     return {**decision, "handoff_prompt": prompt}
 
 
-def _submit_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
+def _submit_decision(
+    store: JobStore, args: dict[str, Any], *, allowed_roots: tuple[Path, ...] = ()
+) -> dict[str, Any]:
     hub = _hub(store)
     verified_head: str | None = None
     expected_head = args.get("expected_head")
+    if expected_head is not None and (
+        not isinstance(expected_head, str) or not _EXPECTED_HEAD_RE.fullmatch(expected_head)
+    ):
+        raise RelayError("invalid_args", "expected_head must be a 7-40 character hex git commit SHA")
+    pre_resolve_check: Callable[[sqlite3.Connection, sqlite3.Row], None] | None = None
     if expected_head is not None:
-        if not isinstance(expected_head, str) or not _EXPECTED_HEAD_RE.fullmatch(expected_head):
-            raise RelayError("invalid_args", "expected_head must be a 7-40 character hex git commit SHA")
-        existing = hub.get_decision(args["decision_id"])
-        if existing["status"] == "pending":
-            target_cwd = args.get("cwd") or hub.get_thread(
-                existing["thread_id"], include_details=False
-            ).get("cwd")
-            if not target_cwd:
+        def _check_expected_head(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+            nonlocal verified_head
+            raw_cwd = args.get("cwd")
+            label = "cwd"
+            if not raw_cwd:
+                trow = conn.execute(
+                    "SELECT cwd FROM threads WHERE thread_id=?", (row["thread_id"],)
+                ).fetchone()
+                raw_cwd = trow["cwd"] if trow is not None else None
+                label = "thread cwd"
+            if not raw_cwd:
                 raise RelayError("invalid_args", "expected_head requires cwd on the call or owning thread")
-            actual_head = resolve_head(Path(target_cwd).expanduser())
+            if allowed_roots:
+                target_dir = canonicalize_under_roots(raw_cwd, allowed_roots, label=label)
+            else:
+                target_dir = Path(raw_cwd).expanduser()
+            actual_head = resolve_head(target_dir)
             if actual_head is None or not actual_head.lower().startswith(expected_head.lower()):
                 raise RelayError(
                     "head_mismatch",
                     f"HEAD mismatch: expected {expected_head}, actual {actual_head or 'none'}",
                 )
             verified_head = actual_head
+
+        pre_resolve_check = _check_expected_head
     result = hub.submit_decision(
         args["decision_id"],
         decision=args["decision"],
@@ -104,6 +128,7 @@ def _submit_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         artifact_refs=args.get("artifact_refs"),
         idempotency_key=args.get("idempotency_key"),
         cancel_decision_ids=args.get("cancel_decision_ids"),
+        pre_resolve_check=pre_resolve_check,
     )
     result["verified_head"] = verified_head
     return result
@@ -136,18 +161,15 @@ def _decision_brief(item: dict[str, Any]) -> dict[str, Any]:
 def build_decision_summary(hub: HubStore, thread: dict[str, Any]) -> dict[str, Any]:
     thread_id = thread["thread_id"]
     pending = hub.list_decisions(thread_id=thread_id, status="pending", limit=50)
+    pending_count = int(thread.get("pending_decisions", len(pending)))
     decisions = thread.get("decisions") or []
     latest = decisions[0] if decisions else None
-    resolved = hub.list_decisions(thread_id=thread_id, status="resolved", limit=50)
-    latest_resolved = max(
-        resolved,
-        key=lambda item: (item.get("resolved_at") or "", item["decision_id"]),
-        default=None,
-    )
+    latest_resolved = hub.latest_resolved_decision(thread_id)
     return {
         "thread_state": thread["state"],
-        "pending_count": int(thread.get("pending_decisions", 0)),
+        "pending_count": pending_count,
         "pending_decision_ids": [item["decision_id"] for item in pending],
+        "pending_decision_ids_truncated": pending_count > len(pending),
         "latest_decision": _decision_brief(latest) if latest else None,
         "latest_resolved_decision": _decision_brief(latest_resolved) if latest_resolved else None,
     }

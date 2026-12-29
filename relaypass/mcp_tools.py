@@ -43,6 +43,7 @@ _STREAMING_TOOLS = frozenset({
     "relaypass_start", "relaypass_reply", "relaypass_review", "relaypass_cycle", "relaypass_flow_run",
 })
 _ASYNC_TOOLS = frozenset({"relaypass_dispatch", "relaypass_poll", "relaypass_wait"})
+_ALLOWED_ROOTS_TOOLS = frozenset({"relaypass_submit_decision", "relaypass_request_decision"})
 
 
 def _event_kwargs(on_event: Callable[[dict[str, Any]], None] | None) -> dict[str, Any]:
@@ -551,6 +552,7 @@ def dispatch_tool_call(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     async_manager: AsyncJobManager | None = None,
     flow_cache: FlowCache | None = None,
+    allowed_roots: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     """Execute one MCP tool call and return its JSON-serializable payload.
 
@@ -568,6 +570,8 @@ def dispatch_tool_call(
         return handler(store, validated, on_event=on_event, flow_cache=flow_cache)
     if on_event is not None and name in _STREAMING_TOOLS:
         return handler(store, validated, on_event=on_event)
+    if name in _ALLOWED_ROOTS_TOOLS:
+        return handler(store, validated, allowed_roots=allowed_roots)
     return handler(store, validated)
 
 
