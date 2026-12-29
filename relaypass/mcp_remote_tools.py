@@ -51,6 +51,7 @@ def _repo_diff(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         paths=args["paths"],
         staged=args["staged"],
         base_ref=args["base_ref"],
+        head_ref=args["head_ref"],
         max_bytes=args["max_bytes"],
         redact=args["redact"],
     )
@@ -128,12 +129,13 @@ def _context_tool_specs() -> tuple[ToolSpec, ...]:
         ),
         (
             "relaypass_repo_diff",
-            "Read a root-confined, secret-redacted, byte-capped git diff.",
+            "Read a root-confined, secret-redacted, byte-capped git diff (working tree, staged, or exact commit range).",
             {
                 "cwd": ("string", "Authorized git repository directory."),
                 "paths": ("array", "Optional repository-relative paths to scope the diff.", {"items": {"type": "string"}}),
                 "staged": ("boolean", "Inspect staged (--cached) changes instead of working tree.", {"default": False}),
-                "base_ref": ("string", "Optional git ref to diff against (cannot start with '-')."),
+                "base_ref": ("string", "Optional git ref or commit range (e.g. 'HEAD~1', 'main', 'revA..revB', 'revA...revB'; cannot start with '-')."),
+                "head_ref": ("string", "Optional second git ref to diff exactly from base_ref to head_ref (cannot be combined with staged=true or '..' range syntax)."),
                 "max_bytes": (
                     "integer",
                     "Maximum UTF-8 bytes returned.",

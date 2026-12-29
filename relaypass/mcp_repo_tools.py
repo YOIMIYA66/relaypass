@@ -190,13 +190,20 @@ def repo_status(cwd: Path, *, max_entries: int = DEFAULT_STATUS_ENTRIES) -> dict
     }
 
 
-def _validate_base_ref(base_ref: str) -> None:
-    if not isinstance(base_ref, str) or not base_ref.strip():
-        raise RelayError("invalid_args", "base_ref must be a non-empty string")
-    if base_ref.startswith("-"):
-        raise RelayError("invalid_args", "base_ref must not start with '-'")
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in base_ref):
-        raise RelayError("invalid_args", "base_ref must not contain whitespace or control characters")
+def _validate_git_ref(ref: str, label: str = "base_ref") -> None:
+    if not isinstance(ref, str) or not ref.strip():
+        raise RelayError("invalid_args", f"{label} must be a non-empty string")
+    if ref.startswith("-"):
+        raise RelayError("invalid_args", f"{label} must not start with '-'")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in ref):
+        raise RelayError("invalid_args", f"{label} must not contain whitespace or control characters")
+
+
+def resolve_head(cwd: Path) -> str | None:
+    root = _require_git_repo(cwd)
+    result = _git(root, "rev-parse", "HEAD")
+    sha = result.stdout.strip()
+    return sha if result.returncode == 0 and sha else None
 
 
 def _safe_paths(root: Path, paths: list[str]) -> list[str]:
@@ -215,13 +222,24 @@ def repo_diff(
     paths: list[str] | None = None,
     staged: bool = False,
     base_ref: str | None = None,
+    head_ref: str | None = None,
     max_bytes: int = DEFAULT_OUTPUT_BYTES,
     redact: bool = True,
 ) -> dict[str, Any]:
     """Return a byte-capped, optionally redacted git diff confined to ``cwd``."""
     _validate_cap("max_bytes", max_bytes, MAX_OUTPUT_BYTES)
     if base_ref is not None:
-        _validate_base_ref(base_ref)
+        _validate_git_ref(base_ref)
+    if head_ref is not None:
+        _validate_git_ref(head_ref, "head_ref")
+        if base_ref is None:
+            raise RelayError("invalid_args", "head_ref requires base_ref")
+        if staged:
+            raise RelayError("invalid_args", "head_ref cannot be combined with staged=True")
+        if ".." in base_ref or ".." in head_ref:
+            raise RelayError("invalid_args", "head_ref cannot be combined with range syntax ('..')")
+    elif staged and base_ref is not None and ".." in base_ref:
+        raise RelayError("invalid_args", "staged=True cannot be combined with range syntax ('..')")
     root = _require_git_repo(cwd)
     safe_paths = _safe_paths(root, paths) if paths is not None else []
 
@@ -230,6 +248,8 @@ def repo_diff(
         args.append("--cached")
     if base_ref:
         args.append(base_ref)
+    if head_ref:
+        args.append(head_ref)
     if safe_paths:
         args.extend(["--", *safe_paths])
     result = _git(root, "--literal-pathspecs", *args)
@@ -246,6 +266,7 @@ def repo_diff(
         "cwd": str(root),
         "staged": staged,
         "base_ref": base_ref,
+        "head_ref": head_ref,
         "paths": safe_paths,
         "diff": bounded,
         "total_bytes": total_bytes,

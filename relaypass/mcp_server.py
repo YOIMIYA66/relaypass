@@ -23,6 +23,18 @@ from .store import JobStore
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
+SERVER_INSTRUCTIONS = (
+    "Inspect collaboration context with relaypass_thread_get, relaypass_decisions, relaypass_inbox, and bounded "
+    "repository tools (relaypass_repo_status, relaypass_repo_diff supporting commit ranges via base_ref=\"revA..revB\" "
+    "or base_ref plus head_ref, relaypass_repo_read).\n"
+    "When the user authorizes reviewing or resolving a pending decision ticket (unless explicitly asked for read-only "
+    "review), complete the full writeback loop via relaypass_submit_decision, optionally posting the detailed review "
+    "atomically with message_body, idempotency_key, and expected_head, and confirm the returned persisted state "
+    "(decision_id, message_id, thread_state, writeback_verified).\n"
+    "Fail closed: never approve or pass when evidence is missing, HEAD drifted from the reviewed commit, or blocking "
+    "P0/P1 findings remain; never close unrelated pending decisions without explicit instruction; a code review pass "
+    "never implies execution or merge authorization."
+)
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -193,6 +205,7 @@ class RelaypassMcpServer:
                 "prompts": {"listChanged": False},
             },
             "serverInfo": {"name": self.server_name, "version": self.server_version},
+            "instructions": SERVER_INSTRUCTIONS,
         }
 
     def _call_tool(

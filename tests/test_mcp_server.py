@@ -156,7 +156,18 @@ def test_initialize_negotiates_supported_protocol_versions(requested: str):
             "prompts": {"listChanged": False},
         },
         "serverInfo": {"name": "relaypass", "version": "9.9.9"},
+        "instructions": mcp_server.SERVER_INSTRUCTIONS,
     }
+
+
+def test_server_instructions_cover_decision_writeback_and_commit_range_diffs():
+    text = mcp_server.SERVER_INSTRUCTIONS
+    assert isinstance(text, str) and text.strip()
+    assert "relaypass_submit_decision" in text
+    assert "base_ref" in text and "head_ref" in text and ".." in text
+    for token in ("relaypass_thread_get", "relaypass_decisions", "relaypass_inbox", "relaypass_repo_status",
+                  "relaypass_repo_diff", "relaypass_repo_read", "writeback_verified", "expected_head"):
+        assert token in text
 
 
 @pytest.mark.parametrize("params", [{"protocolVersion": "1999-01-01"}, {}, None])
@@ -338,6 +349,36 @@ def test_prune_defaults_to_a_live_sweep_and_honors_dry_run(tmp_path: Path):
     assert swept["dry_run"] is False
     assert swept["pruned_count"] == 1
     assert not store.job_file("job-old").exists()
+
+
+def test_repo_diff_tool_passes_head_ref_end_to_end(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    first = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (repo / "src.py").write_text("print('second')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "second"], check=True, capture_output=True)
+    second = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (repo / "src.py").write_text("print('working-tree')\n", encoding="utf-8")
+
+    server = RelaypassMcpServer(JobStore(tmp_path / "state"))
+    tools = {tool["name"]: tool for tool in mcp_tools.list_tool_definitions()}
+    assert "head_ref" in tools["relaypass_repo_diff"]["inputSchema"]["properties"]
+    result = _call(
+        server,
+        "relaypass_repo_diff",
+        {"cwd": str(repo), "base_ref": first, "head_ref": second},
+    )
+    assert result["isError"] is False
+    payload = result["structuredContent"]
+    assert payload["base_ref"] == first
+    assert payload["head_ref"] == second
+    assert "+print('second')" in payload["diff"]
+    assert "working-tree" not in payload["diff"]
 
 
 def test_start_runs_a_real_gated_job_through_the_fake_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

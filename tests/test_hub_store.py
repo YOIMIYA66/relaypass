@@ -620,3 +620,343 @@ def test_concurrent_threads_and_messages_have_no_lost_writes(tmp_path: Path):
     assert len({m["message_id"] for m in inbox["messages"]}) == workers * per_worker
     assert len(store.list_threads(limit=100)) == 1 + workers // 2
     assert store.get_thread(tid)["messages_count"] == workers * per_worker
+
+
+def test_cancel_decision_transitions_thread_and_rejects_non_pending(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    first = store.request_decision(tid, question="First?", requested_by="architect")
+    second = store.request_decision(tid, question="Second?", requested_by="architect")
+
+    cancelled = store.cancel_decision(
+        first["decision_id"], cancelled_by="human", reason="superseded", next_state="needs_revision"
+    )
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["decided_by"] == "human"
+    assert cancelled["rationale"] == "superseded"
+    assert cancelled["resolved_at"]
+    assert cancelled["thread_state"] == "waiting_decision"
+    assert cancelled["remaining_pending_decisions"] == 1
+    assert store.get_thread(tid)["state"] == "waiting_decision"
+
+    last = store.cancel_decision(second["decision_id"], next_state="needs_revision")
+    assert last["status"] == "cancelled"
+    assert last["thread_state"] == "needs_revision"
+    assert last["remaining_pending_decisions"] == 0
+    assert store.get_thread(tid)["state"] == "needs_revision"
+
+    with pytest.raises(RelayError) as exc:
+        store.cancel_decision("dec-missing")
+    assert exc.value.code == "decision_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.cancel_decision(second["decision_id"])
+    assert exc.value.code == "decision_not_pending"
+
+    tid2 = _thread_id(store, "Resolved")
+    decision = store.request_decision(tid2, question="Q", requested_by="a")
+    store.submit_decision(decision["decision_id"], decision="yes", decided_by="human")
+    with pytest.raises(RelayError) as exc:
+        store.cancel_decision(decision["decision_id"])
+    assert exc.value.code == "decision_not_pending"
+    with pytest.raises(RelayError) as exc:
+        store.cancel_decision("dec-1", reason=123)
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.cancel_decision("dec-1", next_state="bogus")
+    assert exc.value.code == "invalid_args"
+
+
+def test_request_decision_supersede_is_atomic_and_thread_scoped(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store, "A")
+    other_tid = _thread_id(store, "B")
+    old = store.request_decision(tid, question="Old?", requested_by="architect", decision_id="dec-old")
+    old2 = store.request_decision(tid, question="Old2?", requested_by="architect", decision_id="dec-old2")
+    foreign = store.request_decision(
+        other_tid, question="Foreign?", requested_by="architect", decision_id="dec-foreign"
+    )
+
+    replacement = store.request_decision(
+        tid, question="New?", requested_by="architect", decision_id="dec-new",
+        supersede_decision_ids=[old["decision_id"], old2["decision_id"], old["decision_id"]],
+    )
+    assert replacement["status"] == "pending"
+    assert replacement["superseded_decision_ids"] == ["dec-old", "dec-old2"]
+    for decision_id in ("dec-old", "dec-old2"):
+        cancelled = store.get_decision(decision_id)
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["decided_by"] == "architect"
+        assert cancelled["rationale"] == "Superseded by dec-new"
+    assert store.get_thread(tid)["state"] == "waiting_decision"
+
+    snapshot = {d["decision_id"]: d["status"] for d in store.list_decisions(thread_id=tid)}
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Cross?", requested_by="architect", decision_id="dec-cross",
+            supersede_decision_ids=[foreign["decision_id"]],
+        )
+    assert exc.value.code == "invalid_args"
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Again?", requested_by="architect", decision_id="dec-again",
+            supersede_decision_ids=[old["decision_id"]],
+        )
+    assert exc.value.code == "decision_not_pending"
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Missing?", requested_by="architect", decision_id="dec-missing-sup",
+            supersede_decision_ids=["dec-nope"],
+        )
+    assert exc.value.code == "decision_not_found"
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Self?", requested_by="architect", decision_id="dec-self",
+            supersede_decision_ids=["dec-self"],
+        )
+    assert exc.value.code == "invalid_args"
+    assert {d["decision_id"]: d["status"] for d in store.list_decisions(thread_id=tid)} == snapshot
+    assert store.get_decision(foreign["decision_id"])["status"] == "pending"
+
+
+def test_submit_decision_atomic_writeback_cancels_obsolete_and_attaches_message(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    current = store.request_decision(tid, question="Ship?", requested_by="architect", decision_id="dec-current")
+    obsolete = store.request_decision(tid, question="Old?", requested_by="architect", decision_id="dec-obsolete")
+
+    result = store.submit_decision(
+        current["decision_id"],
+        decision="ship",
+        decided_by="human",
+        rationale="ready",
+        must_preserve=["compat"],
+        next_state="planning",
+        message_body="Approved with evidence",
+        message_sender="reviewer-1",
+        message_role="reviewer",
+        message_kind="review",
+        artifact_refs=["reports/verify.txt"],
+        idempotency_key="submit-1",
+        cancel_decision_ids=[obsolete["decision_id"]],
+    )
+    assert result["status"] == "resolved"
+    assert result["decision"] == "ship"
+    assert result["decided_by"] == "human"
+    assert result["rationale"] == "ready"
+    assert result["must_preserve"] == ["compat"]
+    assert result["idempotency_key"] == "submit-1"
+    assert result["thread_state"] == "planning"
+    assert result["remaining_pending_decisions"] == 0
+    assert result["cancelled_decision_ids"] == ["dec-obsolete"]
+    assert result["deduplicated"] is False
+    assert result["writeback_verified"] is True
+    assert result["message_id"]
+    message = result["message"]
+    assert message["message_id"] == result["message_id"]
+    assert message["thread_id"] == tid
+    assert message["sender"] == "reviewer-1"
+    assert message["role"] == "reviewer"
+    assert message["kind"] == "review"
+    assert message["body"] == "Approved with evidence"
+    assert message["artifact_refs"] == ["reports/verify.txt"]
+
+    cancelled = store.get_decision(obsolete["decision_id"])
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["decided_by"] == "human"
+    assert cancelled["rationale"] == "Superseded by dec-current"
+    thread = store.get_thread(tid)
+    assert thread["state"] == "planning"
+    assert thread["must_preserve"] == ["compat"]
+    assert thread["messages_count"] == 1
+    assert [m["message_id"] for m in store.list_inbox(thread_id=tid)["messages"]] == [result["message_id"]]
+
+
+def test_submit_decision_keeps_waiting_state_when_pending_remains(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    current = store.request_decision(tid, question="Ship?", requested_by="a", decision_id="dec-current")
+    store.request_decision(tid, question="Other?", requested_by="a", decision_id="dec-other")
+    result = store.submit_decision(
+        current["decision_id"], decision="ship", decided_by="human",
+        message_body="note", next_state="planning",
+    )
+    assert result["thread_state"] == "waiting_decision"
+    assert result["remaining_pending_decisions"] == 1
+    assert result["cancelled_decision_ids"] == []
+    assert store.get_thread(tid)["state"] == "waiting_decision"
+
+
+def test_submit_decision_rolls_back_on_invalid_cancel_or_message(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store, "A")
+    other_tid = _thread_id(store, "B")
+    current = store.request_decision(tid, question="Current?", requested_by="a", decision_id="dec-current")
+    foreign = store.request_decision(other_tid, question="Foreign?", requested_by="a", decision_id="dec-foreign")
+
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(
+            current["decision_id"], decision="yes", decided_by="human",
+            message_body="should not persist", idempotency_key="rollback-1",
+            cancel_decision_ids=[foreign["decision_id"]],
+        )
+    assert exc.value.code == "invalid_args"
+    assert store.get_decision(current["decision_id"])["status"] == "pending"
+    assert store.get_thread(tid)["messages_count"] == 0
+    assert store.get_thread(tid)["state"] == "waiting_decision"
+
+    resolved = store.request_decision(tid, question="Done?", requested_by="a", decision_id="dec-done")
+    store.submit_decision(resolved["decision_id"], decision="ok", decided_by="human")
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(
+            current["decision_id"], decision="yes", decided_by="human",
+            message_body="also should not persist", cancel_decision_ids=[resolved["decision_id"]],
+        )
+    assert exc.value.code == "decision_not_pending"
+    assert store.get_decision(current["decision_id"])["status"] == "pending"
+    assert store.get_decision(resolved["decision_id"])["status"] == "resolved"
+    assert store.get_thread(tid)["messages_count"] == 0
+
+    pending = store.request_decision(tid, question="Cancel me?", requested_by="a", decision_id="dec-cancel")
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(
+            current["decision_id"], decision="yes", decided_by="human",
+            message_body="x", message_role="not-a-role", cancel_decision_ids=[pending["decision_id"]],
+        )
+    assert exc.value.code == "invalid_args"
+    assert store.get_decision(current["decision_id"])["status"] == "pending"
+    assert store.get_decision(pending["decision_id"])["status"] == "pending"
+    assert store.get_thread(tid)["messages_count"] == 0
+
+
+def test_submit_decision_message_idempotency_conflict_rolls_back(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    store.post_message(
+        tid, sender="s", role="reviewer", body="existing", kind="review", idempotency_key="shared-key"
+    )
+    decision = store.request_decision(tid, question="Q?", requested_by="a")
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(
+            decision["decision_id"], decision="yes", decided_by="human",
+            message_body="different body", idempotency_key="shared-key",
+        )
+    assert exc.value.code == "idempotency_conflict"
+    assert store.get_decision(decision["decision_id"])["status"] == "pending"
+    assert store.get_thread(tid)["messages_count"] == 1
+
+
+def test_submit_decision_reuses_matching_idempotent_message(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    posted = store.post_message(
+        tid, sender="human", role="reviewer", body="Approved", kind="review",
+        artifact_refs=["a.txt"], idempotency_key="msg-reuse",
+    )
+    decision = store.request_decision(tid, question="Q?", requested_by="a")
+    result = store.submit_decision(
+        decision["decision_id"], decision="yes", decided_by="human",
+        message_body="Approved", message_kind="review", artifact_refs=["a.txt"],
+        idempotency_key="msg-reuse",
+    )
+    assert result["message_id"] == posted["message_id"]
+    assert result["message"]["message_id"] == posted["message_id"]
+    assert store.get_thread(tid)["messages_count"] == 1
+
+
+def test_submit_decision_idempotent_replay_and_conflict(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    current = store.request_decision(tid, question="Ship?", requested_by="a", decision_id="dec-current")
+    obsolete = store.request_decision(tid, question="Old?", requested_by="a", decision_id="dec-obsolete")
+    kwargs = dict(
+        decision="ship", decided_by="human", rationale="ready", must_preserve=["compat"],
+        next_state="planning", message_body="Approved", message_sender="reviewer-1",
+        message_role="reviewer", message_kind="review", artifact_refs=["a.txt"],
+        idempotency_key="submit-1", cancel_decision_ids=[obsolete["decision_id"]],
+    )
+    first = store.submit_decision(current["decision_id"], **kwargs)
+    again = store.submit_decision(current["decision_id"], **kwargs)
+    assert first["deduplicated"] is False
+    assert again["deduplicated"] is True
+    assert again["writeback_verified"] is True
+    assert again["message_id"] == first["message_id"]
+    assert again["message"] == first["message"]
+    assert again["thread_state"] == first["thread_state"] == "planning"
+    assert again["remaining_pending_decisions"] == 0
+    assert again["cancelled_decision_ids"] == ["dec-obsolete"]
+    assert store.get_thread(tid)["messages_count"] == 1
+
+    for change in (
+        {"decision": "hold"},
+        {"rationale": "different"},
+        {"message_body": "Different"},
+        {"message_sender": "other"},
+        {"artifact_refs": []},
+        {"must_preserve": ["new-requirement"]},
+        {"cancel_decision_ids": ["dec-missing"]},
+    ):
+        with pytest.raises(RelayError) as exc:
+            store.submit_decision(current["decision_id"], **{**kwargs, **change})
+        assert exc.value.code == "idempotency_conflict"
+    assert store.get_thread(tid)["messages_count"] == 1
+
+    other = store.request_decision(tid, question="Another?", requested_by="a", decision_id="dec-another")
+    with pytest.raises(RelayError) as exc:
+        store.submit_decision(other["decision_id"], decision="x", decided_by="human", idempotency_key="submit-1")
+    assert exc.value.code == "idempotency_conflict"
+    assert store.get_decision(other["decision_id"])["status"] == "pending"
+
+
+def test_schema_migration_adds_decision_idempotency_columns(tmp_path: Path):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    db_path = state_dir / "hub.db"
+    raw = sqlite3.connect(db_path)
+    try:
+        raw.execute(
+            "CREATE TABLE threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, goal TEXT NOT NULL, "
+            "cwd TEXT, state TEXT NOT NULL, job_id TEXT, created_by TEXT NOT NULL, "
+            "must_preserve_json TEXT NOT NULL, metadata_json TEXT NOT NULL, created_at TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL)"
+        )
+        raw.execute(
+            "CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, job_id TEXT, "
+            "status TEXT NOT NULL, question TEXT NOT NULL, options_json TEXT NOT NULL, "
+            "context_packet TEXT NOT NULL, diff_excerpt TEXT NOT NULL, requested_by TEXT NOT NULL, "
+            "decision TEXT, rationale TEXT, must_preserve_json TEXT NOT NULL, decided_by TEXT, "
+            "created_at TEXT NOT NULL, resolved_at TEXT)"
+        )
+        raw.execute(
+            "INSERT INTO threads VALUES ('thr-old', 'Old', '', NULL, 'waiting_decision', NULL, 'coord', "
+            "'[]', '{}', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+        raw.execute(
+            "INSERT INTO decisions VALUES ('dec-old', 'thr-old', NULL, 'pending', 'Q?', '[]', '', '', "
+            "'arch', NULL, NULL, '[]', NULL, '2026-01-01T00:00:00+00:00', NULL)"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    store = HubStore(state_dir)
+    raw = sqlite3.connect(db_path)
+    try:
+        columns = {row[1] for row in raw.execute("PRAGMA table_info(decisions)")}
+        indexes = {row[1] for row in raw.execute("PRAGMA index_list(decisions)")}
+    finally:
+        raw.close()
+    assert {"idempotency_key", "message_id"} <= columns
+    assert "idx_decisions_thread_idempotency" in indexes
+    existing = store.get_decision("dec-old")
+    assert existing["question"] == "Q?"
+    assert existing["idempotency_key"] is None
+    assert existing["message_id"] is None
+
+    resolved = store.submit_decision(
+        "dec-old", decision="yes", decided_by="human", message_body="Done", idempotency_key="idem-1"
+    )
+    assert resolved["status"] == "resolved"
+    assert resolved["idempotency_key"] == "idem-1"
+    assert resolved["message_id"]
+    assert resolved["thread_state"] == "planning"
+    assert HubStore(state_dir).get_decision("dec-old")["idempotency_key"] == "idem-1"

@@ -208,6 +208,15 @@ def add_hub_subparsers(
     p_decisions.add_argument("--thread-id", dest="thread_id", default=None)
     p_decisions.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
 
+    p_decision_cancel = hub_sub.add_parser("decision-cancel", help="Cancel a pending decision ticket")
+    _attach(p_decision_cancel)
+    p_decision_cancel.add_argument("decision_id", help="Decision ticket ID")
+    p_decision_cancel.add_argument("--by", default="local_user", help="Who is cancelling (default: local_user)")
+    p_decision_cancel.add_argument("--reason", default="", help="Optional cancellation reason")
+    p_decision_cancel.add_argument(
+        "--next-state", choices=tuple(sorted(COLLAB_STATES)), default="planning", dest="next_state"
+    )
+
     p_snapshot = hub_sub.add_parser("snapshot", help="Build a normalized JSON or offline HTML workbench snapshot")
     _attach(p_snapshot)
     p_snapshot.add_argument("--format", choices=("json", "html"), default="json")
@@ -334,6 +343,14 @@ def run_hub_command(args: argparse.Namespace, store: JobStore) -> tuple[int, dic
             limit=getattr(args, "limit", DEFAULT_LIMIT),
         )
         return 0, {"ok": True, "decisions": items, "count": len(items)}
+    if hub_cmd == "decision-cancel":
+        cancelled = hub.cancel_decision(
+            args.decision_id,
+            cancelled_by=getattr(args, "by", "local_user"),
+            reason=getattr(args, "reason", ""),
+            next_state=getattr(args, "next_state", "planning"),
+        )
+        return 0, {"ok": True, "decision": cancelled}
     if hub_cmd == "snapshot":
         return _snapshot_command(args, store, hub)
     raise RelayError("unknown_command", f"Unsupported hub subcommand: {hub_cmd!r}")

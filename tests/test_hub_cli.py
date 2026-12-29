@@ -117,6 +117,74 @@ def test_add_hub_subparsers_parses_all_commands(tmp_path: Path) -> None:
     assert snapshot.max_diff_chars == 345
 
 
+def test_add_hub_subparsers_parses_decision_cancel() -> None:
+    parser = _parser()
+    default = parser.parse_args(["hub", "decision-cancel", "dec-1"])
+    assert (default.cmd, default.hub_cmd) == ("hub", "decision-cancel")
+    assert (default.decision_id, default.by, default.reason, default.next_state) == (
+        "dec-1", "local_user", "", "planning"
+    )
+    opts = parser.parse_args(
+        [
+            "hub", "decision-cancel", "dec-2",
+            "--by", "reviewer", "--reason", "obsolete", "--next-state", "needs_revision",
+        ]
+    )
+    assert (opts.decision_id, opts.by, opts.reason, opts.next_state) == (
+        "dec-2", "reviewer", "obsolete", "needs_revision"
+    )
+    with pytest.raises(SystemExit):
+        parser.parse_args(["hub", "decision-cancel", "dec-3", "--next-state", "bogus"])
+
+
+def test_hub_decision_cancel_end_to_end(tmp_path: Path) -> None:
+    store, hub = _env(tmp_path)
+    parser = _parser()
+    hub.create_thread(title="Decision thread", thread_id="thr-dec")
+    hub.request_decision("thr-dec", question="First?", requested_by="arch", decision_id="dec-1")
+    hub.request_decision("thr-dec", question="Second?", requested_by="arch", decision_id="dec-2")
+
+    code, payload = run_hub_command(
+        parser.parse_args(
+            [
+                "hub", "decision-cancel", "dec-1",
+                "--by", "reviewer", "--reason", "outdated", "--next-state", "needs_revision",
+            ]
+        ),
+        store,
+    )
+    assert code == 0
+    assert isinstance(payload, dict)
+    assert payload["ok"] is True
+    cancelled = payload["decision"]
+    assert cancelled["decision_id"] == "dec-1"
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["decided_by"] == "reviewer"
+    assert cancelled["rationale"] == "outdated"
+    assert cancelled["thread_state"] == "waiting_decision"
+    assert cancelled["remaining_pending_decisions"] == 1
+    assert hub.get_thread("thr-dec")["state"] == "waiting_decision"
+
+    code, payload = run_hub_command(
+        parser.parse_args(["hub", "decision-cancel", "dec-2", "--next-state", "needs_revision"]), store
+    )
+    assert code == 0
+    assert isinstance(payload, dict)
+    cancelled = payload["decision"]
+    assert cancelled["decided_by"] == "local_user"
+    assert cancelled["rationale"] == ""
+    assert cancelled["thread_state"] == "needs_revision"
+    assert cancelled["remaining_pending_decisions"] == 0
+    assert hub.get_thread("thr-dec")["state"] == "needs_revision"
+
+    with pytest.raises(RelayError) as not_pending:
+        run_hub_command(parser.parse_args(["hub", "decision-cancel", "dec-2"]), store)
+    assert not_pending.value.code == "decision_not_pending"
+    with pytest.raises(RelayError) as not_found:
+        run_hub_command(parser.parse_args(["hub", "decision-cancel", "dec-missing"]), store)
+    assert not_found.value.code == "decision_not_found"
+
+
 def test_approve_and_reject_resolve_tickets_and_update_thread_state(tmp_path: Path) -> None:
     store, hub = _env(tmp_path)
     parser = _parser()
