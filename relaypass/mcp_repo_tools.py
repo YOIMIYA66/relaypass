@@ -8,6 +8,7 @@ every result is UTF-8 byte-capped, and secret material is redacted before it lea
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ MAX_STATUS_ENTRIES = 1000
 DEFAULT_STATUS_ENTRIES = 200
 _BINARY_PROBE_BYTES = 8192
 _UNMERGED_STATUSES = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
+_FULL_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
 
 def redact_secrets(text: str) -> tuple[str, int, list[str]]:
@@ -207,10 +209,17 @@ def resolve_head(cwd: Path) -> str | None:
 
 
 def _resolve_commit(root: Path, ref: str, label: str) -> str:
-    result = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
-    if result.returncode != 0 or not result.stdout.strip():
+    if ref.startswith("^"):
         raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
-    return result.stdout.strip()
+    result = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != 1 or not _FULL_OID_RE.fullmatch(lines[0]):
+        raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
+    oid = lines[0]
+    obj_type = _git(root, "cat-file", "-t", oid)
+    if obj_type.returncode != 0 or obj_type.stdout.strip() != "commit":
+        raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
+    return oid
 
 
 def _safe_paths(root: Path, paths: list[str]) -> list[str]:

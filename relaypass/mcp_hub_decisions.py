@@ -36,6 +36,21 @@ def _hub(store: JobStore) -> HubStore:
     return HubStore(store.root)
 
 
+def _check_job_roots(store: JobStore, job_id: str, allowed_roots: tuple[Path, ...]) -> None:
+    if not isinstance(job_id, str):
+        return
+    try:
+        job = store.load_job(job_id)
+    except (RelayError, OSError, ValueError):
+        return
+    for field in ("source_cwd", "cwd"):
+        value = job.get(field)
+        if isinstance(value, str) and value.strip():
+            canonicalize_under_roots(
+                value, allowed_roots, label=f"job {job_id} {field}", allow_missing_leaf=True
+            )
+
+
 def _request_decision(
     store: JobStore, args: dict[str, Any], *, allowed_roots: tuple[Path, ...] = ()
 ) -> dict[str, Any]:
@@ -44,6 +59,8 @@ def _request_decision(
     thread = hub.get_thread(thread_id, include_details=False)
     resolved_job_id = args.get("job_id") or thread.get("job_id")
     resolved_cwd = args.get("cwd") or thread.get("cwd")
+    if resolved_job_id and allowed_roots:
+        _check_job_roots(store, resolved_job_id, allowed_roots)
     context_packet = _arg(args, "context_packet", "")
     diff_excerpt = _arg(args, "diff_excerpt", "")
     auto_context = _arg(args, "auto_context", True)
@@ -256,7 +273,7 @@ def decision_tool_specs() -> tuple[ToolSpec, ...]:
                 "expected_head": (
                     "string",
                     "Optional expected git HEAD commit SHA (7-40 hex chars) verified against the thread/cwd repo "
-                    "before resolving.",
+                    "before initial resolution; idempotent replays skip Git verification and return verified_head=null.",
                 ),
                 "cwd": (
                     "string",

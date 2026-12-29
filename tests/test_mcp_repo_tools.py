@@ -234,6 +234,72 @@ def test_repo_diff_base_ref_plus_head_ref_ignores_working_tree_and_filters_paths
     assert "dirty" not in filtered["diff"]
 
 
+def test_repo_diff_dual_ref_preserves_forward_direction_and_ignores_working_tree(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write(repo / "sample.txt", "one\n")
+    _commit_all(repo, "first")
+    _write(repo / "sample.txt", "two\n")
+    _commit_all(repo, "second")
+    _write(repo / "sample.txt", "dirty\n")
+
+    for kwargs in ({}, {"paths": ["sample.txt"]}):
+        result = repo_diff(repo, base_ref="HEAD~1", head_ref="HEAD", **kwargs)
+        assert "-one" in result["diff"]
+        assert "+two" in result["diff"]
+        assert "+one" not in result["diff"]
+        assert "-two" not in result["diff"]
+        assert "dirty" not in result["diff"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"base_ref": "HEAD~1", "head_ref": "^HEAD"},
+        {"base_ref": "HEAD~1", "head_ref": "^HEAD", "paths": ["sample.txt"]},
+        {"base_ref": "^HEAD~1", "head_ref": "HEAD"},
+    ],
+)
+def test_repo_diff_dual_ref_rejects_negated_refs(tmp_path: Path, kwargs: dict[str, object]) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write(repo / "sample.txt", "one\n")
+    _commit_all(repo)
+    _write(repo / "sample.txt", "two\n")
+    _commit_all(repo, "second")
+
+    with pytest.raises(RelayError) as excinfo:
+        repo_diff(repo, **kwargs)  # type: ignore[arg-type]
+    assert excinfo.value.code == "git_diff_failed"
+
+
+def test_repo_diff_dual_ref_rejects_blob_path_refs(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write(repo / "a^{commit}", "alpha\n")
+    _write(repo / "b^{commit}", "beta\n")
+    _commit_all(repo)
+
+    with pytest.raises(RelayError) as excinfo:
+        repo_diff(repo, base_ref="HEAD:a", head_ref="HEAD:b")
+    assert excinfo.value.code == "git_diff_failed"
+
+
+def test_repo_diff_dual_ref_accepts_head_caret_and_annotated_tag(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write(repo / "sample.txt", "one\n")
+    _commit_all(repo)
+    _write(repo / "sample.txt", "two\n")
+    _commit_all(repo, "second")
+    _git(repo, "config", "tag.gpgsign", "false")
+    _git(repo, "tag", "-a", "v1-test", "-m", "tag")
+
+    caret = repo_diff(repo, base_ref="HEAD^", head_ref="HEAD")
+    assert "-one" in caret["diff"]
+    assert "+two" in caret["diff"]
+
+    tagged = repo_diff(repo, base_ref="HEAD~1", head_ref="v1-test")
+    assert "-one" in tagged["diff"]
+    assert "+two" in tagged["diff"]
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

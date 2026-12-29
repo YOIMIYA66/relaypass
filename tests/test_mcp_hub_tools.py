@@ -965,6 +965,130 @@ def test_mcp_server_request_decision_rejects_inherited_thread_cwd_outside_allowe
     assert hub.get_thread(thread_id, include_details=False)["state"] == "open"
 
 
+def test_mcp_server_request_decision_enforces_allowed_roots_on_inherited_thread_job_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside" / "repo"
+    outside.mkdir(parents=True, exist_ok=True)
+    outside_job_id = _create_job(
+        store,
+        job_id="job-outside",
+        state="awaiting_review",
+        source_cwd=str(outside),
+        cwd=str(outside),
+    )
+    _patch_path(store, outside_job_id).write_text(
+        "diff --git a/secret.py b/secret.py\n+SECRET_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    partial_job_id = _create_job(
+        store,
+        job_id="job-partial",
+        state="awaiting_review",
+        source_cwd=str(allowed),
+        cwd=str(outside),
+    )
+    _patch_path(store, partial_job_id).write_text(
+        "diff --git a/partial.py b/partial.py\n+PARTIAL_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    thread_outside = hub.create_thread(title="Outside job", cwd=str(allowed), job_id=outside_job_id)["thread_id"]
+    thread_partial = hub.create_thread(title="Partial job", cwd=str(allowed), job_id=partial_job_id)["thread_id"]
+    calls: list[dict[str, Any]] = []
+
+    def fail_build(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        raise AssertionError("build_decision_context_packet must not be called")
+
+    monkeypatch.setattr(mcp_hub_decisions, "build_decision_context_packet", fail_build)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+
+    explicit_error, explicit_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_outside,
+        "question": "Explicit out-of-root?",
+        "job_id": outside_job_id,
+    })
+    assert explicit_error is True
+    assert explicit_payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.list_decisions(thread_id=thread_outside) == []
+
+    inherited_error, inherited_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_outside,
+        "question": "Inherited out-of-root?",
+    })
+    assert inherited_error is True
+    assert inherited_payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.list_decisions(thread_id=thread_outside) == []
+
+    partial_error, partial_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_partial,
+        "question": "Inherited partial out-of-root?",
+    })
+    assert partial_error is True
+    assert partial_payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.list_decisions(thread_id=thread_partial) == []
+    assert hub.get_thread(thread_outside, include_details=False)["state"] == "open"
+    assert hub.get_thread(thread_partial, include_details=False)["state"] == "open"
+
+
+def test_mcp_server_request_decision_allows_in_root_thread_job_id_explicit_and_inherited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    in_root_job_id = _create_job(
+        store,
+        job_id="job-inside",
+        state="awaiting_review",
+        source_cwd=str(allowed),
+        cwd=str(allowed),
+    )
+    _patch_path(store, in_root_job_id).write_text(
+        "diff --git a/inside.py b/inside.py\n+INSIDE_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    thread_id = hub.create_thread(title="Inside job", cwd=str(allowed), job_id=in_root_job_id)["thread_id"]
+    calls: list[dict[str, Any]] = []
+    real_build = mcp_hub_decisions.build_decision_context_packet
+
+    def spy_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_hub_decisions, "build_decision_context_packet", spy_build)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+
+    explicit_error, explicit = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Explicit in-root?",
+        "job_id": in_root_job_id,
+    })
+    assert explicit_error is False
+    assert explicit["job_id"] == in_root_job_id
+    assert "INSIDE_MARKER" in explicit["diff_excerpt"]
+    assert len(calls) == 1
+
+    inherited_error, inherited = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Inherited in-root?",
+    })
+    assert inherited_error is False
+    assert inherited["job_id"] == in_root_job_id
+    assert "INSIDE_MARKER" in inherited["diff_excerpt"]
+    assert len(calls) == 2
+    assert len(hub.list_decisions(thread_id=thread_id, limit=50)) == 2
+
+
 def test_thread_get_decision_summary_uses_full_thread_latest_resolved(tmp_path: Path) -> None:
     store = _job_store(tmp_path)
     hub = _hub(store)
