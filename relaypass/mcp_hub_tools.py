@@ -3,26 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from .core import RelayError
 from .hub_review import (
     apply_external_review_to_job,
-    build_decision_context_packet,
     build_external_rework_prompt,
     normalize_external_review,
 )
 from .hub_store import (
     APPROVAL_STATES,
     COLLAB_STATES,
-    DECISION_STATES,
     MESSAGE_KINDS,
     MESSAGE_ROLES,
     HubStore,
 )
 from .hub_workbench import build_handoff_prompt
 from .mcp_hub_artifacts import READ_TOOLS, WRITE_TOOLS, artifact_specs
+from .mcp_hub_decisions import build_decision_summary, decision_tool_specs
 from .store import JobStore
 
 Property = tuple[Any, ...]
@@ -57,7 +55,6 @@ _COLLAB_STATE_ENUM = sorted(COLLAB_STATES)
 _MESSAGE_ROLE_ENUM = sorted(MESSAGE_ROLES)
 _MESSAGE_KIND_ENUM = sorted(MESSAGE_KINDS)
 _APPROVAL_STATE_ENUM = sorted(APPROVAL_STATES)
-_DECISION_STATE_ENUM = sorted(DECISION_STATES)
 _STRINGS_ARRAY = {"items": {"type": "string"}}
 
 
@@ -116,6 +113,7 @@ def _thread_get(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         thread_id = args["thread_id"]
         thread["decisions"] = hub.list_decisions(thread_id=thread_id, limit=20)
         thread["reviews"] = hub.list_external_reviews(thread_id=thread_id, limit=20)
+        thread["decision_summary"] = build_decision_summary(hub, thread)
     return thread
 
 
@@ -139,51 +137,6 @@ def _inbox(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
         role=args.get("role"),
         cursor=_arg(args, "cursor", 0),
         limit=_arg(args, "limit", 50),
-    )
-
-
-def _request_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
-    hub = _hub(store)
-    thread_id = args["thread_id"]
-    thread = hub.get_thread(thread_id, include_details=False)
-    resolved_job_id = args.get("job_id") or thread.get("job_id")
-    resolved_cwd = args.get("cwd") or thread.get("cwd")
-    context_packet = _arg(args, "context_packet", "")
-    diff_excerpt = _arg(args, "diff_excerpt", "")
-    auto_context = _arg(args, "auto_context", True)
-    if auto_context and (not context_packet or not diff_excerpt) and (resolved_job_id or resolved_cwd):
-        packet = build_decision_context_packet(
-            store,
-            job_id=resolved_job_id or None,
-            cwd=Path(resolved_cwd) if resolved_cwd else None,
-            extra_context=context_packet,
-        )
-        if not context_packet:
-            context_packet = packet["context_packet"]
-        if not diff_excerpt:
-            diff_excerpt = packet["diff_excerpt"]
-    decision = hub.request_decision(
-        thread_id,
-        question=args["question"],
-        requested_by=_arg(args, "requested_by", "implementer"),
-        options=args.get("options"),
-        context_packet=context_packet,
-        diff_excerpt=diff_excerpt,
-        job_id=resolved_job_id or None,
-        decision_id=args.get("decision_id"),
-    )
-    prompt = build_handoff_prompt("decision", decision["decision_id"], thread_id)
-    return {**decision, "handoff_prompt": prompt}
-
-
-def _submit_decision(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
-    return _hub(store).submit_decision(
-        args["decision_id"],
-        decision=args["decision"],
-        decided_by=_arg(args, "decided_by", "architect"),
-        rationale=_arg(args, "rationale", ""),
-        must_preserve=args.get("must_preserve"),
-        next_state=_arg(args, "next_state", "planning"),
     )
 
 
@@ -365,19 +318,6 @@ def _approvals(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     return {"approvals": items, "count": len(items)}
 
 
-def _decisions(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
-    hub = _hub(store)
-    decision_id = args.get("decision_id")
-    if decision_id:
-        return {"decision": hub.get_decision(decision_id)}
-    items = hub.list_decisions(
-        thread_id=args.get("thread_id"),
-        status=args.get("status"),
-        limit=_arg(args, "limit", 50),
-    )
-    return {"decisions": items, "count": len(items)}
-
-
 def _reserve_files(store: JobStore, args: dict[str, Any]) -> dict[str, Any]:
     hub = _hub(store)
     release_id = args.get("release_reservation_id")
@@ -482,67 +422,6 @@ def _thread_tool_specs() -> tuple[ToolSpec, ...]:
     )
 
 
-def _decision_tool_specs() -> tuple[ToolSpec, ...]:
-    return (
-        (
-            "relaypass_request_decision",
-            "Request a structured decision from an architect with an optional auto-built context packet.",
-            {
-                "thread_id": ("string", "Thread identifier for the decision."),
-                "question": ("string", "Decision question to resolve."),
-                "requested_by": ("string", "Actor requesting the decision.", {"default": "implementer"}),
-                "options": ("array", "Optional candidate options.", _STRINGS_ARRAY),
-                "context_packet": ("string", "Explicit context packet text.", {"default": ""}),
-                "diff_excerpt": ("string", "Explicit diff excerpt text.", {"default": ""}),
-                "job_id": ("string", "Optional job identifier; inherits from thread when omitted."),
-                "cwd": ("string", "Optional working directory; inherits from thread when omitted."),
-                "auto_context": (
-                    "boolean",
-                    "Automatically build a redacted context packet and diff from the job or cwd.",
-                    {"default": True},
-                ),
-                "decision_id": ("string", "Optional caller-supplied decision identifier."),
-            },
-            ("thread_id", "question"),
-            _request_decision,
-        ),
-        (
-            "relaypass_submit_decision",
-            "Resolve a pending decision and propagate must-preserve invariants to the thread.",
-            {
-                "decision_id": ("string", "Identifier of the pending decision."),
-                "decision": ("string", "Chosen decision text."),
-                "decided_by": ("string", "Actor resolving the decision.", {"default": "architect"}),
-                "rationale": ("string", "Optional rationale text.", {"default": ""}),
-                "must_preserve": ("array", "Invariants to preserve across rework.", _STRINGS_ARRAY),
-                "next_state": (
-                    "string",
-                    "Thread state once no pending decisions remain.",
-                    {"enum": _COLLAB_STATE_ENUM, "default": "planning"},
-                ),
-            },
-            ("decision_id", "decision"),
-            _submit_decision,
-        ),
-        (
-            "relaypass_decisions",
-            "Inspect one decision ticket or list decision tickets filtered by thread or status.",
-            {
-                "decision_id": ("string", "Optional decision identifier to fetch directly."),
-                "thread_id": ("string", "Optional thread identifier filter."),
-                "status": (
-                    "string",
-                    "Optional decision status filter.",
-                    {"enum": _DECISION_STATE_ENUM},
-                ),
-                "limit": ("integer", "Maximum decisions to return.", {"default": 50, "minimum": 1, "maximum": 200}),
-            },
-            (),
-            _decisions,
-        ),
-    )
-
-
 def _review_tool_specs() -> tuple[ToolSpec, ...]:
     review_fields: dict[str, Property] = {
         "reviewer": ("string", "Reviewer identity.", {"default": "external"}),
@@ -640,7 +519,7 @@ def build_hub_tool_specs() -> tuple[ToolSpec, ...]:
     """Return `(name, description, properties, required, handler)` tuples for Collaboration Hub MCP tools."""
     return (
         _thread_tool_specs()
-        + _decision_tool_specs()
+        + decision_tool_specs()
         + _review_tool_specs()
         + _reservation_tool_specs()
         + artifact_specs()

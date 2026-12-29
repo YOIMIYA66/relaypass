@@ -8,6 +8,7 @@ every result is UTF-8 byte-capped, and secret material is redacted before it lea
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ MAX_STATUS_ENTRIES = 1000
 DEFAULT_STATUS_ENTRIES = 200
 _BINARY_PROBE_BYTES = 8192
 _UNMERGED_STATUSES = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
+_FULL_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
 
 def redact_secrets(text: str) -> tuple[str, int, list[str]]:
@@ -190,13 +192,34 @@ def repo_status(cwd: Path, *, max_entries: int = DEFAULT_STATUS_ENTRIES) -> dict
     }
 
 
-def _validate_base_ref(base_ref: str) -> None:
-    if not isinstance(base_ref, str) or not base_ref.strip():
-        raise RelayError("invalid_args", "base_ref must be a non-empty string")
-    if base_ref.startswith("-"):
-        raise RelayError("invalid_args", "base_ref must not start with '-'")
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in base_ref):
-        raise RelayError("invalid_args", "base_ref must not contain whitespace or control characters")
+def _validate_git_ref(ref: str, label: str = "base_ref") -> None:
+    if not isinstance(ref, str) or not ref.strip():
+        raise RelayError("invalid_args", f"{label} must be a non-empty string")
+    if ref.startswith("-"):
+        raise RelayError("invalid_args", f"{label} must not start with '-'")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in ref):
+        raise RelayError("invalid_args", f"{label} must not contain whitespace or control characters")
+
+
+def resolve_head(cwd: Path) -> str | None:
+    root = _require_git_repo(cwd)
+    result = _git(root, "rev-parse", "HEAD")
+    sha = result.stdout.strip()
+    return sha if result.returncode == 0 and sha else None
+
+
+def _resolve_commit(root: Path, ref: str, label: str) -> str:
+    if ref.startswith("^"):
+        raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
+    result = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != 1 or not _FULL_OID_RE.fullmatch(lines[0]):
+        raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
+    oid = lines[0]
+    obj_type = _git(root, "cat-file", "-t", oid)
+    if obj_type.returncode != 0 or obj_type.stdout.strip() != "commit":
+        raise RelayError("git_diff_failed", f"Invalid git commit ref for {label}: {ref}")
+    return oid
 
 
 def _safe_paths(root: Path, paths: list[str]) -> list[str]:
@@ -215,23 +238,42 @@ def repo_diff(
     paths: list[str] | None = None,
     staged: bool = False,
     base_ref: str | None = None,
+    head_ref: str | None = None,
     max_bytes: int = DEFAULT_OUTPUT_BYTES,
     redact: bool = True,
 ) -> dict[str, Any]:
     """Return a byte-capped, optionally redacted git diff confined to ``cwd``."""
     _validate_cap("max_bytes", max_bytes, MAX_OUTPUT_BYTES)
     if base_ref is not None:
-        _validate_base_ref(base_ref)
+        _validate_git_ref(base_ref)
+    if head_ref is not None:
+        _validate_git_ref(head_ref, "head_ref")
+        if base_ref is None:
+            raise RelayError("invalid_args", "head_ref requires base_ref")
+        if staged:
+            raise RelayError("invalid_args", "head_ref cannot be combined with staged=True")
+        if ".." in base_ref or ".." in head_ref:
+            raise RelayError("invalid_args", "head_ref cannot be combined with range syntax ('..')")
+    elif staged and base_ref is not None and ".." in base_ref:
+        raise RelayError("invalid_args", "staged=True cannot be combined with range syntax ('..')")
     root = _require_git_repo(cwd)
     safe_paths = _safe_paths(root, paths) if paths is not None else []
 
     args = ["diff", "--no-ext-diff", "--no-textconv"]
     if staged:
         args.append("--cached")
-    if base_ref:
-        args.append(base_ref)
+    if head_ref is not None:
+        if base_ref is None:
+            raise RelayError("invalid_args", "head_ref requires base_ref")
+        resolved_base = _resolve_commit(root, base_ref, "base_ref")
+        resolved_head = _resolve_commit(root, head_ref, "head_ref")
+        args.extend([resolved_base, resolved_head, "--"])
+    elif base_ref:
+        args.extend([base_ref, "--"])
+    else:
+        args.append("--")
     if safe_paths:
-        args.extend(["--", *safe_paths])
+        args.extend(safe_paths)
     result = _git(root, "--literal-pathspecs", *args)
     if result.returncode != 0:
         raise RelayError("git_diff_failed", f"git diff failed: {result.stderr.strip()}")
@@ -246,6 +288,7 @@ def repo_diff(
         "cwd": str(root),
         "staged": staged,
         "base_ref": base_ref,
+        "head_ref": head_ref,
         "paths": safe_paths,
         "diff": bounded,
         "total_bytes": total_bytes,

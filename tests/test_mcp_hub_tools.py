@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+import relaypass.hub_review as hub_review
+import relaypass.mcp_hub_decisions as mcp_hub_decisions
 from relaypass.core import RelayError
 from relaypass.hub_store import (
     APPROVAL_STATES,
     COLLAB_STATES,
     MESSAGE_KINDS,
     MESSAGE_ROLES,
+    HubStore,
 )
 from relaypass.mcp_hub_tools import (
     HUB_READ_ONLY_TOOLS,
     HUB_TOOL_NAMES,
     build_hub_tool_specs,
 )
-from relaypass.mcp_policy import McpPolicy, check_tool_policy
+from relaypass.mcp_policy import McpPolicy, build_mcp_policy, check_tool_policy
+from relaypass.mcp_server import RelaypassMcpServer
 from hub_mcp_helpers import _call, _create_job, _hub, _job_store, _patch_path
 
 # Synthetic key assembled at runtime so static secret scanners never flag this file.
@@ -80,6 +87,16 @@ def test_build_hub_tool_specs_structure_and_exports() -> None:
     decisions_props = spec_map["relaypass_decisions"][2]
     assert decisions_props["status"][2]["enum"] == ["cancelled", "pending", "resolved"]
     assert decisions_props["limit"][2] == {"default": 50, "minimum": 1, "maximum": 200}
+    request_props = spec_map["relaypass_request_decision"][2]
+    assert request_props["supersede_decision_ids"][0] == "array"
+    submit_props = spec_map["relaypass_submit_decision"][2]
+    assert submit_props["message_role"][2] == {"enum": sorted(MESSAGE_ROLES), "default": "reviewer"}
+    assert submit_props["message_kind"][2] == {"enum": sorted(MESSAGE_KINDS), "default": "review"}
+    for prop_name in (
+        "message_body", "message_sender", "artifact_refs", "idempotency_key",
+        "cancel_decision_ids", "expected_head", "cwd",
+    ):
+        assert prop_name in submit_props
     reserve_props = spec_map["relaypass_reserve_files"][2]
     assert reserve_props["ttl_seconds"][2] == {"default": 1800, "minimum": 1, "maximum": 86400}
 
@@ -405,4 +422,896 @@ def test_thread_get_include_details_attaches_decisions_and_reviews(tmp_path: Pat
     assert "reviews" not in compact
     assert "messages_count" not in compact
     assert "pending_decisions" not in compact
+    assert "decision_summary" not in compact
     assert compact["exec_state"] == "changes_requested"
+
+
+# ---------------------------------------------------------------------------
+# Atomic decision writeback, expected_head, supersede & decision summary
+# ---------------------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8"
+    )
+
+
+def _init_repo(repo: Path) -> Path:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+    return repo
+
+
+def _commit_file(repo: Path, name: str, text: str, message: str = "commit") -> str:
+    (repo / name).write_text(text, encoding="utf-8", newline="\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_submit_decision_atomic_writeback_and_idempotent_retry(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Writeback"})["thread_id"]
+    current = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship the change?",
+        "auto_context": False,
+        "decision_id": "dec-current",
+    })
+    obsolete = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Old ticket?",
+        "auto_context": False,
+        "decision_id": "dec-obsolete",
+    })
+    submit_args: dict[str, Any] = {
+        "decision_id": current["decision_id"],
+        "decision": "ship",
+        "decided_by": "human",
+        "rationale": "ready",
+        "must_preserve": ["compat"],
+        "next_state": "planning",
+        "message_body": "Approved with evidence",
+        "message_role": "reviewer",
+        "message_kind": "review",
+        "artifact_refs": ["reports/verify.txt"],
+        "idempotency_key": "submit-1",
+        "cancel_decision_ids": [obsolete["decision_id"]],
+    }
+    result = _call(store, "relaypass_submit_decision", submit_args)
+    assert result["status"] == "resolved"
+    assert result["decision"] == "ship"
+    assert result["must_preserve"] == ["compat"]
+    assert result["thread_state"] == "planning"
+    assert result["remaining_pending_decisions"] == 0
+    assert result["cancelled_decision_ids"] == [obsolete["decision_id"]]
+    assert result["writeback_verified"] is True
+    assert result["deduplicated"] is False
+    assert result["verified_head"] is None
+    message = result["message"]
+    assert message["message_id"] == result["message_id"]
+    assert message["thread_id"] == thread_id
+    assert message["sender"] == "human"
+    assert message["role"] == "reviewer"
+    assert message["kind"] == "review"
+    assert message["body"] == "Approved with evidence"
+    assert message["artifact_refs"] == ["reports/verify.txt"]
+    assert hub.get_decision(obsolete["decision_id"])["status"] == "cancelled"
+    inbox = _call(store, "relaypass_inbox", {"thread_id": thread_id})
+    assert [item["message_id"] for item in inbox["messages"]] == [result["message_id"]]
+    thread = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert thread["state"] == "planning"
+    assert thread["must_preserve"] == ["compat"]
+    assert thread["messages_count"] == 1
+
+    retried = _call(store, "relaypass_submit_decision", submit_args)
+    assert retried["deduplicated"] is True
+    assert retried["message_id"] == result["message_id"]
+    assert retried["writeback_verified"] is True
+    assert len(_call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]) == 1
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {**submit_args, "decision": "different"})
+    assert exc.value.code == "idempotency_conflict"
+
+
+def test_request_decision_supersede_decision_ids_via_mcp(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Supersede"})["thread_id"]
+    old = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Old question?",
+        "auto_context": False,
+        "decision_id": "dec-old",
+    })
+    replacement = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "New question?",
+        "auto_context": False,
+        "decision_id": "dec-new",
+        "supersede_decision_ids": [old["decision_id"]],
+    })
+    assert replacement["status"] == "pending"
+    assert replacement["superseded_decision_ids"] == [old["decision_id"]]
+    cancelled = _hub(store).get_decision(old["decision_id"])
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["rationale"] == "Superseded by dec-new"
+    assert _call(store, "relaypass_thread_get", {"thread_id": thread_id})["state"] == "waiting_decision"
+
+
+def test_submit_decision_expected_head_matches_full_and_prefix(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "repo")
+    head = _commit_file(repo, "f.txt", "one\n")
+
+    thread_with_cwd = _call(store, "relaypass_thread_create", {
+        "title": "Head full",
+        "cwd": str(repo),
+    })["thread_id"]
+    first = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_with_cwd,
+        "question": "Full head?",
+        "auto_context": False,
+        "decision_id": "dec-full",
+    })
+    resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": first["decision_id"],
+        "decision": "go",
+        "expected_head": head,
+    })
+    assert resolved["status"] == "resolved"
+    assert resolved["verified_head"] == head
+
+    thread_no_cwd = _call(store, "relaypass_thread_create", {"title": "Head prefix"})["thread_id"]
+    second = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_no_cwd,
+        "question": "Prefix head?",
+        "auto_context": False,
+        "decision_id": "dec-prefix",
+    })
+    prefix_resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": second["decision_id"],
+        "decision": "go",
+        "expected_head": head[:7].upper(),
+        "cwd": str(repo),
+    })
+    assert prefix_resolved["status"] == "resolved"
+    assert prefix_resolved["verified_head"] == head
+
+    no_cwd_decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_no_cwd,
+        "question": "Missing cwd?",
+        "auto_context": False,
+        "decision_id": "dec-nocwd",
+    })
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": no_cwd_decision["decision_id"],
+            "decision": "go",
+            "expected_head": head,
+        })
+    assert exc.value.code == "invalid_args"
+    assert hub.get_decision(no_cwd_decision["decision_id"])["status"] == "pending"
+
+
+@pytest.mark.parametrize("bad_head", ["zzzzzzz", "abc123", "a" * 41, "deadbee!"])
+def test_submit_decision_expected_head_rejects_invalid_format(tmp_path: Path, bad_head: str) -> None:
+    store = _job_store(tmp_path)
+    repo = _init_repo(tmp_path / "repo")
+    _commit_file(repo, "f.txt", "one\n")
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Bad head", "cwd": str(repo)})["thread_id"]
+    decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Bad head?",
+        "auto_context": False,
+        "decision_id": "dec-bad-head",
+    })
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": decision["decision_id"],
+            "decision": "go",
+            "expected_head": bad_head,
+        })
+    assert exc.value.code == "invalid_args"
+    assert exc.value.message == "expected_head must be a 7-40 character hex git commit SHA"
+    assert _hub(store).get_decision(decision["decision_id"])["status"] == "pending"
+
+
+def test_submit_decision_expected_head_mismatch_fails_closed_without_writes(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "repo")
+    stale_head = _commit_file(repo, "f.txt", "one\n")
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Drift", "cwd": str(repo)})["thread_id"]
+    current = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship?",
+        "auto_context": False,
+        "decision_id": "dec-drift",
+    })
+    obsolete = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Obsolete?",
+        "auto_context": False,
+        "decision_id": "dec-drift-old",
+    })
+    new_head = _commit_file(repo, "f.txt", "two\n", "advance")
+    assert new_head != stale_head
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": current["decision_id"],
+            "decision": "ship",
+            "expected_head": stale_head,
+            "message_body": "must not persist",
+            "idempotency_key": "drift-key",
+            "cancel_decision_ids": [obsolete["decision_id"]],
+        })
+    assert exc.value.code == "head_mismatch"
+    assert exc.value.message == f"HEAD mismatch: expected {stale_head}, actual {new_head}"
+    assert hub.get_decision(current["decision_id"])["status"] == "pending"
+    assert hub.get_decision(obsolete["decision_id"])["status"] == "pending"
+    assert _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"] == []
+    thread = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert thread["state"] == "waiting_decision"
+    assert thread["messages_count"] == 0
+
+
+def test_submit_decision_expected_head_idempotent_retry_after_head_advances(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    repo = _init_repo(tmp_path / "repo")
+    head = _commit_file(repo, "f.txt", "one\n")
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Retry", "cwd": str(repo)})["thread_id"]
+    decision = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship?",
+        "auto_context": False,
+        "decision_id": "dec-retry",
+    })
+    submit_args: dict[str, Any] = {
+        "decision_id": decision["decision_id"],
+        "decision": "ship",
+        "expected_head": head,
+        "message_body": "approved",
+        "idempotency_key": "retry-key",
+    }
+    first = _call(store, "relaypass_submit_decision", submit_args)
+    assert first["status"] == "resolved"
+    assert first["deduplicated"] is False
+    assert first["verified_head"] == head
+    assert _commit_file(repo, "f.txt", "two\n", "advance") != head
+
+    retried = _call(store, "relaypass_submit_decision", submit_args)
+    assert retried["deduplicated"] is True
+    assert retried["verified_head"] is None
+    assert retried["message_id"] == first["message_id"]
+    assert len(_call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]) == 1
+
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {**submit_args, "decision": "other"})
+    assert exc.value.code == "idempotency_conflict"
+
+
+def test_thread_get_decision_summary_distinguishes_resolved_from_pending(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Summary"})["thread_id"]
+    older_pending = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Still open?",
+        "auto_context": False,
+        "decision_id": "dec-a-pending",
+    })
+    resolved = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Ship?",
+        "auto_context": False,
+        "decision_id": "dec-b-resolved",
+    })
+    submitted = _call(store, "relaypass_submit_decision", {
+        "decision_id": resolved["decision_id"],
+        "decision": "ship",
+        "decided_by": "human",
+        "rationale": "verified",
+        "message_body": "Verdict: ship",
+        "idempotency_key": "summary-key",
+    })
+    detail = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert detail["state"] == "waiting_decision"
+    assert detail["pending_decisions"] == 1
+    summary = detail["decision_summary"]
+    assert summary["thread_state"] == "waiting_decision"
+    assert summary["pending_count"] == 1
+    assert summary["pending_decision_ids"] == [older_pending["decision_id"]]
+    assert summary["latest_decision"]["decision_id"] == resolved["decision_id"]
+    assert summary["latest_decision"]["message_id"] == submitted["message_id"]
+    assert summary["latest_resolved_decision"] == {
+        "decision_id": resolved["decision_id"],
+        "status": "resolved",
+        "decision": "ship",
+        "decided_by": "human",
+        "resolved_at": submitted["resolved_at"],
+        "message_id": submitted["message_id"],
+    }
+
+    compact = _call(store, "relaypass_thread_get", {"thread_id": thread_id, "include_details": False})
+    assert "decision_summary" not in compact
+
+
+def _mcp_call(server: RelaypassMcpServer, name: str, arguments: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    response = server.handle_message({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    assert response is not None
+    result = response["result"]
+    if result["isError"]:
+        return True, json.loads(result["content"][0]["text"])["error"]
+    return False, result["structuredContent"]
+
+
+def test_mcp_server_submit_decision_rejects_explicit_cwd_outside_allowed_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = _init_repo(tmp_path / "allowed" / "repo")
+    outside = _init_repo(tmp_path / "outside" / "repo")
+    outside_head = _commit_file(outside, "b.txt", "no\n")
+    thread_id = hub.create_thread(title="Outside explicit", cwd=str(allowed))["thread_id"]
+    hub.request_decision(thread_id, question="Q?", requested_by="impl", decision_id="dec-outside-explicit")
+    calls: list[str] = []
+
+    def spy(path: Path) -> str | None:
+        calls.append(str(path))
+        return outside_head
+
+    monkeypatch.setattr(mcp_hub_decisions, "resolve_head", spy)
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[allowed]))
+    is_error, payload = _mcp_call(server, "relaypass_submit_decision", {
+        "decision_id": "dec-outside-explicit",
+        "decision": "go",
+        "expected_head": outside_head,
+        "cwd": str(outside),
+    })
+    assert is_error is True
+    assert payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.get_decision("dec-outside-explicit")["status"] == "pending"
+    assert _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"] == []
+
+
+def test_mcp_server_submit_decision_rejects_inherited_thread_cwd_outside_allowed_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = _init_repo(tmp_path / "allowed" / "repo")
+    outside = _init_repo(tmp_path / "outside" / "repo")
+    outside_head = _commit_file(outside, "b.txt", "no\n")
+    thread_id = hub.create_thread(title="Outside inherited", cwd=str(outside))["thread_id"]
+    hub.request_decision(thread_id, question="Q?", requested_by="impl", decision_id="dec-outside-inherited")
+    calls: list[str] = []
+
+    def spy(path: Path) -> str | None:
+        calls.append(str(path))
+        return outside_head
+
+    monkeypatch.setattr(mcp_hub_decisions, "resolve_head", spy)
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[allowed]))
+    is_error, payload = _mcp_call(server, "relaypass_submit_decision", {
+        "decision_id": "dec-outside-inherited",
+        "decision": "go",
+        "expected_head": outside_head,
+        "message_body": "must not persist",
+    })
+    assert is_error is True
+    assert payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.get_decision("dec-outside-inherited")["status"] == "pending"
+    assert _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"] == []
+
+
+def test_mcp_server_submit_decision_verifies_expected_head_on_inherited_thread_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "allowed" / "repo")
+    head = _commit_file(repo, "a.txt", "one\n")
+    thread_id = hub.create_thread(title="Inside inherited", cwd=str(repo))["thread_id"]
+    hub.request_decision(thread_id, question="Q1?", requested_by="impl", decision_id="dec-head-ok")
+    hub.request_decision(thread_id, question="Q2?", requested_by="impl", decision_id="dec-head-bad")
+    calls: list[str] = []
+    real_resolve = mcp_hub_decisions.resolve_head
+
+    def spy(path: Path) -> str | None:
+        calls.append(str(path))
+        return real_resolve(path)
+
+    monkeypatch.setattr(mcp_hub_decisions, "resolve_head", spy)
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[repo]))
+    ok_error, ok_payload = _mcp_call(server, "relaypass_submit_decision", {
+        "decision_id": "dec-head-ok",
+        "decision": "go",
+        "expected_head": head[:10],
+        "message_body": "approved",
+        "idempotency_key": "server-ok",
+    })
+    assert ok_error is False
+    assert ok_payload["status"] == "resolved"
+    assert ok_payload["verified_head"] == head
+    assert ok_payload["writeback_verified"] is True
+    assert len(calls) == 1
+
+    bad_error, bad_payload = _mcp_call(server, "relaypass_submit_decision", {
+        "decision_id": "dec-head-bad",
+        "decision": "go",
+        "expected_head": "0" * 40,
+        "message_body": "must not persist",
+        "idempotency_key": "server-bad",
+    })
+    assert bad_error is True
+    assert bad_payload["code"] == "head_mismatch"
+    assert hub.get_decision("dec-head-bad")["status"] == "pending"
+    messages = _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]
+    assert [message["body"] for message in messages] == ["approved"]
+
+
+def test_mcp_server_submit_decision_idempotent_replay_skips_cwd_and_head_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = _init_repo(tmp_path / "allowed" / "repo")
+    head = _commit_file(allowed, "a.txt", "one\n")
+    outside = _init_repo(tmp_path / "outside" / "repo")
+    thread_id = hub.create_thread(title="Replay", cwd=str(outside))["thread_id"]
+    hub.request_decision(thread_id, question="Q?", requested_by="impl", decision_id="dec-replay")
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[allowed]))
+    submit_args: dict[str, Any] = {
+        "decision_id": "dec-replay",
+        "decision": "ship",
+        "expected_head": head,
+        "cwd": str(allowed),
+        "message_body": "approved",
+        "idempotency_key": "replay-key",
+    }
+    first_error, first = _mcp_call(server, "relaypass_submit_decision", submit_args)
+    assert first_error is False
+    assert first["deduplicated"] is False
+    assert first["verified_head"] == head
+    assert _commit_file(allowed, "a.txt", "two\n", "advance") != head
+    calls: list[str] = []
+
+    def fail_resolve(path: Path) -> str | None:
+        calls.append(str(path))
+        raise AssertionError("resolve_head must not run on idempotent replay")
+
+    monkeypatch.setattr(mcp_hub_decisions, "resolve_head", fail_resolve)
+    replay_args = {key: value for key, value in submit_args.items() if key != "cwd"}
+    replay_error, replay = _mcp_call(server, "relaypass_submit_decision", replay_args)
+    assert replay_error is False
+    assert replay["deduplicated"] is True
+    assert replay["writeback_verified"] is True
+    assert replay["verified_head"] is None
+    assert calls == []
+    assert len(_call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]) == 1
+
+
+def test_mcp_server_submit_decision_head_drift_during_resolve_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "allowed" / "repo")
+    head = _commit_file(repo, "a.txt", "one\n")
+    thread_id = hub.create_thread(title="Drift", cwd=str(repo))["thread_id"]
+    hub.request_decision(thread_id, question="Q1?", requested_by="impl", decision_id="dec-drift")
+    hub.request_decision(thread_id, question="Q2?", requested_by="impl", decision_id="dec-obsolete")
+    real_resolve = mcp_hub_decisions.resolve_head
+    advanced: list[bool] = []
+
+    def drift_then_resolve(path: Path) -> str | None:
+        if not advanced:
+            advanced.append(True)
+            _commit_file(repo, "a.txt", "two\n", "drift")
+        return real_resolve(path)
+
+    monkeypatch.setattr(mcp_hub_decisions, "resolve_head", drift_then_resolve)
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[repo]))
+    is_error, payload = _mcp_call(server, "relaypass_submit_decision", {
+        "decision_id": "dec-drift",
+        "decision": "ship",
+        "expected_head": head,
+        "message_body": "must not persist",
+        "idempotency_key": "drift-key",
+        "cancel_decision_ids": ["dec-obsolete"],
+    })
+    assert is_error is True
+    assert payload["code"] == "head_mismatch"
+    assert "HEAD mismatch" in payload["message"]
+    assert hub.get_decision("dec-drift")["status"] == "pending"
+    assert hub.get_decision("dec-obsolete")["status"] == "pending"
+    assert _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"] == []
+    thread = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert thread["state"] == "waiting_decision"
+    assert thread["messages_count"] == 0
+
+
+def test_mcp_server_request_decision_rejects_inherited_thread_cwd_outside_allowed_roots(
+    tmp_path: Path,
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = _init_repo(tmp_path / "allowed" / "repo")
+    outside = _init_repo(tmp_path / "outside" / "repo")
+    _commit_file(outside, "b.txt", "no\n")
+    thread_id = hub.create_thread(title="Outside request", cwd=str(outside))["thread_id"]
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[allowed]))
+    is_error, payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Leak?",
+    })
+    assert is_error is True
+    assert payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=thread_id) == []
+    assert hub.get_thread(thread_id, include_details=False)["state"] == "open"
+
+
+def test_mcp_server_request_decision_enforces_allowed_roots_on_inherited_thread_job_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside" / "repo"
+    outside.mkdir(parents=True, exist_ok=True)
+    outside_job_id = _create_job(
+        store,
+        job_id="job-outside",
+        state="awaiting_review",
+        source_cwd=str(outside),
+        cwd=str(outside),
+    )
+    _patch_path(store, outside_job_id).write_text(
+        "diff --git a/secret.py b/secret.py\n+SECRET_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    partial_job_id = _create_job(
+        store,
+        job_id="job-partial",
+        state="awaiting_review",
+        source_cwd=str(allowed),
+        cwd=str(outside),
+    )
+    _patch_path(store, partial_job_id).write_text(
+        "diff --git a/partial.py b/partial.py\n+PARTIAL_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    thread_outside = hub.create_thread(title="Outside job", cwd=str(allowed), job_id=outside_job_id)["thread_id"]
+    thread_partial = hub.create_thread(title="Partial job", cwd=str(allowed), job_id=partial_job_id)["thread_id"]
+    calls: list[dict[str, Any]] = []
+
+    def fail_build(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        raise AssertionError("build_decision_context_packet must not be called")
+
+    monkeypatch.setattr(mcp_hub_decisions, "build_decision_context_packet", fail_build)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+
+    explicit_error, explicit_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_outside,
+        "question": "Explicit out-of-root?",
+        "job_id": outside_job_id,
+    })
+    assert explicit_error is True
+    assert explicit_payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.list_decisions(thread_id=thread_outside) == []
+
+    inherited_error, inherited_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_outside,
+        "question": "Inherited out-of-root?",
+    })
+    assert inherited_error is True
+    assert inherited_payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.list_decisions(thread_id=thread_outside) == []
+
+    partial_error, partial_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_partial,
+        "question": "Inherited partial out-of-root?",
+    })
+    assert partial_error is True
+    assert partial_payload["code"] == "policy_denied"
+    assert calls == []
+    assert hub.list_decisions(thread_id=thread_partial) == []
+    assert hub.get_thread(thread_outside, include_details=False)["state"] == "open"
+    assert hub.get_thread(thread_partial, include_details=False)["state"] == "open"
+
+
+def test_mcp_server_request_decision_allows_in_root_thread_job_id_explicit_and_inherited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    in_root_job_id = _create_job(
+        store,
+        job_id="job-inside",
+        state="awaiting_review",
+        source_cwd=str(allowed),
+        cwd=str(allowed),
+    )
+    _patch_path(store, in_root_job_id).write_text(
+        "diff --git a/inside.py b/inside.py\n+INSIDE_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    thread_id = hub.create_thread(title="Inside job", cwd=str(allowed), job_id=in_root_job_id)["thread_id"]
+    calls: list[dict[str, Any]] = []
+    real_build = mcp_hub_decisions.build_decision_context_packet
+
+    def spy_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_hub_decisions, "build_decision_context_packet", spy_build)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+
+    explicit_error, explicit = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Explicit in-root?",
+        "job_id": in_root_job_id,
+    })
+    assert explicit_error is False
+    assert explicit["job_id"] == in_root_job_id
+    assert "INSIDE_MARKER" in explicit["diff_excerpt"]
+    assert len(calls) == 1
+
+    inherited_error, inherited = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Inherited in-root?",
+    })
+    assert inherited_error is False
+    assert inherited["job_id"] == in_root_job_id
+    assert "INSIDE_MARKER" in inherited["diff_excerpt"]
+    assert len(calls) == 2
+    assert len(hub.list_decisions(thread_id=thread_id, limit=50)) == 2
+
+
+def test_mcp_server_request_decision_transient_load_failure_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside" / "repo"
+    outside.mkdir(parents=True, exist_ok=True)
+    job_id = _create_job(
+        store,
+        job_id="job-out-source",
+        state="awaiting_review",
+        source_cwd=str(outside),
+        cwd=str(allowed),
+    )
+    _patch_path(store, job_id).write_text(
+        "diff --git a/leak.py b/leak.py\n+TEST_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    ticket_thread = hub.create_thread(title="With ticket", cwd=str(allowed), job_id=job_id)["thread_id"]
+    hub.request_decision(ticket_thread, question="Old?", requested_by="impl", decision_id="dec-keep")
+    open_thread = hub.create_thread(title="Fresh open", cwd=str(allowed), job_id=job_id)["thread_id"]
+
+    real_load_job = store.load_job
+    load_calls: list[str] = []
+    fail_next = [True]
+
+    def flaky_load_job(target_job_id: str) -> dict[str, Any]:
+        load_calls.append(target_job_id)
+        if fail_next[0]:
+            fail_next[0] = False
+            raise OSError("simulated transient read failure")
+        return real_load_job(target_job_id)
+
+    monkeypatch.setattr(store, "load_job", flaky_load_job)
+    build_calls: list[dict[str, Any]] = []
+
+    def fail_build(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        build_calls.append(kwargs)
+        raise AssertionError("build_decision_context_packet must not be called")
+
+    monkeypatch.setattr(mcp_hub_decisions, "build_decision_context_packet", fail_build)
+    patch_reads: list[str] = []
+    real_read_patch = hub_review._read_patch_text
+
+    def spy_read_patch(path: Path) -> str:
+        patch_reads.append(str(path))
+        return real_read_patch(path)
+
+    monkeypatch.setattr(hub_review, "_read_patch_text", spy_read_patch)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+
+    ticket_error, ticket_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": ticket_thread,
+        "question": "Inherit out-of-root job?",
+        "supersede_decision_ids": ["dec-keep"],
+    })
+    assert ticket_error is True
+    assert ticket_payload["code"] == "policy_denied"
+    assert len(load_calls) == 1
+    assert build_calls == []
+    assert patch_reads == []
+
+    load_calls.clear()
+    fail_next[0] = True
+    open_error, open_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": open_thread,
+        "question": "Inherit out-of-root job?",
+    })
+    assert open_error is True
+    assert open_payload["code"] == "policy_denied"
+    assert len(load_calls) == 1
+    assert build_calls == []
+    assert patch_reads == []
+
+    fresh_hub = HubStore(store.root)
+    assert fresh_hub.get_decision("dec-keep")["status"] == "pending"
+    assert [item["decision_id"] for item in fresh_hub.list_decisions(thread_id=ticket_thread)] == ["dec-keep"]
+    assert fresh_hub.list_decisions(thread_id=open_thread) == []
+    assert fresh_hub.get_thread(ticket_thread, include_details=False)["state"] == "waiting_decision"
+    assert fresh_hub.get_thread(open_thread, include_details=False)["state"] == "open"
+
+
+def test_mcp_server_request_decision_single_read_job_roots_positive_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    job_id = _create_job(
+        store,
+        job_id="job-in-root",
+        state="awaiting_review",
+        source_cwd=str(allowed),
+        cwd=str(allowed),
+    )
+    _patch_path(store, job_id).write_text(
+        "diff --git a/ok.py b/ok.py\n+IN_ROOT_OK\n", encoding="utf-8", newline="\n"
+    )
+    thread_id = hub.create_thread(title="In root", cwd=str(allowed), job_id=job_id)["thread_id"]
+    real_load_job = store.load_job
+    load_calls: list[str] = []
+
+    def spy_load_job(target_job_id: str) -> dict[str, Any]:
+        load_calls.append(target_job_id)
+        return real_load_job(target_job_id)
+
+    monkeypatch.setattr(store, "load_job", spy_load_job)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+    is_error, payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Inherit in-root job?",
+    })
+    assert is_error is False
+    assert "IN_ROOT_OK" in payload["diff_excerpt"]
+    assert load_calls == [job_id]
+
+
+def test_mcp_server_request_decision_missing_job_roots_fails_closed(
+    tmp_path: Path,
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    job_id = _create_job(
+        store,
+        job_id="job-no-cwds",
+        state="awaiting_review",
+        source_cwd=None,
+        cwd=None,
+    )
+    _patch_path(store, job_id).write_text(
+        "diff --git a/none.py b/none.py\n+NO_ROOTS_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    thread_id = hub.create_thread(title="No cwds", cwd=str(allowed), job_id=job_id)["thread_id"]
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+    is_error, payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Inherit job without roots?",
+    })
+    assert is_error is True
+    assert payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=thread_id) == []
+    assert hub.get_thread(thread_id, include_details=False)["state"] == "open"
+
+    missing_error, missing_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Explicit missing job?",
+        "job_id": "job-does-not-exist",
+    })
+    assert missing_error is True
+    assert missing_payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=thread_id) == []
+
+
+def test_thread_get_decision_summary_uses_full_thread_latest_resolved(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Many resolved"})["thread_id"]
+    for index in range(51):
+        hub.request_decision(
+            thread_id, question=f"Q{index}?", requested_by="impl", decision_id=f"dec-{index:03d}"
+        )
+    for index in range(1, 51):
+        hub.submit_decision(f"dec-{index:03d}", decision="yes", decided_by="human")
+    hub.submit_decision("dec-000", decision="yes", decided_by="human")
+    with hub._connect(write=True) as conn:
+        conn.execute(
+            "UPDATE decisions SET resolved_at='2099-01-01T00:00:00+00:00' "
+            "WHERE thread_id=? AND decision_id<>'dec-000'",
+            (thread_id,),
+        )
+        conn.execute(
+            "UPDATE decisions SET resolved_at='2099-01-02T00:00:00+00:00' "
+            "WHERE decision_id='dec-000'"
+        )
+    detail = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    summary = detail["decision_summary"]
+    assert summary["latest_resolved_decision"]["decision_id"] == "dec-000"
+    assert summary["pending_count"] == 0
+    assert summary["pending_decision_ids"] == []
+    assert summary["pending_decision_ids_truncated"] is False
+
+    with hub._connect(write=True) as conn:
+        conn.execute(
+            "UPDATE decisions SET resolved_at='2099-01-03T00:00:00+00:00' "
+            "WHERE decision_id IN ('dec-010', 'dec-020')"
+        )
+    tied = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert tied["decision_summary"]["latest_resolved_decision"]["decision_id"] == "dec-020"
+
+
+def test_thread_get_decision_summary_signals_pending_truncation(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    thread_id = _call(store, "relaypass_thread_create", {"title": "Many pending"})["thread_id"]
+    for index in range(51):
+        hub.request_decision(
+            thread_id, question=f"Q{index}?", requested_by="impl", decision_id=f"dec-{index:03d}"
+        )
+    detail = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    summary = detail["decision_summary"]
+    assert summary["pending_count"] == 51
+    assert len(summary["pending_decision_ids"]) == 50
+    assert summary["pending_decision_ids_truncated"] is True
+
+    small_thread = _call(store, "relaypass_thread_create", {"title": "Few pending"})["thread_id"]
+    for index in range(2):
+        hub.request_decision(
+            small_thread, question=f"Q{index}?", requested_by="impl", decision_id=f"dec-small-{index}"
+        )
+    small = _call(store, "relaypass_thread_get", {"thread_id": small_thread})
+    small_summary = small["decision_summary"]
+    assert small_summary["pending_count"] == 2
+    assert len(small_summary["pending_decision_ids"]) == 2
+    assert small_summary["pending_decision_ids_truncated"] is False

@@ -4,8 +4,9 @@ from __future__ import annotations
 import re
 import sqlite3
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, Callable
 
+from . import hub_decisions
 from .core import RelayError, extract_blocking_findings, utc_now
 from .hub_artifacts import ArtifactStore
 from .hub_threads import (
@@ -162,6 +163,16 @@ class HubStore(ArtifactStore):
         for event in ("INSERT", "UPDATE", "DELETE"):
             conn.execute(f"""CREATE TRIGGER IF NOT EXISTS revision_annotations_{event}
                 AFTER {event} ON diff_annotations BEGIN UPDATE hub_revision SET revision=revision+1 WHERE id=1; END""")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
+        if "idempotency_key" not in columns:
+            conn.execute("ALTER TABLE decisions ADD COLUMN idempotency_key TEXT")
+        if "message_id" not in columns:
+            conn.execute("ALTER TABLE decisions ADD COLUMN message_id TEXT")
+        if "idempotency_payload_json" not in columns:
+            conn.execute("ALTER TABLE decisions ADD COLUMN idempotency_payload_json TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_thread_idempotency "
+            "ON decisions(thread_id, idempotency_key) WHERE idempotency_key IS NOT NULL")
 
     def create_diff_annotation(
         self, job_id: str, *, path: str, line: int, comment: str, side: str = "new",
@@ -312,7 +323,8 @@ class HubStore(ArtifactStore):
 
     def request_decision(self, thread_id: str, *, question: str, requested_by: str,
                          options: list[str] | None = None, context_packet: str = "", diff_excerpt: str = "",
-                         job_id: str | None = None, decision_id: str | None = None) -> dict[str, Any]:
+                         job_id: str | None = None, decision_id: str | None = None,
+                         supersede_decision_ids: list[str] | None = None) -> dict[str, Any]:
         thread_id = self.validate_id(thread_id, "thread_id")
         _require_text(question, "question")
         _require_text(requested_by, "requested_by")
@@ -323,50 +335,39 @@ class HubStore(ArtifactStore):
         job_id = _opt_job_id(job_id)
         opts = _string_list(options, "options")
         did = _opt_id(decision_id, "decision_id") or _new_id("dec")
-        now = utc_now()
         with self._connect(write=True) as conn:
             self._require_thread(conn, thread_id)
-            try:
-                _insert(conn, "decisions", {
-                    "decision_id": did, "thread_id": thread_id, "job_id": job_id, "status": "pending", "question": question,
-                    "options_json": _dumps(opts), "context_packet": context_packet, "diff_excerpt": diff_excerpt, "decision": None,
-                    "requested_by": requested_by, "rationale": None, "must_preserve_json": _dumps([]), "decided_by": None,
-                    "created_at": now, "resolved_at": None})
-            except sqlite3.IntegrityError as exc:
-                raise RelayError("decision_exists", f"Decision {did!r} already exists") from exc
-            _update(conn, "threads", "thread_id", thread_id, {"state": "waiting_decision", "updated_at": now})
-        return self.get_decision(did)
+            superseded = hub_decisions.create_decision(
+                conn, thread_id=thread_id, question=question, requested_by=requested_by, options=opts,
+                context_packet=context_packet, diff_excerpt=diff_excerpt, job_id=job_id, decision_id=did,
+                supersede_decision_ids=supersede_decision_ids)
+        return {**self.get_decision(did), "superseded_decision_ids": superseded}
+
+    def cancel_decision(self, decision_id: str, *, cancelled_by: str = "coordinator", reason: str = "",
+                        next_state: str = "planning") -> dict[str, Any]:
+        with self._connect(write=True) as conn:
+            return hub_decisions.cancel_decision(
+                conn, decision_id, cancelled_by=cancelled_by, reason=reason, next_state=next_state)
 
     def submit_decision(self, decision_id: str, *, decision: str, decided_by: str, rationale: str = "",
-                        must_preserve: list[str] | None = None, next_state: str = "planning") -> dict[str, Any]:
-        decision_id = self.validate_id(decision_id, "decision_id")
-        _require_text(decision, "decision")
-        _require_text(decided_by, "decided_by")
-        _validate_state(next_state, "next_state")
-        new_preserve = _string_list(must_preserve, "must_preserve")
-        now = utc_now()
+                        must_preserve: list[str] | None = None, next_state: str = "planning",
+                        message_body: str | None = None, message_sender: str | None = None,
+                        message_role: str = "reviewer", message_kind: str = "review",
+                        artifact_refs: list[str] | None = None, idempotency_key: str | None = None,
+                        cancel_decision_ids: list[str] | None = None,
+                        pre_resolve_check: Callable[[sqlite3.Connection, sqlite3.Row], None] | None = None,
+                        ) -> dict[str, Any]:
         with self._connect(write=True) as conn:
-            row = conn.execute("SELECT * FROM decisions WHERE decision_id=?", (decision_id,)).fetchone()
-            if row is None:
-                raise RelayError("decision_not_found", f"Decision {decision_id!r} not found")
-            if row["status"] != "pending":
-                raise RelayError("decision_not_pending", f"Decision {decision_id!r} is {row['status']}")
-            merged_dec = _merge_unique(_list_field(row, "must_preserve_json"), new_preserve)
-            _update(conn, "decisions", "decision_id", decision_id,
-                    {"status": "resolved", "decision": decision, "rationale": rationale,
-                     "must_preserve_json": _dumps(merged_dec), "decided_by": decided_by, "resolved_at": now})
-            thread_id = row["thread_id"]
-            trow = conn.execute("SELECT * FROM threads WHERE thread_id=?", (thread_id,)).fetchone()
-            if trow is not None:
-                merged_thread = _merge_unique(_list_field(trow, "must_preserve_json"), new_preserve)
-                new_state = trow["state"]
-                if new_state == "waiting_decision":
-                    remaining = _scalar(conn, "SELECT COUNT(*) FROM decisions WHERE thread_id=? AND status='pending'", (thread_id,))
-                    if remaining == 0:
-                        new_state = next_state
-                _update(conn, "threads", "thread_id", thread_id,
-                        {"state": new_state, "must_preserve_json": _dumps(merged_thread), "updated_at": now})
-        return self.get_decision(decision_id)
+            return hub_decisions.submit_decision(
+                conn, decision_id, decision=decision, decided_by=decided_by, rationale=rationale,
+                must_preserve=must_preserve, next_state=next_state, message_body=message_body,
+                message_sender=message_sender, message_role=message_role, message_kind=message_kind,
+                artifact_refs=artifact_refs, idempotency_key=idempotency_key,
+                cancel_decision_ids=cancel_decision_ids, pre_resolve_check=pre_resolve_check)
+
+    def latest_resolved_decision(self, thread_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            return hub_decisions.latest_resolved_decision(conn, thread_id)
 
     def get_decision(self, decision_id: str) -> dict[str, Any]:
         decision_id = self.validate_id(decision_id, "decision_id")
