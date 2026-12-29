@@ -4,6 +4,19 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.4] - 2026-12-29 — Atomic Decision Writeback, Cancellation & Commit-Range Diffs
+
+### Added
+
+- **Atomic Decision Writeback & Strict Idempotency (`relaypass/hub_decisions.py`, `relaypass/hub_store.py`, `relaypass/mcp_hub_decisions.py`, #82):** Extended `relaypass_submit_decision` and `HubStore.submit_decision` to optionally post the detailed review message (`message_body`, `message_sender`, `message_role`, `message_kind`, `artifact_refs`), cancel obsolete same-thread pending decision tickets (`cancel_decision_ids`), check `expected_head` inside the SQLite `BEGIN IMMEDIATE` write transaction, recompute thread state, and return read-back verification (`writeback_verified`, `deduplicated`, `verified_head`, `cancelled_decision_ids`) in a single atomic transaction. Persisted canonical request payloads (`decisions.idempotency_payload_json`, nullable additive migration) so exact retries deduplicate without re-running Git while conflicting payloads fail closed (`idempotency_conflict`).
+- **Obsolete Decision Cancellation & Supersede (`relaypass/hub_decisions.py`, `relaypass/hub_cli.py`, `relaypass/mcp_hub_decisions.py`, #82):** Added `HubStore.cancel_decision`, CLI `relaypass hub decision-cancel <decision_id> [--by ...] [--reason ...] [--next-state ...]`, and `supersede_decision_ids` on `relaypass_request_decision` so superseded or obsolete pending decision tickets no longer wedge threads in `waiting_decision`.
+- **Full-Thread Decision Summary (`relaypass/hub_decisions.py`, `relaypass/mcp_hub_decisions.py`, `relaypass/mcp_hub_tools.py`, #82):** Added `decision_summary` (`thread_state`, `pending_count`, `pending_decision_ids`, `pending_decision_ids_truncated`, `latest_decision`, `latest_resolved_decision` via full-thread SQL ordering) to `relaypass_thread_get(include_details=True)`.
+- **MCP Review Workflow Instructions & Strict Commit-Range Diffs (`relaypass/mcp_server.py`, `relaypass/mcp_repo_tools.py`, `relaypass/mcp_remote_tools.py`, #82):** Added vendor-neutral `SERVER_INSTRUCTIONS` to MCP `initialize` responses reminding remote reviewers to complete authorized writeback and read-back verification, and added `head_ref` to `relaypass_repo_diff` (resolving both endpoints to undecorated full hex OIDs, independently checking `git cat-file -t == commit` to reject negated `^` refs and blob path collisions, and always separating revisions from paths with `--`) plus `resolve_head(cwd)`. Kept MCP tool counts unchanged (`hub-review=16`, `full=40`).
+
+### Security & Policy
+
+- **Fail-Closed Root Enforcement for Inherited Thread `cwd` & `job_id` (`relaypass/mcp_server.py`, `relaypass/mcp_tools.py`, `relaypass/mcp_hub_decisions.py`, `relaypass/hub_review.py`, #82):** Forwarded `policy.allowed_roots` to `relaypass_submit_decision` and `relaypass_request_decision`, validating both explicit and thread-inherited `cwd` paths inside the write lock before calling `resolve_head`, and validating explicit or thread-inherited `job_id` (`source_cwd` / `cwd`) fail-closed via `_load_and_check_job_roots` and reusing that verified job dict in `build_decision_context_packet(..., job=verified_job)` so transient metadata read errors cannot bypass root restrictions.
+
 ## [2.4.3] - 2026-12-21 — Residual Pre-Freeze Security, TOCTOU, Slot & Systemd Hardening
 
 ### Security & Policy

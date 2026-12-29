@@ -56,11 +56,11 @@ remote clients reach the same tools through the Streamable HTTP MCP transport on
 | `relaypass_artifact_put` | Upload a file, patch, report or bundle. |
 | `relaypass_artifact_list` | Page through published metadata. |
 | `relaypass_artifact_get` | Verify and read an artifact by ID. |
-| `relaypass_thread_get` | Fetch one thread with message, pending decision, pending approval, and reservation counts plus decision and review details. |
+| `relaypass_thread_get` | Fetch one thread with message, pending decision, pending approval, and reservation counts plus `decision_summary` and decision/review details. |
 | `relaypass_post_message` | Append a structured thread message (role, kind, recipient, artifact refs, optional idempotency key). |
 | `relaypass_inbox` | Page through thread or global messages using a monotonic cursor. |
-| `relaypass_request_decision` | Pause a thread in `waiting_decision` with a bounded context packet, diff excerpt, and options. |
-| `relaypass_submit_decision` | Resolve a pending decision ticket with the chosen option, rationale, and `must_preserve` updates. |
+| `relaypass_request_decision` | Pause a thread in `waiting_decision` with a bounded context packet, diff excerpt, options, and optional `supersede_decision_ids`. |
+| `relaypass_submit_decision` | Atomically resolve a pending decision ticket with optional review message (`message_body`), `idempotency_key`, `expected_head`, `cancel_decision_ids`, and `must_preserve` updates. |
 | `relaypass_decisions` | Read one decision ticket or list decision tickets filtered by thread or status. |
 | `relaypass_reserve_files` | Record an advisory time-bounded path reservation, report overlapping active reservations, and release by reservation ID. |
 | `relaypass_approvals` | Inspect one local approval ticket or list approval tickets filtered by status, thread, or job. |
@@ -107,6 +107,7 @@ relaypass hub status --state-dir <state-dir>
 relaypass hub threads --state waiting_decision --job-id <job-id> --limit 50
 relaypass hub approvals --status pending --thread-id <thread-id> --limit 50
 relaypass hub decisions --status pending --thread-id <thread-id> --limit 50
+relaypass hub decision-cancel <decision-id> --by local_user --reason "superseded" --state-dir <state-dir>
 ```
 
 `hub threads` enriches each thread with the linked `exec_state` from `JobStore`. `hub status` returns summary
