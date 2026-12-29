@@ -36,19 +36,39 @@ def _hub(store: JobStore) -> HubStore:
     return HubStore(store.root)
 
 
-def _check_job_roots(store: JobStore, job_id: str, allowed_roots: tuple[Path, ...]) -> None:
-    if not isinstance(job_id, str):
-        return
+def _load_and_check_job_roots(
+    store: JobStore, job_id: str, allowed_roots: tuple[Path, ...]
+) -> dict[str, Any]:
+    if not isinstance(job_id, str) or not job_id.strip():
+        raise RelayError("policy_denied", "Cannot verify allowed_roots for invalid job_id")
     try:
         job = store.load_job(job_id)
-    except (RelayError, OSError, ValueError):
-        return
+    except RelayError as exc:
+        if exc.code == "policy_denied":
+            raise
+        raise RelayError(
+            "policy_denied", f"Cannot verify allowed_roots for job {job_id}: {exc.message}"
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise RelayError("policy_denied", f"Cannot verify allowed_roots for job {job_id}: {exc}") from exc
+    if not isinstance(job, dict):
+        raise RelayError("policy_denied", f"Cannot verify allowed_roots for job {job_id}: invalid job metadata")
+    checked = False
     for field in ("source_cwd", "cwd"):
         value = job.get(field)
-        if isinstance(value, str) and value.strip():
-            canonicalize_under_roots(
-                value, allowed_roots, label=f"job {job_id} {field}", allow_missing_leaf=True
-            )
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise RelayError("policy_denied", f"Cannot verify allowed_roots for job {job_id}: invalid {field}")
+        canonicalize_under_roots(
+            value, allowed_roots, label=f"job {job_id} {field}", allow_missing_leaf=True
+        )
+        checked = True
+    if not checked:
+        raise RelayError(
+            "policy_denied", f"Cannot verify allowed_roots for job {job_id}: missing source_cwd and cwd"
+        )
+    return job
 
 
 def _request_decision(
@@ -59,8 +79,9 @@ def _request_decision(
     thread = hub.get_thread(thread_id, include_details=False)
     resolved_job_id = args.get("job_id") or thread.get("job_id")
     resolved_cwd = args.get("cwd") or thread.get("cwd")
+    verified_job: dict[str, Any] | None = None
     if resolved_job_id and allowed_roots:
-        _check_job_roots(store, resolved_job_id, allowed_roots)
+        verified_job = _load_and_check_job_roots(store, resolved_job_id, allowed_roots)
     context_packet = _arg(args, "context_packet", "")
     diff_excerpt = _arg(args, "diff_excerpt", "")
     auto_context = _arg(args, "auto_context", True)
@@ -72,6 +93,7 @@ def _request_decision(
         packet = build_decision_context_packet(
             store,
             job_id=resolved_job_id or None,
+            job=verified_job,
             cwd=cwd_path,
             extra_context=context_packet,
         )

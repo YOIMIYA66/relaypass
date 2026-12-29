@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+import relaypass.hub_review as hub_review
 import relaypass.mcp_hub_decisions as mcp_hub_decisions
 from relaypass.core import RelayError
 from relaypass.hub_store import (
@@ -16,6 +17,7 @@ from relaypass.hub_store import (
     COLLAB_STATES,
     MESSAGE_KINDS,
     MESSAGE_ROLES,
+    HubStore,
 )
 from relaypass.mcp_hub_tools import (
     HUB_READ_ONLY_TOOLS,
@@ -1087,6 +1089,169 @@ def test_mcp_server_request_decision_allows_in_root_thread_job_id_explicit_and_i
     assert "INSIDE_MARKER" in inherited["diff_excerpt"]
     assert len(calls) == 2
     assert len(hub.list_decisions(thread_id=thread_id, limit=50)) == 2
+
+
+def test_mcp_server_request_decision_transient_load_failure_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside" / "repo"
+    outside.mkdir(parents=True, exist_ok=True)
+    job_id = _create_job(
+        store,
+        job_id="job-out-source",
+        state="awaiting_review",
+        source_cwd=str(outside),
+        cwd=str(allowed),
+    )
+    _patch_path(store, job_id).write_text(
+        "diff --git a/leak.py b/leak.py\n+TEST_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    ticket_thread = hub.create_thread(title="With ticket", cwd=str(allowed), job_id=job_id)["thread_id"]
+    hub.request_decision(ticket_thread, question="Old?", requested_by="impl", decision_id="dec-keep")
+    open_thread = hub.create_thread(title="Fresh open", cwd=str(allowed), job_id=job_id)["thread_id"]
+
+    real_load_job = store.load_job
+    load_calls: list[str] = []
+    fail_next = [True]
+
+    def flaky_load_job(target_job_id: str) -> dict[str, Any]:
+        load_calls.append(target_job_id)
+        if fail_next[0]:
+            fail_next[0] = False
+            raise OSError("simulated transient read failure")
+        return real_load_job(target_job_id)
+
+    monkeypatch.setattr(store, "load_job", flaky_load_job)
+    build_calls: list[dict[str, Any]] = []
+
+    def fail_build(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        build_calls.append(kwargs)
+        raise AssertionError("build_decision_context_packet must not be called")
+
+    monkeypatch.setattr(mcp_hub_decisions, "build_decision_context_packet", fail_build)
+    patch_reads: list[str] = []
+    real_read_patch = hub_review._read_patch_text
+
+    def spy_read_patch(path: Path) -> str:
+        patch_reads.append(str(path))
+        return real_read_patch(path)
+
+    monkeypatch.setattr(hub_review, "_read_patch_text", spy_read_patch)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+
+    ticket_error, ticket_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": ticket_thread,
+        "question": "Inherit out-of-root job?",
+        "supersede_decision_ids": ["dec-keep"],
+    })
+    assert ticket_error is True
+    assert ticket_payload["code"] == "policy_denied"
+    assert len(load_calls) == 1
+    assert build_calls == []
+    assert patch_reads == []
+
+    load_calls.clear()
+    fail_next[0] = True
+    open_error, open_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": open_thread,
+        "question": "Inherit out-of-root job?",
+    })
+    assert open_error is True
+    assert open_payload["code"] == "policy_denied"
+    assert len(load_calls) == 1
+    assert build_calls == []
+    assert patch_reads == []
+
+    fresh_hub = HubStore(store.root)
+    assert fresh_hub.get_decision("dec-keep")["status"] == "pending"
+    assert [item["decision_id"] for item in fresh_hub.list_decisions(thread_id=ticket_thread)] == ["dec-keep"]
+    assert fresh_hub.list_decisions(thread_id=open_thread) == []
+    assert fresh_hub.get_thread(ticket_thread, include_details=False)["state"] == "waiting_decision"
+    assert fresh_hub.get_thread(open_thread, include_details=False)["state"] == "open"
+
+
+def test_mcp_server_request_decision_single_read_job_roots_positive_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    job_id = _create_job(
+        store,
+        job_id="job-in-root",
+        state="awaiting_review",
+        source_cwd=str(allowed),
+        cwd=str(allowed),
+    )
+    _patch_path(store, job_id).write_text(
+        "diff --git a/ok.py b/ok.py\n+IN_ROOT_OK\n", encoding="utf-8", newline="\n"
+    )
+    thread_id = hub.create_thread(title="In root", cwd=str(allowed), job_id=job_id)["thread_id"]
+    real_load_job = store.load_job
+    load_calls: list[str] = []
+
+    def spy_load_job(target_job_id: str) -> dict[str, Any]:
+        load_calls.append(target_job_id)
+        return real_load_job(target_job_id)
+
+    monkeypatch.setattr(store, "load_job", spy_load_job)
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+    is_error, payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Inherit in-root job?",
+    })
+    assert is_error is False
+    assert "IN_ROOT_OK" in payload["diff_excerpt"]
+    assert load_calls == [job_id]
+
+
+def test_mcp_server_request_decision_missing_job_roots_fails_closed(
+    tmp_path: Path,
+) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    allowed = tmp_path / "allowed" / "repo"
+    allowed.mkdir(parents=True, exist_ok=True)
+    job_id = _create_job(
+        store,
+        job_id="job-no-cwds",
+        state="awaiting_review",
+        source_cwd=None,
+        cwd=None,
+    )
+    _patch_path(store, job_id).write_text(
+        "diff --git a/none.py b/none.py\n+NO_ROOTS_MARKER\n", encoding="utf-8", newline="\n"
+    )
+    thread_id = hub.create_thread(title="No cwds", cwd=str(allowed), job_id=job_id)["thread_id"]
+    server = RelaypassMcpServer(
+        store, policy=build_mcp_policy(allowed_roots=[allowed], tool_profile="full")
+    )
+    is_error, payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Inherit job without roots?",
+    })
+    assert is_error is True
+    assert payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=thread_id) == []
+    assert hub.get_thread(thread_id, include_details=False)["state"] == "open"
+
+    missing_error, missing_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Explicit missing job?",
+        "job_id": "job-does-not-exist",
+    })
+    assert missing_error is True
+    assert missing_payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=thread_id) == []
 
 
 def test_thread_get_decision_summary_uses_full_thread_latest_resolved(tmp_path: Path) -> None:

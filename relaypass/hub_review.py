@@ -334,6 +334,7 @@ def build_decision_context_packet(
     store: JobStore,
     *,
     job_id: str | None = None,
+    job: dict[str, Any] | None = None,
     cwd: Path | None = None,
     extra_context: str = "",
     max_packet_bytes: int = MAX_PACKET_BYTES,
@@ -351,8 +352,8 @@ def build_decision_context_packet(
     pre_rules: list[str] = []
     if job_id is not None:
         job_id_text = _require_text("job_id", job_id)
-        job = store.load_job(job_id_text)
-        sections.extend(["## Job Context", _job_metadata_text(job, job_id_text)])
+        loaded_job = job if job is not None else store.load_job(job_id_text)
+        sections.extend(["## Job Context", _job_metadata_text(loaded_job, job_id_text)])
         raw_diff = _read_patch_text(store.job_dir(job_id_text) / "changes.patch")
     elif cwd is not None:
         status_text, raw_diff, source_diff_truncated, pre_redactions, pre_rules = _git_context(Path(cwd))
