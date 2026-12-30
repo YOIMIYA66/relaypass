@@ -378,7 +378,9 @@ def _thread_tool_specs() -> tuple[ToolSpec, ...]:
         ),
         (
             "relaypass_thread_get",
-            "Get one collaboration thread with linked execution state and decision/review details.",
+            "Get one collaboration thread with linked execution state, decision_summary, and decision/review details. "
+            "For authorized pending-decision reviews, resolve via relaypass_submit_decision rather than leaving the "
+            "ticket pending.",
             {
                 "thread_id": ("string", "Identifier of the thread to inspect."),
                 "include_details": (
