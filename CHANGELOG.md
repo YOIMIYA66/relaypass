@@ -4,6 +4,13 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.5] - 2026-12-30 — MCP 2025-03-26 ToolAnnotations & Workflow-Guided Tool Descriptions
+
+### Added
+
+- **MCP `2025-03-26` `ToolAnnotations` (`relaypass/mcp_profiles.py`, `relaypass/mcp_tools.py`, #84):** Added explicit, fail-closed `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) to all 40 exported MCP tools rather than leaving clients on the MCP spec's destructive/open-world defaults. All 19 read-only tools maintain 1:1 parity with `mcp_policy._READ_ONLY_TOOLS` (`readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false`), local Hub decision/review writeback tools declare `destructiveHint=false, openWorldHint=false` (with `idempotentHint=true` for `relaypass_submit_decision`, `relaypass_thread_update`, `relaypass_submit_review`, and `relaypass_request_revision`), destructive local job operations declare `destructiveHint=true`, backend CLI execution tools declare `openWorldHint=true`, and unknown tool names fail closed.
+- **Workflow-Guided Decision Tool Descriptions & Refresh-Aware Hashing (`relaypass/mcp_hub_decisions.py`, `relaypass/mcp_hub_tools.py`, `relaypass/mcp_profiles.py`, #84):** Updated `relaypass_decisions`, `relaypass_thread_get`, and `relaypass_submit_decision` descriptions to surface the authorized atomic writeback loop directly inside `tools/list` (independent of whether a remote MCP client forwards `initialize.instructions`), and included `description` and `annotations` in `tool_catalog_snapshot()` so `relaypass tunnel doctor` flags `refresh_recommended: true` after metadata changes.
+
 ## [2.4.4] - 2026-12-29 — Atomic Decision Writeback, Cancellation & Commit-Range Diffs
 
 ### Added

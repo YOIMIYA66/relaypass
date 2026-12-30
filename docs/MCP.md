@@ -101,7 +101,7 @@ tool surface (enforced fail-closed on both `tools/list` and `tools/call`):
 | --- | --- |
 | `initialize` | Negotiates `protocolVersion`; supported versions are `2025-03-26` and `2024-11-05`, and an unknown version falls back to the latest supported one. Returns `capabilities.tools.listChanged = false`, `capabilities.resources = {"listChanged": false, "subscribe": false}`, `capabilities.prompts.listChanged = false`, `serverInfo` with the server name and relaypass version, and vendor-neutral `instructions` summarizing review writeback and read-back verification rules. |
 | `ping` | Returns an empty result. |
-| `tools/list` | Returns the active tool definitions (all 40 under `--tool-profile full`, or the 16 collaboration/read-only tools under `--tool-profile hub-review`) with their JSON Schema `inputSchema`. |
+| `tools/list` | Returns the active tool definitions (all 40 under `--tool-profile full`, or the 16 collaboration/read-only tools under `--tool-profile hub-review`) with their JSON Schema `inputSchema` and standard MCP `2025-03-26` `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). |
 | `tools/call` | Validates arguments, dispatches the tool, and returns an MCP tool result. A valid `params._meta.progressToken` opts into real-time `notifications/progress` messages. |
 | `resources/list` | Lists up to 50 recent persisted jobs as `relaypass://job/<job_id>` and up to 25 recent flow checkpoints as `relaypass://flow/<flow_id>` resources (`application/json`). |
 | `resources/templates/list` | Advertises the `relaypass://job/{job_id}`, `relaypass://job/{job_id}/report`, and `relaypass://flow/{flow_id}` URI templates. |
