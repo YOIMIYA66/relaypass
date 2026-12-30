@@ -4,6 +4,7 @@ from typing import Any
 
 from relaypass.hub_workbench import (
     SNAPSHOT_SCHEMA_VERSION,
+    build_decision_review_prompt,
     build_handoff_prompt,
     normalize_workbench_snapshot,
     render_workbench_html,
@@ -212,6 +213,50 @@ def test_build_handoff_prompt_decision_and_approval() -> None:
         assert prompt.strip() == prompt
 
 
+def test_build_decision_review_prompt_plain_text_and_options() -> None:
+    full = build_decision_review_prompt(
+        "dec-123",
+        "thr-456",
+        cwd="/workspace/app",
+        expected_head="a8fa674",
+    )
+    assert full == (
+        "Review pending relaypass decision dec-123 "
+        "(thread thr-456, cwd /workspace/app, expected_head a8fa674) via MCP. "
+        "Writeback authorized: submit one atomic relaypass_submit_decision call "
+        "(with message_body, idempotency_key, and expected_head=a8fa674) and verify writeback_verified=true. "
+        "Do not modify repo code or grant execution approval."
+    )
+    minimal = build_decision_review_prompt("dec-123")
+    assert minimal == (
+        "Review pending relaypass decision dec-123 via MCP. "
+        "Writeback authorized: submit one atomic relaypass_submit_decision call "
+        "(with message_body, idempotency_key, and expected_head) and verify writeback_verified=true. "
+        "Do not modify repo code or grant execution approval."
+    )
+    readonly = build_decision_review_prompt(
+        "dec-123",
+        "thr-456",
+        cwd="/workspace/app",
+        expected_head="a8fa674",
+        authorize_writeback=False,
+    )
+    assert readonly == (
+        "Review pending relaypass decision dec-123 "
+        "(thread thr-456, cwd /workspace/app, expected_head a8fa674) via MCP "
+        "(read-only; do not write back, modify repo code, or grant execution approval)."
+    )
+    for prompt in (
+        full,
+        minimal,
+        readonly,
+        build_decision_review_prompt("dec-1\nline", "thr\t2", cwd="/repo\npath", expected_head="dead\nbeef"),
+    ):
+        assert "\n" not in prompt
+        assert "`" not in prompt
+        assert prompt.strip() == prompt
+
+
 def test_render_self_contained_html5() -> None:
     output = render_workbench_html(_full_snapshot())
     assert output.startswith("<!DOCTYPE html>")
@@ -367,9 +412,29 @@ def test_render_escapes_all_user_data_xss() -> None:
     assert html.count("<script>") == 1
 
 
+def test_render_decision_card_has_dual_copy_buttons_with_thread_cwd() -> None:
+    html = render_workbench_html(_full_snapshot())
+    short_prompt = build_handoff_prompt("decision", "dec-123", "thr-456")
+    writeback_prompt = build_decision_review_prompt("dec-123", "thr-456", cwd="/workspace/app")
+    assert f'<code class="prompt">{short_prompt}</code>' in html
+    assert f'data-copy="{short_prompt}">Copy</button>' in html
+    assert f'data-copy="{writeback_prompt}" data-label="Copy writeback">Copy writeback</button>' in html
+    assert "button.dataset.label || 'Copy'" in html
+
+    without_thread = render_workbench_html({"pending_decisions": [{"decision_id": "dec-solo", "question": "Solo?"}]})
+    solo_writeback = build_decision_review_prompt("dec-solo")
+    assert f'data-copy="{solo_writeback}" data-label="Copy writeback">Copy writeback</button>' in without_thread
+
+
 def test_render_escapes_ids_in_copy_attributes() -> None:
     evil_id = 'apr-1" onclick="evil()'
-    snapshot = {"pending_approvals": [{"approval_id": evil_id, "action": "do it"}]}
+    evil_cwd = '/repo/" onclick="evil()'
+    snapshot = {
+        "pending_approvals": [{"approval_id": evil_id, "action": "do it"}],
+        "pending_decisions": [{"decision_id": 'dec-1" onclick="evil()', "thread_id": "thr-1", "question": "check"}],
+        "threads": [{"thread_id": "thr-1", "cwd": evil_cwd}],
+    }
     html = render_workbench_html(snapshot)
     assert '" onclick="evil()' not in html
     assert "data-copy=\"relaypass approve apr-1&quot; onclick=&quot;evil()\"" in html
+    assert "dec-1&quot; onclick=&quot;evil() (thread thr-1, cwd /repo/&quot; onclick=&quot;evil())" in html

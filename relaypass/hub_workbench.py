@@ -179,6 +179,42 @@ def build_handoff_prompt(ticket_kind: str, ticket_id: str, thread_id: str | None
     return f"Inspect pending relaypass {kind} {ident}{thread_note} locally."
 
 
+def build_decision_review_prompt(
+    decision_id: str,
+    thread_id: str | None = None,
+    *,
+    cwd: str | None = None,
+    expected_head: str | None = None,
+    authorize_writeback: bool = True,
+) -> str:
+    ident = " ".join(_text(decision_id).split())
+    thread = " ".join(_text(thread_id).split()) if thread_id is not None else ""
+    repo = " ".join(_text(cwd).split()) if cwd is not None else ""
+    head = " ".join(_text(expected_head).split()) if expected_head is not None else ""
+    details = [
+        part
+        for part in (
+            f"thread {thread}" if thread else "",
+            f"cwd {repo}" if repo else "",
+            f"expected_head {head}" if head else "",
+        )
+        if part
+    ]
+    meta = f" ({', '.join(details)})" if details else ""
+    if not authorize_writeback:
+        return (
+            f"Review pending relaypass decision {ident}{meta} via MCP "
+            "(read-only; do not write back, modify repo code, or grant execution approval)."
+        )
+    head_arg = f"expected_head={head}" if head else "expected_head"
+    return (
+        f"Review pending relaypass decision {ident}{meta} via MCP. "
+        "Writeback authorized: submit one atomic relaypass_submit_decision call "
+        f"(with message_body, idempotency_key, and {head_arg}) and verify writeback_verified=true. "
+        "Do not modify repo code or grant execution approval."
+    )
+
+
 def _esc(value: Any) -> str:
     return html.escape(_text(value), quote=True)
 
@@ -201,8 +237,9 @@ def _pill(kind: str, value: str) -> str:
     )
 
 
-def _copy_button(text: str) -> str:
-    return f'<button type="button" class="copy-btn" data-copy="{_esc(text)}">Copy</button>'
+def _copy_button(text: str, label: str = "Copy") -> str:
+    label_attr = f' data-label="{_esc(label)}"' if label != "Copy" else ""
+    return f'<button type="button" class="copy-btn" data-copy="{_esc(text)}"{label_attr}>{_esc(label)}</button>'
 
 
 def _meta_bits(pairs: list[tuple[str, str]]) -> str:
@@ -227,10 +264,15 @@ def _render_kpis(snapshot: dict[str, Any]) -> str:
     return '<section class="kpis" aria-label="Overview">' + "".join(cells) + "</section>"
 
 
-def _render_decision_card(item: dict[str, Any]) -> str:
+def _render_decision_card(
+    item: dict[str, Any], *, cwd: str | None = None, expected_head: str | None = None
+) -> str:
     decision_id = _text(item.get("decision_id"))
     thread_id = _text(item.get("thread_id"))
     prompt = build_handoff_prompt("decision", decision_id, thread_id or None)
+    writeback_prompt = build_decision_review_prompt(
+        decision_id, thread_id or None, cwd=cwd, expected_head=expected_head, authorize_writeback=True
+    )
     meta = _meta_bits([
         ("thread", thread_id), ("job", _text(item.get("job_id"))),
         ("by", _text(item.get("requested_by"))), ("", _text(item.get("created_at"))),
@@ -246,7 +288,8 @@ def _render_decision_card(item: dict[str, Any]) -> str:
         f'{_pill("collab", _text(item.get("status")))}</div>'
         f'<h3 class="question">{_esc(item.get("question"))}</h3>'
         f'{meta}{options_html}{context_html}{diff_html}'
-        f'<div class="copy-row"><code class="prompt">{_esc(prompt)}</code>{_copy_button(prompt)}</div>'
+        f'<div class="copy-row"><code class="prompt">{_esc(prompt)}</code>'
+        f'<span class="copy-actions">{_copy_button(prompt)}{_copy_button(writeback_prompt, "Copy writeback")}</span></div>'
         "</article>"
     )
 
@@ -282,8 +325,13 @@ def _render_inbox(snapshot: dict[str, Any]) -> str:
         '<span class="panel-sub">WAITING_DECISION &amp; WAITING_APPROVAL</span></div>',
     ]
     if decisions:
+        thread_cwd = {
+            tid: cwd
+            for thread in _items(snapshot.get("threads"))
+            if (tid := _text(thread.get("thread_id"))) and (cwd := _text(thread.get("cwd")))
+        }
         parts.append(f'<h3 class="group-title">Pending Decisions <span class="count">{len(decisions)}</span></h3>')
-        parts.extend(_render_decision_card(item) for item in decisions)
+        parts.extend(_render_decision_card(item, cwd=thread_cwd.get(_text(item.get("thread_id")))) for item in decisions)
     if approvals:
         parts.append(f'<h3 class="group-title">Pending Approvals <span class="count">{len(approvals)}</span></h3>')
         parts.extend(_render_approval_card(item) for item in approvals)
@@ -482,7 +530,7 @@ pre{margin:8px 0 0;padding:10px 12px;background:var(--surface-2);border:1px soli
 .meta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:12px;margin:4px 0}.options,.findings ul{margin:6px 0 10px;padding-left:20px}.options li,.findings li{overflow-wrap:anywhere}
 .fold{margin:8px 0}.fold summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:12.5px;padding:2px 0}
 .copy-row,.cli-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:8px;padding:8px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px}
-.copy-row code,.cli-row code{background:transparent;border:0;padding:0;font-size:12.5px;overflow-wrap:anywhere}.copy-row .prompt{flex:1 1 260px}.copy-btn{white-space:nowrap;flex:none;padding:4px 10px;font-size:12px}.copy-btn.is-copied{border-color:var(--ok);color:var(--ok)}
+.copy-row code,.cli-row code{background:transparent;border:0;padding:0;font-size:12.5px;overflow-wrap:anywhere}.copy-row .prompt{flex:1 1 260px}.copy-actions{display:inline-flex;flex-wrap:wrap;gap:6px;flex:none}.copy-btn{white-space:nowrap;flex:none;padding:4px 10px;font-size:12px}.copy-btn.is-copied{border-color:var(--ok);color:var(--ok)}
 .pill,.verdict-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;border:1px solid transparent;font-size:11.5px;font-weight:650;line-height:1.5;white-space:nowrap;font-family:var(--mono)}
 .verdict-pill{text-transform:uppercase;letter-spacing:.05em}.pill-kind{font-size:9px;text-transform:uppercase;letter-spacing:.08em;opacity:.72;font-weight:700}
 .pill.ok,.verdict-pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.warn,.verdict-pill.warn{background:var(--warn-bg);color:var(--warn)}.pill.danger,.verdict-pill.danger{background:var(--danger-bg);color:var(--danger)}.pill.info,.verdict-pill.info{background:var(--info-bg);color:var(--info)}
@@ -572,7 +620,7 @@ _JS = """
     copyText(button.dataset.copy || '').then((ok) => {
       button.classList.toggle('is-copied', ok);
       button.textContent = ok ? 'Copied' : 'Copy failed';
-      window.setTimeout(() => { button.classList.remove('is-copied'); button.textContent = 'Copy'; }, 1400);
+      window.setTimeout(() => { button.classList.remove('is-copied'); button.textContent = button.dataset.label || 'Copy'; }, 1400);
     });
   });
 })();
