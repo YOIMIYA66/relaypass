@@ -15,6 +15,7 @@ from .flow_spec import load_flow_spec, run_flow_spec
 from .mcp_async import AsyncJobManager
 from .mcp_hub_tools import build_hub_tool_specs
 from .mcp_policy import FlowCache, _flow_cache_key
+from .mcp_profiles import tool_annotations_for
 from .mcp_remote_tools import build_remote_tool_specs
 from .probe_cache import probe_backends_cached
 from .prune import prune_jobs
@@ -267,7 +268,12 @@ def _define(
         schema_props[key] = {"type": kind, "description": text, **extra}
     _SPECS[name] = (properties, required)
     _HANDLERS[name] = handler
-    return {"name": name, "description": description, "inputSchema": {"type": "object", "properties": schema_props, "required": list(required)}}
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {"type": "object", "properties": schema_props, "required": list(required)},
+        "annotations": tool_annotations_for(name),
+    }
 
 
 MCP_TOOLS: tuple[dict[str, Any], ...] = (

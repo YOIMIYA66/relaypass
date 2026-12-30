@@ -10,11 +10,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from relaypass import __version__
+from relaypass import __version__, mcp_profiles
 from relaypass.cli_parsers import build_parser
 from relaypass.core import RelayError
 from relaypass.mcp_http import McpHttpConfig, create_mcp_http_server, run_mcp_command
-from relaypass.mcp_policy import build_mcp_policy, check_tool_policy
+from relaypass.mcp_policy import _READ_ONLY_TOOLS, build_mcp_policy, check_tool_policy
 from relaypass.mcp_profiles import (
     DEFAULT_TOOL_PROFILE,
     HUB_REVIEW_TOOLS,
@@ -22,6 +22,7 @@ from relaypass.mcp_profiles import (
     allowed_tools_for_profile,
     filter_tool_definitions,
     normalize_tool_profile,
+    tool_annotations_for,
     tool_catalog_snapshot,
 )
 from relaypass.mcp_server import RelaypassMcpServer
@@ -176,3 +177,83 @@ def test_check_tool_policy_blocks_unknown_tool_under_profile(tmp_path: Path) -> 
     with pytest.raises(RelayError) as exc_info:
         check_tool_policy(policy, store, "nonexistent_tool", {})
     assert exc_info.value.code == "policy_denied"
+
+
+def test_all_tools_declare_valid_annotations_with_read_only_policy_parity() -> None:
+    tools = list_tool_definitions()
+    assert len(tools) == 40
+    assert mcp_profiles._READ_ONLY_TOOLS == _READ_ONLY_TOOLS
+    buckets = (
+        mcp_profiles._READ_ONLY_TOOLS,
+        mcp_profiles._IDEMPOTENT_WRITE_TOOLS,
+        mcp_profiles._NON_IDEMPOTENT_WRITE_TOOLS,
+        mcp_profiles._DESTRUCTIVE_LOCAL_TOOLS,
+        mcp_profiles._OPEN_WORLD_REVIEW_TOOLS,
+        mcp_profiles._OPEN_WORLD_EXECUTION_TOOLS,
+    )
+    assert sum(len(bucket) for bucket in buckets) == len(tools)
+    assert set().union(*buckets) == {tool["name"] for tool in tools}
+    expected_keys = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+    for tool in tools:
+        annotations = tool["annotations"]
+        assert set(annotations) == expected_keys
+        assert all(isinstance(value, bool) for value in annotations.values())
+        if tool["name"] in _READ_ONLY_TOOLS:
+            assert annotations["readOnlyHint"] is True
+            assert annotations["destructiveHint"] is False
+            assert annotations["openWorldHint"] is False
+        else:
+            assert annotations["readOnlyHint"] is False
+
+
+def test_annotations_classify_hub_write_destructive_and_backend_tools() -> None:
+    by_name = {tool["name"]: tool["annotations"] for tool in list_tool_definitions()}
+    for name in (
+        "relaypass_submit_decision",
+        "relaypass_post_message",
+        "relaypass_thread_update",
+        "relaypass_submit_review",
+        "relaypass_request_revision",
+        "relaypass_artifact_put",
+    ):
+        assert by_name[name]["destructiveHint"] is False
+        assert by_name[name]["openWorldHint"] is False
+    assert by_name["relaypass_submit_decision"]["idempotentHint"] is True
+    assert by_name["relaypass_post_message"]["idempotentHint"] is False
+    assert by_name["relaypass_artifact_put"]["idempotentHint"] is False
+
+    for name in (
+        "relaypass_apply",
+        "relaypass_revert",
+        "relaypass_prune",
+        "relaypass_start",
+        "relaypass_cycle",
+        "relaypass_dispatch",
+    ):
+        assert by_name[name]["destructiveHint"] is True
+    for name in ("relaypass_start", "relaypass_review", "relaypass_dispatch"):
+        assert by_name[name]["openWorldHint"] is True
+
+
+def test_annotations_fail_closed_for_unknown_tool_and_return_fresh_dicts() -> None:
+    assert tool_annotations_for("unknown_future_tool") == {
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": True,
+    }
+    first = tool_annotations_for("relaypass_probe")
+    first["readOnlyHint"] = False
+    assert tool_annotations_for("relaypass_probe")["readOnlyHint"] is True
+
+
+def test_tool_catalog_snapshot_changes_when_description_or_annotations_change() -> None:
+    baseline = tool_catalog_snapshot(list_tool_definitions(), version=__version__, profile="full")
+
+    desc_tools = list_tool_definitions()
+    desc_tools[0]["description"] = desc_tools[0]["description"] + " (edited)"
+    assert tool_catalog_snapshot(desc_tools, version=__version__, profile="full")["tools_hash"] != baseline["tools_hash"]
+
+    ann_tools = list_tool_definitions()
+    ann_tools[0]["annotations"]["readOnlyHint"] = not ann_tools[0]["annotations"]["readOnlyHint"]
+    assert tool_catalog_snapshot(ann_tools, version=__version__, profile="full")["tools_hash"] != baseline["tools_hash"]

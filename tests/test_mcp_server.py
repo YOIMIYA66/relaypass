@@ -240,8 +240,12 @@ def test_tools_list_declares_all_fifteen_valid_schemas():
     tools = RelaypassMcpServer().handle_message(_request("tools/list"))["result"]["tools"]
     assert {tool["name"] for tool in tools} == EXPECTED_TOOLS
     assert len(tools) == 40
+    expected_annotation_keys = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
     for tool in tools:
         assert isinstance(tool["description"], str) and tool["description"]
+        annotations = tool["annotations"]
+        assert set(annotations) == expected_annotation_keys
+        assert all(isinstance(value, bool) for value in annotations.values())
         schema = tool["inputSchema"]
         assert schema["type"] == "object"
         assert set(schema["required"]) <= set(schema["properties"])
@@ -254,8 +258,17 @@ def test_tools_list_returns_defensive_copies():
     tools = mcp_tools.list_tool_definitions()
     tools[0]["name"] = "mutated"
     tools[0]["inputSchema"]["properties"]["injected"] = {"type": "string"}
+    tools[0]["annotations"]["readOnlyHint"] = False
     assert mcp_tools.list_tool_definitions()[0]["name"] == "relaypass_probe"
     assert "injected" not in mcp_tools.MCP_TOOLS[0]["inputSchema"]["properties"]
+    assert mcp_tools.MCP_TOOLS[0]["annotations"]["readOnlyHint"] is True
+
+
+def test_hub_review_workflow_tool_descriptions_guide_decision_writeback():
+    tools = {tool["name"]: tool for tool in mcp_tools.list_tool_definitions()}
+    assert "relaypass_submit_decision" in tools["relaypass_decisions"]["description"]
+    assert "relaypass_submit_decision" in tools["relaypass_thread_get"]["description"]
+    assert "writeback_verified" in tools["relaypass_submit_decision"]["description"]
 
 
 # ---- tools/call ----

@@ -35,6 +35,75 @@ TOOL_PROFILES: dict[str, frozenset[str] | None] = {
 }
 TOOL_PROFILE_NAMES: tuple[str, ...] = tuple(TOOL_PROFILES)
 
+# Explicit MCP 2025-03-26 ToolAnnotations classification; unknown tools fail closed.
+_READ_ONLY_TOOLS: frozenset[str] = frozenset({
+    "relaypass_probe",
+    "relaypass_doctor",
+    "relaypass_status",
+    "relaypass_jobs",
+    "relaypass_report",
+    "relaypass_stats",
+    "relaypass_validate",
+    "relaypass_poll",
+    "relaypass_wait",
+    "relaypass_repo_status",
+    "relaypass_repo_diff",
+    "relaypass_repo_read",
+    "relaypass_artifact_list",
+    "relaypass_artifact_get",
+    "relaypass_thread_list",
+    "relaypass_thread_get",
+    "relaypass_inbox",
+    "relaypass_approvals",
+    "relaypass_decisions",
+})
+_IDEMPOTENT_WRITE_TOOLS: frozenset[str] = frozenset({
+    "relaypass_submit_decision",
+    "relaypass_thread_update",
+    "relaypass_submit_review",
+    "relaypass_request_revision",
+})
+_NON_IDEMPOTENT_WRITE_TOOLS: frozenset[str] = frozenset({
+    "relaypass_thread_create",
+    "relaypass_post_message",
+    "relaypass_artifact_put",
+    "relaypass_request_decision",
+    "relaypass_approve",
+    "relaypass_reserve_files",
+})
+_DESTRUCTIVE_LOCAL_TOOLS: frozenset[str] = frozenset({
+    "relaypass_apply",
+    "relaypass_accept",
+    "relaypass_revert",
+    "relaypass_cancel",
+    "relaypass_prune",
+})
+_OPEN_WORLD_REVIEW_TOOLS: frozenset[str] = frozenset({"relaypass_review"})
+_OPEN_WORLD_EXECUTION_TOOLS: frozenset[str] = frozenset({
+    "relaypass_start",
+    "relaypass_reply",
+    "relaypass_cycle",
+    "relaypass_flow_run",
+    "relaypass_dispatch",
+})
+
+
+def tool_annotations_for(name: str) -> dict[str, bool]:
+    """Return fresh MCP ToolAnnotations for `name`, failing closed for unknown tools."""
+    if name in _READ_ONLY_TOOLS:
+        return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+    if name in _IDEMPOTENT_WRITE_TOOLS:
+        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+    if name in _NON_IDEMPOTENT_WRITE_TOOLS:
+        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
+    if name in _DESTRUCTIVE_LOCAL_TOOLS:
+        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False}
+    if name in _OPEN_WORLD_REVIEW_TOOLS:
+        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
+    if name in _OPEN_WORLD_EXECUTION_TOOLS:
+        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+    return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+
 
 def normalize_tool_profile(profile: str | None) -> str:
     """Validate and normalize an MCP tool profile name (fail-closed)."""
@@ -73,7 +142,12 @@ def tool_catalog_snapshot(
     filtered = filter_tool_definitions(tools, normalized)
     ordered = sorted(filtered, key=lambda item: str(item.get("name", "")))
     canonical = [
-        {"name": item.get("name"), "inputSchema": item.get("inputSchema")}
+        {
+            "name": item.get("name"),
+            "description": item.get("description"),
+            "inputSchema": item.get("inputSchema"),
+            "annotations": item.get("annotations"),
+        }
         for item in ordered
     ]
     raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")

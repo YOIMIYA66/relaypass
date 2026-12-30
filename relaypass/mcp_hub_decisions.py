@@ -245,9 +245,10 @@ def decision_tool_specs() -> tuple[ToolSpec, ...]:
         ),
         (
             "relaypass_submit_decision",
-            "Atomically resolve a pending decision (optionally posting a review message, verifying expected_head, "
-            "cancelling superseded tickets on the same thread, and propagating must-preserve invariants) "
-            "with read-back verification.",
+            "Atomically resolve a pending decision in one transaction (posting the detailed review via message_body, "
+            "verifying expected_head, cancelling superseded same-thread tickets, and propagating must_preserve "
+            "invariants) and return writeback_verified=true with persisted decision_id, message_id, and thread_state. "
+            "Use this to complete authorized decision reviews in a single writeback call.",
             {
                 "decision_id": ("string", "Identifier of the pending decision."),
                 "decision": ("string", "Chosen decision text."),
@@ -307,7 +308,10 @@ def decision_tool_specs() -> tuple[ToolSpec, ...]:
         ),
         (
             "relaypass_decisions",
-            "Inspect one decision ticket or list decision tickets filtered by thread or status.",
+            "Inspect one decision ticket or list decision tickets filtered by thread or status. When reviewing a "
+            "pending decision ticket with user authorization to write back (unless explicitly asked for read-only "
+            "review), complete the review via relaypass_submit_decision with message_body, idempotency_key, and "
+            "expected_head.",
             {
                 "decision_id": ("string", "Optional decision identifier to fetch directly."),
                 "thread_id": ("string", "Optional thread identifier filter."),
