@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1120,3 +1121,136 @@ def test_schema_migration_adds_decision_idempotency_columns(tmp_path: Path):
     assert reopened.get_decision("dec-old")["idempotency_key"] == "idem-1"
     assert "idempotency_payload_json" not in reopened.get_decision("dec-old")
     assert all("idempotency_payload_json" not in d for d in reopened.list_decisions(thread_id="thr-old"))
+
+
+def test_schema_migration_adds_review_target_and_scope_paths_columns(tmp_path: Path):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    db_path = state_dir / "hub.db"
+    raw = sqlite3.connect(db_path)
+    try:
+        raw.execute(
+            "CREATE TABLE threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, goal TEXT NOT NULL, "
+            "cwd TEXT, state TEXT NOT NULL, job_id TEXT, created_by TEXT NOT NULL, "
+            "must_preserve_json TEXT NOT NULL, metadata_json TEXT NOT NULL, created_at TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL)"
+        )
+        raw.execute(
+            "CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, job_id TEXT, "
+            "status TEXT NOT NULL, question TEXT NOT NULL, options_json TEXT NOT NULL, "
+            "context_packet TEXT NOT NULL, diff_excerpt TEXT NOT NULL, requested_by TEXT NOT NULL, "
+            "decision TEXT, rationale TEXT, must_preserve_json TEXT NOT NULL, decided_by TEXT, "
+            "created_at TEXT NOT NULL, resolved_at TEXT)"
+        )
+        raw.execute(
+            "INSERT INTO threads VALUES ('thr-legacy', 'Legacy', '', NULL, 'waiting_decision', NULL, 'coord', "
+            "'[]', '{}', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+        raw.execute(
+            "INSERT INTO decisions VALUES ('dec-legacy', 'thr-legacy', NULL, 'pending', 'Legacy Q?', '[]', '', '', "
+            "'arch', NULL, NULL, '[]', NULL, '2026-01-01T00:00:00+00:00', NULL)"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    HubStore(state_dir)
+    store = HubStore(state_dir)
+    raw = sqlite3.connect(db_path)
+    try:
+        columns = {row[1] for row in raw.execute("PRAGMA table_info(decisions)")}
+    finally:
+        raw.close()
+    assert {"review_target", "scope_paths_json"} <= columns
+
+    existing = store.get_decision("dec-legacy")
+    assert existing["review_target"] is None
+    assert existing["scope_paths"] == []
+    listed = store.list_decisions(thread_id="thr-legacy")
+    assert listed[0]["review_target"] is None
+    assert listed[0]["scope_paths"] == []
+
+    created = store.request_decision(
+        "thr-legacy",
+        question="Scoped?",
+        requested_by="arch",
+        decision_id="dec-scoped",
+        review_target="a1b2c3d",
+        scope_paths=["scripts/a.py", "scripts/b.py"],
+    )
+    assert created["review_target"] == "a1b2c3d"
+    assert created["scope_paths"] == ["scripts/a.py", "scripts/b.py"]
+
+    reopened = HubStore(state_dir)
+    persisted = reopened.get_decision("dec-scoped")
+    assert persisted["review_target"] == "a1b2c3d"
+    assert persisted["scope_paths"] == ["scripts/a.py", "scripts/b.py"]
+
+
+def test_request_decision_scoped_round_trip_and_normalization(tmp_path: Path):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    sha = "a1b2c3d"
+    decision = store.request_decision(
+        tid,
+        question="Scoped change?",
+        requested_by="architect",
+        decision_id="dec-scoped",
+        review_target=sha,
+        scope_paths=["scripts\\a.py", "./scripts//b.py", "scripts/a.py"],
+    )
+    assert decision["review_target"] == sha
+    assert decision["scope_paths"] == ["scripts/a.py", "scripts/b.py"]
+
+    fetched = store.get_decision("dec-scoped")
+    assert fetched["review_target"] == sha
+    assert fetched["scope_paths"] == ["scripts/a.py", "scripts/b.py"]
+
+    listed = store.list_decisions(thread_id=tid)
+    assert [item["decision_id"] for item in listed] == ["dec-scoped"]
+    assert listed[0]["review_target"] == sha
+    assert listed[0]["scope_paths"] == ["scripts/a.py", "scripts/b.py"]
+
+    unscoped = store.request_decision(
+        tid, question="Unscoped?", requested_by="architect", decision_id="dec-unscoped"
+    )
+    assert unscoped["review_target"] is None
+    assert unscoped["scope_paths"] == []
+
+
+@pytest.mark.parametrize("bad_target", ["zzzzzzz", "abc123", "a" * 41, "deadbee!"])
+def test_request_decision_rejects_invalid_review_target(tmp_path: Path, bad_target: str):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Q?", requested_by="architect", review_target=bad_target
+        )
+    assert exc.value.code == "invalid_args"
+    assert store.list_decisions(thread_id=tid) == []
+
+
+@pytest.mark.parametrize(
+    "bad_scope",
+    [
+        [],
+        "not-a-list",
+        ["   "],
+        ["../escape.py"],
+        ["a/../b.py"],
+        ["/abs/path.py"],
+        ["C:/win.py"],
+        ["-leading-dash"],
+        ["nul\x00byte.py"],
+        [f"f{i}.py" for i in range(201)],
+    ],
+)
+def test_request_decision_rejects_invalid_scope_paths(tmp_path: Path, bad_scope: Any):
+    store = _store(tmp_path)
+    tid = _thread_id(store)
+    with pytest.raises(RelayError) as exc:
+        store.request_decision(
+            tid, question="Q?", requested_by="architect", scope_paths=bad_scope
+        )
+    assert exc.value.code == "invalid_args"
+    assert store.list_decisions(thread_id=tid) == []

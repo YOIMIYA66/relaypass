@@ -758,3 +758,23 @@ def test_serve_stdio_survives_unexpected_tool_exceptions(tmp_path: Path, monkeyp
     assert responses[0]["id"] == 21
     assert responses[0]["error"]["code"] == -32603
     assert responses[1] == {"jsonrpc": "2.0", "id": 22, "result": {}}
+
+
+def test_instructions_and_decision_tool_schemas_cover_scoped_writeback():
+    text = mcp_server.SERVER_INSTRUCTIONS
+    for token in ("review_target", "scope_paths", "relaypass_post_message"):
+        assert token in text
+    assert "falling back to non-atomic relaypass_post_message" in text
+
+    tools = {
+        tool["name"]: tool
+        for tool in RelaypassMcpServer().handle_message(_request("tools/list"))["result"]["tools"]
+    }
+    for name in ("relaypass_request_decision", "relaypass_submit_decision"):
+        schema = tools[name]["inputSchema"]
+        props = schema["properties"]
+        assert props["review_target"]["type"] == "string"
+        assert props["review_target"]["description"]
+        assert props["scope_paths"]["type"] == "array"
+        assert props["scope_paths"]["items"] == {"type": "string"}
+        assert props["scope_paths"]["description"]

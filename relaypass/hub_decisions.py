@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any, Callable
 
@@ -27,10 +28,48 @@ from .hub_threads import (
 )
 
 
+COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+MAX_SCOPE_PATHS = 200
+
+
 def _require_str(value: Any, label: str) -> str:
     if not isinstance(value, str):
         raise RelayError("invalid_args", f"{label} must be a string")
     return value
+
+
+def validate_commit_sha(value: Any, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not COMMIT_SHA_RE.fullmatch(value):
+        raise RelayError("invalid_args", f"{label} must be a 7-40 character hex git commit SHA")
+    return value
+
+
+def validate_scope_paths(raw: Any, label: str = "scope_paths") -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not raw:
+        raise RelayError("invalid_args", f"{label} must be a non-empty list of repository-relative paths")
+    if len(raw) > MAX_SCOPE_PATHS:
+        raise RelayError("invalid_args", f"{label} exceeds maximum of {MAX_SCOPE_PATHS} paths")
+    normalized: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise RelayError("invalid_args", f"{label} entries must be non-empty repository-relative paths")
+        text = item.strip()
+        if (
+            not text.isprintable()
+            or "\x00" in text
+            or ":" in text
+            or text.startswith(("/", "\\", "-"))
+        ):
+            raise RelayError("invalid_args", f"Invalid repository-relative path in {label}: {item!r}")
+        parts = [part for part in text.replace("\\", "/").split("/") if part not in ("", ".")]
+        if not parts or any(part == ".." for part in parts):
+            raise RelayError("invalid_args", f"Invalid repository-relative path in {label}: {item!r}")
+        normalized.append("/".join(parts))
+    return list(dict.fromkeys(normalized))
 
 
 def _validate_idempotency_key(key: str | None) -> str | None:
@@ -101,7 +140,11 @@ def create_decision(
     job_id: str | None,
     decision_id: str,
     supersede_decision_ids: list[str] | None = None,
+    review_target: str | None = None,
+    scope_paths: list[str] | None = None,
 ) -> list[str]:
+    validated_target = validate_commit_sha(review_target, "review_target")
+    validated_scope = validate_scope_paths(scope_paths, "scope_paths")
     superseded = _unique_ids(supersede_decision_ids, "supersede_decision_ids")
     if decision_id in superseded:
         raise RelayError("invalid_args", "Decision cannot supersede itself")
@@ -122,6 +165,7 @@ def create_decision(
             "question": question, "options_json": _dumps(options), "context_packet": context_packet,
             "diff_excerpt": diff_excerpt, "decision": None, "requested_by": requested_by, "rationale": None,
             "must_preserve_json": _dumps([]), "decided_by": None, "created_at": now, "resolved_at": None,
+            "review_target": validated_target, "scope_paths_json": _dumps(validated_scope),
         })
     except sqlite3.IntegrityError as exc:
         raise RelayError("decision_exists", f"Decision {decision_id!r} already exists") from exc
