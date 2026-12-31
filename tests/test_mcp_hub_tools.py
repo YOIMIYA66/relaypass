@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -89,14 +90,20 @@ def test_build_hub_tool_specs_structure_and_exports() -> None:
     assert decisions_props["limit"][2] == {"default": 50, "minimum": 1, "maximum": 200}
     request_props = spec_map["relaypass_request_decision"][2]
     assert request_props["supersede_decision_ids"][0] == "array"
+    assert request_props["review_target"][0] == "string"
+    assert request_props["scope_paths"][0] == "array"
+    assert request_props["scope_paths"][2] == {"items": {"type": "string"}}
     submit_props = spec_map["relaypass_submit_decision"][2]
     assert submit_props["message_role"][2] == {"enum": sorted(MESSAGE_ROLES), "default": "reviewer"}
     assert submit_props["message_kind"][2] == {"enum": sorted(MESSAGE_KINDS), "default": "review"}
     for prop_name in (
         "message_body", "message_sender", "artifact_refs", "idempotency_key",
-        "cancel_decision_ids", "expected_head", "cwd",
+        "cancel_decision_ids", "expected_head", "review_target", "scope_paths", "cwd",
     ):
         assert prop_name in submit_props
+    assert submit_props["review_target"][0] == "string"
+    assert submit_props["scope_paths"][0] == "array"
+    assert submit_props["scope_paths"][2] == {"items": {"type": "string"}}
     reserve_props = spec_map["relaypass_reserve_files"][2]
     assert reserve_props["ttl_seconds"][2] == {"default": 1800, "minimum": 1, "maximum": 86400}
 
@@ -1315,3 +1322,727 @@ def test_thread_get_decision_summary_signals_pending_truncation(tmp_path: Path) 
     assert small_summary["pending_count"] == 2
     assert len(small_summary["pending_decision_ids"]) == 2
     assert small_summary["pending_decision_ids_truncated"] is False
+
+
+# ---------------------------------------------------------------------------
+# Path-scoped atomic decision writeback
+# ---------------------------------------------------------------------------
+
+_SCOPED_FILES = (
+    "scripts/format_grid.py",
+    "tests/test_format_grid.py",
+    "docs/notes.md",
+)
+
+
+def _write_files(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _commit_all(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _scoped_thread(store: Any, repo: Path, title: str) -> str:
+    return _call(store, "relaypass_thread_create", {"title": title, "cwd": str(repo)})["thread_id"]
+
+
+def _request_scoped_ticket(
+    store: Any,
+    thread_id: str,
+    decision_id: str,
+    *,
+    head1: str,
+    scope_paths: list[str] | tuple[str, ...],
+) -> dict[str, Any]:
+    return _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": f"{decision_id}?",
+        "auto_context": False,
+        "decision_id": decision_id,
+        "review_target": head1[:7],
+        "scope_paths": list(scope_paths),
+    })
+
+
+def _pending_pair(
+    store: Any,
+    cwd: Path | None,
+    prefix: str,
+    *,
+    target_request: dict[str, Any] | None = None,
+) -> tuple[str, str, str]:
+    thread_args: dict[str, Any] = {"title": f"Pair {prefix}"}
+    if cwd is not None:
+        thread_args["cwd"] = str(cwd)
+    thread_id = _call(store, "relaypass_thread_create", thread_args)["thread_id"]
+    target_args: dict[str, Any] = {
+        "thread_id": thread_id,
+        "question": f"{prefix} target?",
+        "auto_context": False,
+        "decision_id": f"dec-{prefix}-target",
+    }
+    if target_request:
+        target_args.update(target_request)
+    target = _call(store, "relaypass_request_decision", target_args)
+    obsolete = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": f"{prefix} obsolete?",
+        "auto_context": False,
+        "decision_id": f"dec-{prefix}-obsolete",
+    })
+    return thread_id, target["decision_id"], obsolete["decision_id"]
+
+
+def _assert_submit_fail_closed(
+    store: Any,
+    hub: HubStore,
+    thread_id: str,
+    decision_id: str,
+    obsolete_id: str,
+    submit_args: dict[str, Any],
+    expected_code: str,
+) -> RelayError:
+    with pytest.raises(RelayError) as exc:
+        _call(store, "relaypass_submit_decision", {
+            "decision_id": decision_id,
+            "decision": "approve",
+            "message_body": "must not persist",
+            "idempotency_key": f"fail-{decision_id}",
+            "cancel_decision_ids": [obsolete_id],
+            **submit_args,
+        })
+    assert exc.value.code == expected_code
+    assert hub.get_decision(decision_id)["status"] == "pending"
+    assert hub.get_decision(obsolete_id)["status"] == "pending"
+    assert _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"] == []
+    thread = _call(store, "relaypass_thread_get", {"thread_id": thread_id})
+    assert thread["state"] == "waiting_decision"
+    assert thread["messages_count"] == 0
+    return exc.value
+
+
+def test_request_decision_scoped_outputs_and_allowed_roots_enforcement(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "repo")
+    _write_files(repo, {"scripts/a.py": "print('a')\n", "b.py": "print('b')\n"})
+    head = _commit_all(repo, "initial")
+    thread_id = _scoped_thread(store, repo, "Scoped request")
+    requested = _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Scoped?",
+        "auto_context": False,
+        "decision_id": "dec-scoped",
+        "review_target": head[:7],
+        "scope_paths": ["scripts\\a.py", "./b.py"],
+    })
+    assert requested["review_target"] == head
+    assert requested["scope_paths"] == ["scripts/a.py", "b.py"]
+    assert requested["handoff_prompt"] == (
+        f"Process pending relaypass decision dec-scoped (thread {thread_id}) via MCP."
+    )
+    prompt = requested["review_prompt"]
+    assert f"review_target={head}" in prompt
+    assert "scope_paths" in prompt
+    assert "scripts/a.py" in prompt and "b.py" in prompt
+    persisted = hub.get_decision("dec-scoped")
+    assert persisted["review_target"] == head
+    assert persisted["scope_paths"] == ["scripts/a.py", "b.py"]
+
+    allowed = _init_repo(tmp_path / "allowed")
+    outside = _init_repo(tmp_path / "outside")
+    outside_head = _commit_file(outside, "outside.py", "secret\n")
+    server = RelaypassMcpServer(store, policy=build_mcp_policy(allowed_roots=[allowed]))
+
+    explicit_thread = hub.create_thread(title="Explicit cwd", cwd=str(allowed))["thread_id"]
+    is_error, payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": explicit_thread,
+        "question": "Explicit out-of-root?",
+        "auto_context": False,
+        "cwd": str(outside),
+        "review_target": outside_head[:7],
+    })
+    assert is_error is True
+    assert payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=explicit_thread) == []
+    explicit_scope_error, explicit_scope_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": explicit_thread,
+        "question": "Explicit scope_paths out-of-root?",
+        "auto_context": False,
+        "cwd": str(outside),
+        "scope_paths": ["outside.py"],
+    })
+    assert explicit_scope_error is True
+    assert explicit_scope_payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=explicit_thread) == []
+    assert hub.get_thread(explicit_thread, include_details=False)["state"] == "open"
+
+    inherited_thread = hub.create_thread(title="Inherited cwd", cwd=str(outside))["thread_id"]
+    inherited_error, inherited_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": inherited_thread,
+        "question": "Inherited out-of-root?",
+        "auto_context": False,
+        "scope_paths": ["outside.py"],
+    })
+    assert inherited_error is True
+    assert inherited_payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=inherited_thread) == []
+    inherited_target_error, inherited_target_payload = _mcp_call(server, "relaypass_request_decision", {
+        "thread_id": inherited_thread,
+        "question": "Inherited review_target out-of-root?",
+        "auto_context": False,
+        "review_target": outside_head[:7],
+    })
+    assert inherited_target_error is True
+    assert inherited_target_payload["code"] == "policy_denied"
+    assert hub.list_decisions(thread_id=inherited_thread) == []
+    assert hub.get_thread(inherited_thread, include_details=False)["state"] == "open"
+
+
+def _concurrent_repo(tmp_path: Path, name: str = "concurrent_repo") -> tuple[Path, str, str]:
+    repo = _init_repo(tmp_path / name)
+    _write_files(repo, {
+        "scripts/format_grid.py": "def format_grid():\n    return []\n",
+        "tests/test_format_grid.py": "def test_grid():\n    assert True\n",
+        "docs/notes.md": "# Notes\n",
+        "README.md": "# repo\n",
+    })
+    head1 = _commit_all(repo, "scoped review target")
+    _write_files(repo, {"worker_pool/train.py": "print('train')\n"})
+    head2 = _commit_all(repo, "unrelated commit")
+    (repo / "README.md").write_text("dirty unrelated tracked file\n", encoding="utf-8", newline="\n")
+    (repo / "scratch.tmp").write_text("scratch\n", encoding="utf-8", newline="\n")
+    return repo, head1, head2
+
+
+def test_scoped_writeback_positive_controls_concurrent_repo(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo, head1, head2 = _concurrent_repo(tmp_path)
+    scope = list(_SCOPED_FILES)
+
+    thread_id = _scoped_thread(store, repo, "Concurrent repo")
+
+    # (a) ticket-pinned + legacy caller passing only expected_head
+    ticket_a = _request_scoped_ticket(store, thread_id, "dec-legacy", head1=head1, scope_paths=scope)
+    assert ticket_a["review_target"] == head1
+    assert ticket_a["scope_paths"] == scope
+    resolved_a = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-legacy",
+        "decision": "approve",
+        "expected_head": head1[:7],
+        "message_body": "Approved scoped writeback",
+        "idempotency_key": "legacy-key",
+    })
+    assert resolved_a["status"] == "resolved"
+    assert resolved_a["writeback_verified"] is True
+    assert resolved_a["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved_a["verified_head"] == head2
+    assert resolved_a["verified_review_target"] == head1
+    assert resolved_a["verified_scope_paths"] == scope
+    assert resolved_a["message"]["body"] == "Approved scoped writeback"
+    inbox = _call(store, "relaypass_inbox", {"thread_id": thread_id})["messages"]
+    assert [m["body"] for m in inbox] == ["Approved scoped writeback"]
+    assert hub.get_decision("dec-legacy")["status"] == "resolved"
+
+    # (b) split caller passing review_target + expected_head + scope_paths
+    _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id, "question": "Split?", "auto_context": False, "decision_id": "dec-split",
+    })
+    resolved_b = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-split",
+        "decision": "approve",
+        "expected_head": head2[:7],
+        "review_target": head1[:7],
+        "scope_paths": scope,
+    })
+    assert resolved_b["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved_b["verified_head"] == head2
+    assert resolved_b["verified_review_target"] == head1
+
+    # (c) race-free caller passing review_target + scope_paths without expected_head
+    _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id, "question": "Race-free?", "auto_context": False, "decision_id": "dec-racefree",
+    })
+    resolved_c = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-racefree",
+        "decision": "approve",
+        "review_target": head1[:7],
+        "scope_paths": scope,
+    })
+    assert resolved_c["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved_c["verified_head"] == head2
+    assert resolved_c["verified_review_target"] == head1
+
+    # (d) ticket-pinned automatic verification with all refs omitted by caller
+    _request_scoped_ticket(store, thread_id, "dec-auto", head1=head1, scope_paths=scope)
+    resolved_d = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-auto", "decision": "approve",
+    })
+    assert resolved_d["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved_d["verified_head"] == head2
+    assert resolved_d["verified_review_target"] == head1
+
+    # (e) ad-hoc scoped submit on an unscoped ticket
+    _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id, "question": "Ad-hoc?", "auto_context": False, "decision_id": "dec-adhoc",
+    })
+    resolved_e = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-adhoc",
+        "decision": "approve",
+        "expected_head": head1[:7],
+        "scope_paths": scope,
+    })
+    assert resolved_e["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved_e["verified_head"] == head2
+    assert resolved_e["verified_review_target"] == head1
+
+    # (f) exact HEAD match
+    exact_repo = _init_repo(tmp_path / "exact_repo")
+    _write_files(exact_repo, {
+        "scripts/format_grid.py": "def format_grid():\n    return []\n",
+        "tests/test_format_grid.py": "def test_grid():\n    assert True\n",
+        "docs/notes.md": "# Notes\n",
+    })
+    exact_head = _commit_all(exact_repo, "exact target")
+    exact_thread = _scoped_thread(store, exact_repo, "Exact head")
+    _request_scoped_ticket(store, exact_thread, "dec-exact", head1=exact_head, scope_paths=scope)
+    resolved_f = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-exact", "decision": "approve",
+    })
+    assert resolved_f["head_verification_mode"] == "exact_head"
+    assert resolved_f["verified_head"] == exact_head
+    assert resolved_f["verified_review_target"] == exact_head
+    assert resolved_f["verified_scope_paths"] == scope
+
+    # (g) widening caller scope_paths to a parent directory covering the ticket scope
+    widen_thread = _scoped_thread(store, repo, "Widen scope")
+    _request_scoped_ticket(
+        store, widen_thread, "dec-widen", head1=head1, scope_paths=["scripts/format_grid.py"]
+    )
+    resolved_g = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-widen",
+        "decision": "approve",
+        "scope_paths": ["scripts"],
+    })
+    assert resolved_g["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved_g["verified_head"] == head2
+    assert resolved_g["verified_review_target"] == head1
+    assert resolved_g["verified_scope_paths"] == ["scripts"]
+
+
+def test_scoped_writeback_directory_scope_positive_and_fail_closed(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "dir_repo")
+    _write_files(repo, {
+        "scripts/worker_pool/train.py": "print('v1')\n",
+        "README.md": "base\n",
+    })
+    head1 = _commit_all(repo, "target")
+    _write_files(repo, {"docs/unrelated.md": "unrelated\n"})
+    head2 = _commit_all(repo, "unrelated commit")
+    thread_id = _scoped_thread(store, repo, "Directory scope")
+    _request_scoped_ticket(
+        store, thread_id, "dec-dir-ok", head1=head1, scope_paths=["scripts/worker_pool"]
+    )
+    resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-dir-ok",
+        "decision": "approve",
+        "expected_head": head1[:7],
+    })
+    assert resolved["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved["verified_head"] == head2
+    assert resolved["verified_review_target"] == head1
+    assert resolved["verified_scope_paths"] == ["scripts/worker_pool"]
+
+    rogue = repo / "scripts" / "worker_pool" / "rogue.py"
+    rogue.write_text("print('rogue')\n", encoding="utf-8", newline="\n")
+    tid, target_id, obsolete_id = _pending_pair(store, repo, "dir-rogue")
+    exc = _assert_submit_fail_closed(
+        store, hub, tid, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["scripts/worker_pool"]},
+        "head_mismatch",
+    )
+    assert exc.details["dirty_scope_paths"] == ["scripts/worker_pool/rogue.py"]
+    rogue.unlink()
+
+    (repo / "scripts" / "worker_pool" / "train.py").write_text(
+        "print('v2')\n", encoding="utf-8", newline="\n"
+    )
+    head3 = _commit_all(repo, "scoped directory change")
+    assert head3 != head2
+    tid, target_id, obsolete_id = _pending_pair(store, repo, "dir-drift")
+    exc = _assert_submit_fail_closed(
+        store, hub, tid, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["scripts/worker_pool"]},
+        "head_mismatch",
+    )
+    assert exc.details["drifted_scope_paths"] == ["scripts/worker_pool/train.py"]
+
+
+def test_scoped_writeback_deleted_file_scope_positive_and_fail_closed(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "deleted_repo")
+    _write_files(repo, {"old.py": "print('old')\n", "keep.py": "print('keep')\n"})
+    base = _commit_all(repo, "base adds old.py")
+    (repo / "old.py").unlink()
+    target_commit = _commit_all(repo, "target removes old.py")
+    assert target_commit != base
+    _write_files(repo, {"unrelated.py": "print('unrelated')\n"})
+    head2 = _commit_all(repo, "unrelated commit")
+
+    thread_id = _scoped_thread(store, repo, "Deleted scope")
+    _request_scoped_ticket(
+        store, thread_id, "dec-deleted-ok", head1=target_commit, scope_paths=["old.py"]
+    )
+    resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-deleted-ok",
+        "decision": "approve",
+    })
+    assert resolved["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved["verified_head"] == head2
+    assert resolved["verified_review_target"] == target_commit
+    assert resolved["verified_scope_paths"] == ["old.py"]
+
+    _write_files(repo, {"old.py": "print('old again')\n"})
+    head3 = _commit_all(repo, "re-add old.py")
+    assert head3 != head2
+    tid, target_id, obsolete_id = _pending_pair(store, repo, "deleted-drift")
+    exc = _assert_submit_fail_closed(
+        store, hub, tid, target_id, obsolete_id,
+        {"review_target": target_commit[:7], "scope_paths": ["old.py"]},
+        "head_mismatch",
+    )
+    assert exc.details["drifted_scope_paths"] == ["old.py"]
+
+
+def test_scoped_writeback_fails_closed_when_scoped_file_changes_in_head(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "head_drift_repo")
+    _write_files(repo, {"scoped/a.py": "v1\n", "other.txt": "x\n"})
+    head1 = _commit_all(repo, "target")
+    _write_files(repo, {"scoped/a.py": "v2\n"})
+    _commit_all(repo, "scoped change")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "head-drift")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["scoped/a.py"]},
+        "head_mismatch",
+    )
+    assert exc.details["drifted_scope_paths"] == ["scoped/a.py"]
+
+
+def test_scoped_writeback_fails_closed_on_staged_and_unstaged_scope_changes(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "dirty_repo")
+    _write_files(repo, {"scoped/a.py": "v1\n", "other.txt": "base\n"})
+    head1 = _commit_all(repo, "target")
+    _write_files(repo, {"other.txt": "advanced\n"})
+    head2 = _commit_all(repo, "unrelated commit")
+
+    (repo / "scoped" / "a.py").write_text("staged change\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "scoped/a.py")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "staged")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["scoped/a.py"]},
+        "head_mismatch",
+    )
+    assert exc.details["dirty_scope_paths"] == ["scoped/a.py"]
+
+    _git(repo, "reset", "--hard", head2)
+    (repo / "scoped" / "a.py").write_text("unstaged change\n", encoding="utf-8", newline="\n")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "unstaged")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["scoped/a.py"]},
+        "head_mismatch",
+    )
+    assert exc.details["dirty_scope_paths"] == ["scoped/a.py"]
+
+
+def test_scoped_writeback_fails_closed_on_diverged_history(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "diverged_repo")
+    _write_files(repo, {"scoped/a.py": "v1\n"})
+    head1 = _commit_all(repo, "initial")
+    _write_files(repo, {"other.txt": "advance\n"})
+    head2 = _commit_all(repo, "advance")
+    thread_id = _scoped_thread(store, repo, "Reset target")
+    _request_scoped_ticket(
+        store, thread_id, "dec-reset-target", head1=head2, scope_paths=["scoped/a.py"]
+    )
+    _call(store, "relaypass_request_decision", {
+        "thread_id": thread_id,
+        "question": "Reset obsolete?",
+        "auto_context": False,
+        "decision_id": "dec-reset-obsolete",
+    })
+    _git(repo, "reset", "--hard", head1)
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, "dec-reset-target", "dec-reset-obsolete", {}, "head_mismatch",
+    )
+    assert exc.details["is_ancestor"] is False
+
+
+def test_scoped_writeback_fails_closed_on_untracked_scope_and_narrowed_scope(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "scope_repo")
+    _write_files(repo, {
+        "scripts/format_grid.py": "print('grid')\n",
+        "tests/test_format_grid.py": "def test_grid():\n    assert True\n",
+    })
+    head1 = _commit_all(repo, "target")
+    _write_files(repo, {"other.txt": "advance\n"})
+    _commit_all(repo, "unrelated commit")
+
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "typo")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["script/format_grid.py"]},
+        "invalid_args",
+    )
+    assert exc.details["missing_scope_paths"] == ["script/format_grid.py"]
+
+    thread_id, target_id, obsolete_id = _pending_pair(
+        store, repo, "narrow",
+        target_request={
+            "review_target": head1[:7],
+            "scope_paths": ["scripts/format_grid.py", "tests/test_format_grid.py"],
+        },
+    )
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"scope_paths": ["scripts/format_grid.py"]},
+        "scope_mismatch",
+    )
+    assert exc.details["missing_scope_paths"] == ["tests/test_format_grid.py"]
+    assert exc.details["ticket_scope_paths"] == [
+        "scripts/format_grid.py", "tests/test_format_grid.py",
+    ]
+
+
+def test_scoped_writeback_fails_closed_on_conflicting_refs_and_missing_ref(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "ref_repo")
+    _write_files(repo, {"scoped/a.py": "v1\n"})
+    head1 = _commit_all(repo, "target")
+    _write_files(repo, {"b.txt": "b\n"})
+    head2 = _commit_all(repo, "advance one")
+
+    # conflicting caller review_target vs ticket-pinned review_target
+    thread_id, target_id, obsolete_id = _pending_pair(
+        store, repo, "conflict",
+        target_request={"review_target": head1[:7], "scope_paths": ["scoped/a.py"]},
+    )
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head2[:7]},
+        "head_mismatch",
+    )
+    assert "review_target mismatch" in exc.message
+
+    # review_target != expected_head without scope_paths
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "nor-scope")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"expected_head": head2[:7], "review_target": head1[:7]},
+        "head_mismatch",
+    )
+    assert "without scope_paths" in exc.message
+
+    # scope_paths without any commit ref on ticket or call
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "no-ref")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"scope_paths": ["scoped/a.py"]},
+        "invalid_args",
+    )
+    assert exc.message == "scope_paths requires review_target or expected_head"
+
+    # explicit expected_head=head2 when live HEAD moved further to head3
+    _write_files(repo, {"c.txt": "c\n"})
+    head3 = _commit_all(repo, "advance two")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "stale-head")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "expected_head": head2[:7], "scope_paths": ["scoped/a.py"]},
+        "head_mismatch",
+    )
+    assert exc.message == f"HEAD mismatch: expected {head2[:7]}, actual {head3}"
+    assert exc.details["expected_head"] == head2[:7]
+    assert exc.details["actual_head"] == head3
+    assert exc.details["is_ancestor"] is True
+    assert "scoped/a.py" not in exc.details["changed_paths"]
+
+
+def test_scoped_writeback_rejects_path_traversal_scope(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "traversal_repo")
+    _write_files(repo, {"scoped/a.py": "v1\n"})
+    head1 = _commit_all(repo, "target")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "traversal")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["../escape.py"]},
+        "invalid_args",
+    )
+    assert "scope_paths" in exc.message
+
+
+def test_scoped_writeback_rejects_symlink_escape_scope(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "symlink_repo")
+    _write_files(repo, {"scoped/a.py": "v1\n"})
+    head1 = _commit_all(repo, "target")
+    outside_file = tmp_path / "outside_secret.py"
+    outside_file.write_text("secret\n", encoding="utf-8", newline="\n")
+    link = repo / "escape.py"
+    try:
+        os.symlink(outside_file, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not permitted on this platform")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "symlink")
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"review_target": head1[:7], "scope_paths": ["escape.py"]},
+        "unsafe_path",
+    )
+    assert "escape.py" in exc.message
+
+
+def test_legacy_unscoped_head_mismatch_preserves_message_and_details(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "legacy_repo")
+    stale_head = _commit_file(repo, "f.txt", "one\n")
+    thread_id, target_id, obsolete_id = _pending_pair(store, repo, "legacy")
+    new_head = _commit_file(repo, "f.txt", "two\n", "advance")
+    assert new_head != stale_head
+    exc = _assert_submit_fail_closed(
+        store, hub, thread_id, target_id, obsolete_id,
+        {"expected_head": stale_head},
+        "head_mismatch",
+    )
+    assert exc.message == f"HEAD mismatch: expected {stale_head}, actual {new_head}"
+    details = exc.details
+    assert details["expected_head"] == stale_head
+    assert details["actual_head"] == new_head
+    assert details["is_ancestor"] is True
+    assert details["changed_paths"] == ["f.txt"]
+    assert details["changed_paths_truncated"] is False
+    assert details["review_target"] is None
+
+
+def test_scoped_writeback_idempotent_replay_skips_git_checks_after_drift(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    repo = _init_repo(tmp_path / "replay_repo")
+    _write_files(repo, {"scripts/a.py": "v1\n"})
+    head1 = _commit_all(repo, "target")
+    _write_files(repo, {"other.txt": "x\n"})
+    head2 = _commit_all(repo, "unrelated")
+    thread_id = _scoped_thread(store, repo, "Replay scoped")
+    _request_scoped_ticket(
+        store, thread_id, "dec-replay-scoped", head1=head1, scope_paths=["scripts/a.py"]
+    )
+    submit_args: dict[str, Any] = {
+        "decision_id": "dec-replay-scoped",
+        "decision": "approve",
+        "expected_head": head1[:7],
+        "message_body": "approved scoped",
+        "idempotency_key": "scoped-replay-key",
+    }
+    first = _call(store, "relaypass_submit_decision", submit_args)
+    assert first["deduplicated"] is False
+    assert first["writeback_verified"] is True
+    assert first["head_verification_mode"] == "scoped_zero_diff"
+    assert first["verified_head"] == head2
+    assert first["verified_review_target"] == head1
+    assert first["verified_scope_paths"] == ["scripts/a.py"]
+
+    _write_files(repo, {"scripts/a.py": "v2\n"})
+    _commit_all(repo, "scope drift")
+    replay = _call(store, "relaypass_submit_decision", submit_args)
+    assert replay["deduplicated"] is True
+    assert replay["writeback_verified"] is True
+    assert replay["verified_head"] is None
+    assert replay["verified_review_target"] is None
+    assert replay["head_verification_mode"] is None
+    assert replay["verified_scope_paths"] == []
+    assert replay["message_id"] == first["message_id"]
+
+
+def test_scoped_writeback_detects_submodule_drift_despite_ignore_config(tmp_path: Path) -> None:
+    store = _job_store(tmp_path)
+    hub = _hub(store)
+    repo = _init_repo(tmp_path / "super_repo")
+    sub = _init_repo(repo / "vendor" / "sub")
+    sub1 = _commit_file(sub, "lib.py", "v1\n", "sub v1")
+    _git(repo, "config", "diff.ignoreSubmodules", "all")
+    _write_files(repo, {
+        ".gitmodules": '[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = ./vendor/sub\n\tignore = all\n',
+        "app.py": "ok\n",
+    })
+    _git(repo, "add", ".gitmodules", "app.py")
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sub1},vendor/sub")
+    _git(repo, "commit", "-q", "-m", "add submodule")
+    head1 = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    _write_files(repo, {"unrelated.txt": "other\n"})
+    _git(repo, "add", "unrelated.txt")
+    _git(repo, "commit", "-q", "-m", "unrelated")
+    head_unrelated = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    # Clean submodule across unrelated commit succeeds.
+    ok_thread = _scoped_thread(store, repo, "Sub clean")
+    _request_scoped_ticket(
+        store, ok_thread, "dec-sub-clean", head1=head1, scope_paths=["vendor/sub"]
+    )
+    resolved = _call(store, "relaypass_submit_decision", {
+        "decision_id": "dec-sub-clean",
+        "decision": "approve",
+        "review_target": head1[:7],
+        "scope_paths": ["vendor/sub"],
+    })
+    assert resolved["writeback_verified"] is True
+    assert resolved["head_verification_mode"] == "scoped_zero_diff"
+    assert resolved["verified_head"] == head_unrelated
+
+    # Dirty submodule (new commit in working submodule, not committed in superproject) fails closed.
+    dirty_thread, dirty_target, dirty_obs = _pending_pair(
+        store, repo, "sub-dirty",
+        target_request={"review_target": head1[:7], "scope_paths": ["vendor/sub"]},
+    )
+    sub2 = _commit_file(sub, "lib.py", "v2\n", "sub v2")
+    assert sub2 != sub1
+    exc_dirty = _assert_submit_fail_closed(
+        store, hub, dirty_thread, dirty_target, dirty_obs,
+        {"review_target": head1[:7], "scope_paths": ["vendor/sub"]},
+        "head_mismatch",
+    )
+    assert exc_dirty.details["dirty_scope_paths"] == ["vendor/sub"]
+
+    # Committed submodule pointer bump in superproject fails closed despite ignore=all.
+    _git(repo, "update-index", "--cacheinfo", f"160000,{sub2},vendor/sub")
+    _git(repo, "commit", "-q", "-m", "bump submodule")
+    exc_drift = _assert_submit_fail_closed(
+        store, hub, dirty_thread, dirty_target, dirty_obs,
+        {"review_target": head1[:7], "scope_paths": ["vendor/sub"]},
+        "head_mismatch",
+    )
+    assert exc_drift.details["drifted_scope_paths"] == ["vendor/sub"]

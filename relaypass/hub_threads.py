@@ -179,6 +179,9 @@ def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 def _decision_dict(row: sqlite3.Row) -> dict[str, Any]:
     out = _row_dict(row, {"options_json": "options", "must_preserve_json": "must_preserve"})
+    raw_scope = _loads(out.pop("scope_paths_json", "[]"))
+    out["scope_paths"] = raw_scope if isinstance(raw_scope, list) else []
+    out.setdefault("review_target", None)
     out.pop("idempotency_payload_json", None)
     return out
 

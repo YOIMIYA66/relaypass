@@ -170,6 +170,10 @@ class HubStore(ArtifactStore):
             conn.execute("ALTER TABLE decisions ADD COLUMN message_id TEXT")
         if "idempotency_payload_json" not in columns:
             conn.execute("ALTER TABLE decisions ADD COLUMN idempotency_payload_json TEXT")
+        if "review_target" not in columns:
+            conn.execute("ALTER TABLE decisions ADD COLUMN review_target TEXT")
+        if "scope_paths_json" not in columns:
+            conn.execute("ALTER TABLE decisions ADD COLUMN scope_paths_json TEXT NOT NULL DEFAULT '[]'")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_thread_idempotency "
             "ON decisions(thread_id, idempotency_key) WHERE idempotency_key IS NOT NULL")
@@ -324,7 +328,9 @@ class HubStore(ArtifactStore):
     def request_decision(self, thread_id: str, *, question: str, requested_by: str,
                          options: list[str] | None = None, context_packet: str = "", diff_excerpt: str = "",
                          job_id: str | None = None, decision_id: str | None = None,
-                         supersede_decision_ids: list[str] | None = None) -> dict[str, Any]:
+                         supersede_decision_ids: list[str] | None = None,
+                         review_target: str | None = None,
+                         scope_paths: list[str] | None = None) -> dict[str, Any]:
         thread_id = self.validate_id(thread_id, "thread_id")
         _require_text(question, "question")
         _require_text(requested_by, "requested_by")
@@ -340,7 +346,8 @@ class HubStore(ArtifactStore):
             superseded = hub_decisions.create_decision(
                 conn, thread_id=thread_id, question=question, requested_by=requested_by, options=opts,
                 context_packet=context_packet, diff_excerpt=diff_excerpt, job_id=job_id, decision_id=did,
-                supersede_decision_ids=supersede_decision_ids)
+                supersede_decision_ids=supersede_decision_ids,
+                review_target=review_target, scope_paths=scope_paths)
         return {**self.get_decision(did), "superseded_decision_ids": superseded}
 
     def cancel_decision(self, decision_id: str, *, cancelled_by: str = "coordinator", reason: str = "",

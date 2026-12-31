@@ -438,3 +438,120 @@ def test_render_escapes_ids_in_copy_attributes() -> None:
     assert '" onclick="evil()' not in html
     assert "data-copy=\"relaypass approve apr-1&quot; onclick=&quot;evil()\"" in html
     assert "dec-1&quot; onclick=&quot;evil() (thread thr-1, cwd /repo/&quot; onclick=&quot;evil())" in html
+
+
+def test_normalize_decision_includes_scoped_fields_only_when_present() -> None:
+    data = normalize_workbench_snapshot({
+        "pending_decisions": [
+            {"decision_id": "d1", "review_target": " a1b2c3d ", "scope_paths": ["scripts/a.py", "", None]},
+            {"decision_id": "d2"},
+            {"decision_id": "d3", "review_target": "   ", "scope_paths": []},
+            {"decision_id": "d4", "review_target": None, "scope_paths": [""]},
+        ]
+    })
+    scoped = data["pending_decisions"][0]
+    assert scoped["review_target"] == "a1b2c3d"
+    assert scoped["scope_paths"] == ["scripts/a.py"]
+    for item in data["pending_decisions"][1:]:
+        assert "review_target" not in item
+        assert "scope_paths" not in item
+
+
+def test_build_decision_review_prompt_scoped_target_and_scope_paths() -> None:
+    prompt = build_decision_review_prompt(
+        "dec-1", "thr-1", review_target="a1b2c3d", scope_paths=["scripts/a.py", "tests/test_a.py"]
+    )
+    assert prompt == (
+        "Review pending relaypass decision dec-1 "
+        "(thread thr-1, review_target a1b2c3d, scope_paths scripts/a.py, tests/test_a.py) via MCP. "
+        "Writeback authorized: submit one atomic relaypass_submit_decision call "
+        "(with message_body, idempotency_key, and review_target=a1b2c3d, scope_paths) "
+        "and verify writeback_verified=true. "
+        "Do not modify repo code or grant execution approval."
+    )
+
+    many = [f"p{i}.py" for i in range(1, 8)]
+    many_prompt = build_decision_review_prompt("dec-2", review_target="a1b2c3d", scope_paths=many)
+    assert "scope_paths p1.py, p2.py, p3.py, p4.py, p5.py (+2 more)" in many_prompt
+    assert "p6.py" not in many_prompt
+    assert "p7.py" not in many_prompt
+
+    with_head = build_decision_review_prompt(
+        "dec-3", "thr-1", review_target="a1b2c3d", scope_paths=["scripts/a.py"], expected_head="d4e5f6a"
+    )
+    assert "review_target a1b2c3d, scope_paths scripts/a.py, expected_head d4e5f6a" in with_head
+    assert "and review_target=a1b2c3d, scope_paths, expected_head=d4e5f6a)" in with_head
+
+    readonly = build_decision_review_prompt(
+        "dec-1", review_target="a1b2c3d", scope_paths=["scripts/a.py"], authorize_writeback=False
+    )
+    assert readonly == (
+        "Review pending relaypass decision dec-1 "
+        "(review_target a1b2c3d, scope_paths scripts/a.py) via MCP "
+        "(read-only; do not write back, modify repo code, or grant execution approval)."
+    )
+    assert "Writeback authorized" not in readonly
+
+    dirty = build_decision_review_prompt(
+        "dec-4",
+        "thr-1",
+        review_target="a1b2\nc3d\t",
+        scope_paths=["scripts/\na.py", "scripts\tb.py", "scripts`c.py"],
+        expected_head="d4e5\nf6a",
+    )
+    assert "\n" not in dirty
+    assert "\t" not in dirty
+    assert "`" not in dirty
+    assert "review_target a1b2 c3d" in dirty
+    assert "scope_paths scripts/ a.py, scripts b.py, scriptsc.py" in dirty
+    assert "expected_head d4e5 f6a" in dirty
+
+
+def test_render_decision_card_includes_target_metadata_and_scoped_writeback_prompt() -> None:
+    snapshot = {
+        "pending_decisions": [
+            {
+                "decision_id": "dec-scoped",
+                "thread_id": "thr-scoped",
+                "question": "Approve scoped?",
+                "review_target": "a1b2c3d",
+                "scope_paths": ["scripts/a.py", "tests/test_a.py"],
+            }
+        ],
+        "threads": [{"thread_id": "thr-scoped", "cwd": "/repo"}],
+    }
+    html = render_workbench_html(snapshot)
+    assert "<span>target <code>a1b2c3d</code></span>" in html
+    prompt = build_decision_review_prompt(
+        "dec-scoped",
+        "thr-scoped",
+        cwd="/repo",
+        review_target="a1b2c3d",
+        scope_paths=["scripts/a.py", "tests/test_a.py"],
+        authorize_writeback=True,
+    )
+    assert "review_target=a1b2c3d" in prompt
+    assert f'data-copy="{prompt}" data-label="Copy writeback">Copy writeback</button>' in html
+
+
+def test_render_decision_scoped_fields_escape_xss_payloads() -> None:
+    payload = '<script>alert("xss")</script>'
+    attr_payload = '" onclick="evil()'
+    snapshot = {
+        "pending_decisions": [
+            {
+                "decision_id": "dec-xss",
+                "thread_id": "thr-xss",
+                "question": "Scoped?",
+                "review_target": f"{payload}{attr_payload}",
+                "scope_paths": [f"{payload}{attr_payload}", "scripts/ok.py"],
+            }
+        ],
+        "threads": [{"thread_id": "thr-xss", "cwd": "/repo"}],
+    }
+    html = render_workbench_html(snapshot)
+    assert "<script>alert" not in html
+    assert '" onclick="evil()' not in html
+    assert html.count("<script>") == 1
+    assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in html
+    assert "&quot; onclick=&quot;evil()" in html

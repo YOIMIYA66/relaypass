@@ -82,6 +82,8 @@ def _string_list(value: Any) -> list[str]:
 
 def _normalize_decision(raw: Any) -> dict[str, Any]:
     item = _record(raw)
+    target = _text(item.get("review_target")).strip()
+    scopes = _string_list(item.get("scope_paths"))
     return {
         "decision_id": _text(item.get("decision_id")) or _text(item.get("id")),
         "thread_id": _text(item.get("thread_id")), "job_id": _text(item.get("job_id")),
@@ -89,6 +91,8 @@ def _normalize_decision(raw: Any) -> dict[str, Any]:
         "question": _text(item.get("question")), "options": _string_list(item.get("options")),
         "context_packet": _text(item.get("context_packet")), "diff_excerpt": _text(item.get("diff_excerpt")),
         "requested_by": _text(item.get("requested_by")), "created_at": _text(item.get("created_at")),
+        **({"review_target": target} if target else {}),
+        **({"scope_paths": scopes} if scopes else {}),
     }
 
 
@@ -179,6 +183,10 @@ def build_handoff_prompt(ticket_kind: str, ticket_id: str, thread_id: str | None
     return f"Inspect pending relaypass {kind} {ident}{thread_note} locally."
 
 
+def _plain(value: Any) -> str:
+    return " ".join(_text(value).replace("`", "").split())
+
+
 def build_decision_review_prompt(
     decision_id: str,
     thread_id: str | None = None,
@@ -186,31 +194,36 @@ def build_decision_review_prompt(
     cwd: str | None = None,
     expected_head: str | None = None,
     authorize_writeback: bool = True,
+    review_target: str | None = None,
+    scope_paths: list[str] | None = None,
 ) -> str:
-    ident = " ".join(_text(decision_id).split())
-    thread = " ".join(_text(thread_id).split()) if thread_id is not None else ""
-    repo = " ".join(_text(cwd).split()) if cwd is not None else ""
-    head = " ".join(_text(expected_head).split()) if expected_head is not None else ""
-    details = [
-        part
-        for part in (
-            f"thread {thread}" if thread else "",
-            f"cwd {repo}" if repo else "",
-            f"expected_head {head}" if head else "",
-        )
-        if part
-    ]
+    ident = _plain(decision_id)
+    thread = _plain(thread_id) if thread_id is not None else ""
+    repo = _plain(cwd) if cwd is not None else ""
+    head = _plain(expected_head) if expected_head is not None else ""
+    target = _plain(review_target) if review_target is not None else ""
+    scopes = [p for p in map(_plain, scope_paths or ()) if p]
+    scope_text = ", ".join(scopes[:5]) + (f" (+{len(scopes) - 5} more)" if len(scopes) > 5 else "")
+    details = [p for p in (f"thread {thread}" if thread else "",
+        f"cwd {repo}" if repo else "",
+        f"review_target {target}" if target else "",
+        f"scope_paths {scope_text}" if scopes else "",
+        f"expected_head {head}" if head else "") if p]
     meta = f" ({', '.join(details)})" if details else ""
     if not authorize_writeback:
         return (
             f"Review pending relaypass decision {ident}{meta} via MCP "
             "(read-only; do not write back, modify repo code, or grant execution approval)."
         )
-    head_arg = f"expected_head={head}" if head else "expected_head"
+    if target or scopes:
+        scoped = [f"review_target={target}" if target else "", "scope_paths" if scopes else "", f"expected_head={head}" if head else ""]
+        git_args = ", ".join(p for p in scoped if p)
+    else:
+        git_args = f"expected_head={head}" if head else "expected_head"
     return (
         f"Review pending relaypass decision {ident}{meta} via MCP. "
         "Writeback authorized: submit one atomic relaypass_submit_decision call "
-        f"(with message_body, idempotency_key, and {head_arg}) and verify writeback_verified=true. "
+        f"(with message_body, idempotency_key, and {git_args}) and verify writeback_verified=true. "
         "Do not modify repo code or grant execution approval."
     )
 
@@ -271,10 +284,10 @@ def _render_decision_card(
     thread_id = _text(item.get("thread_id"))
     prompt = build_handoff_prompt("decision", decision_id, thread_id or None)
     writeback_prompt = build_decision_review_prompt(
-        decision_id, thread_id or None, cwd=cwd, expected_head=expected_head, authorize_writeback=True
-    )
+        decision_id, thread_id or None, cwd=cwd, expected_head=expected_head, authorize_writeback=True,
+        review_target=_text(item.get("review_target")) or None, scope_paths=_string_list(item.get("scope_paths")) or None)
     meta = _meta_bits([
-        ("thread", thread_id), ("job", _text(item.get("job_id"))),
+        ("thread", thread_id), ("target", _text(item.get("review_target"))), ("job", _text(item.get("job_id"))),
         ("by", _text(item.get("requested_by"))), ("", _text(item.get("created_at"))),
     ])
     options = _string_list(item.get("options"))

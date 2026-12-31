@@ -28,12 +28,15 @@ SERVER_INSTRUCTIONS = (
     "repository tools (relaypass_repo_status, relaypass_repo_diff supporting commit ranges via base_ref=\"revA..revB\" "
     "or base_ref plus head_ref, relaypass_repo_read).\n"
     "When the user authorizes reviewing or resolving a pending decision ticket (unless explicitly asked for read-only "
-    "review), complete the full writeback loop via relaypass_submit_decision, optionally posting the detailed review "
-    "atomically with message_body, idempotency_key, and expected_head, and confirm the returned persisted state "
-    "(decision_id, message_id, thread_state, writeback_verified).\n"
-    "Fail closed: never approve or pass when evidence is missing, HEAD drifted from the reviewed commit, or blocking "
-    "P0/P1 findings remain; never close unrelated pending decisions without explicit instruction; a code review pass "
-    "never implies execution or merge authorization."
+    "review), complete the full atomic writeback loop via relaypass_submit_decision with message_body, "
+    "idempotency_key, and review_target plus scope_paths (or expected_head), and confirm the returned persisted state "
+    "(decision_id, message_id, thread_state, writeback_verified, verified_head, head_verification_mode).\n"
+    "When concurrent unrelated commits advance repo HEAD while reviewed files are unchanged, pass review_target and "
+    "scope_paths (or rely on ticket-pinned review_target/scope_paths) so relaypass_submit_decision verifies ancestor "
+    "lineage and zero diff mechanically instead of falling back to non-atomic relaypass_post_message.\n"
+    "Fail closed: never approve or pass when evidence is missing, reviewed target/scope drifted or diverged from HEAD, "
+    "or blocking P0/P1 findings remain; never close unrelated pending decisions without explicit instruction; a code "
+    "review pass never implies execution or merge authorization."
 )
 
 PARSE_ERROR = -32700
