@@ -59,8 +59,8 @@ remote clients reach the same tools through the Streamable HTTP MCP transport on
 | `relaypass_thread_get` | Fetch one thread with message, pending decision, pending approval, and reservation counts plus `decision_summary` and decision/review details. |
 | `relaypass_post_message` | Append a structured thread message (role, kind, recipient, artifact refs, optional idempotency key). |
 | `relaypass_inbox` | Page through thread or global messages using a monotonic cursor. |
-| `relaypass_request_decision` | Pause a thread in `waiting_decision` with a bounded context packet, diff excerpt, options, and optional `supersede_decision_ids`. |
-| `relaypass_submit_decision` | Atomically resolve a pending decision ticket with optional review message (`message_body`), `idempotency_key`, `expected_head`, `cancel_decision_ids`, and `must_preserve` updates. |
+| `relaypass_request_decision` | Pause a thread in `waiting_decision` with a bounded context packet, diff excerpt, options, optional pinned `review_target`/`scope_paths`, optional `supersede_decision_ids`, and `handoff_prompt` / `review_prompt` wake-up prompts. |
+| `relaypass_submit_decision` | Atomically resolve a pending decision ticket with optional review message (`message_body`), `idempotency_key`, `expected_head` or path-scoped `review_target`/`scope_paths` verification, `cancel_decision_ids`, and `must_preserve` updates. |
 | `relaypass_decisions` | Read one decision ticket or list decision tickets filtered by thread or status. |
 | `relaypass_reserve_files` | Record an advisory time-bounded path reservation, report overlapping active reservations, and release by reservation ID. |
 | `relaypass_approvals` | Inspect one local approval ticket or list approval tickets filtered by status, thread, or job. |

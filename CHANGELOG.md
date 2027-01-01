@@ -4,6 +4,13 @@ All notable changes to `relaypass` (formerly `agent-relay`) are documented in th
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.6] - 2027-01-01 — Fail-Closed Path-Scoped Decision Writeback & Workbench Review Prompts
+
+### Added
+
+- **Fail-Closed Path-Scoped Decision Writeback Verification (`relaypass/mcp_decision_git.py`, `relaypass/mcp_hub_decisions.py`, `relaypass/hub_decisions.py`, `relaypass/hub_store.py`, `relaypass/mcp_server.py`, #87):** Decoupled the reviewed commit (`review_target`) and scoped paths (`scope_paths`) from live repository `expected_head` via additive nullable SQLite columns (`decisions.review_target`, `decisions.scope_paths_json`). When unrelated forward commits advance `HEAD` after review, `relaypass_submit_decision` verifies inside the SQLite write lock that `review_target` is an ancestor of live `HEAD`, that `review_target..HEAD` has zero diff on `scope_paths`, and that neither the working tree nor index has dirty or untracked changes under `scope_paths` (rejecting symlinks, path traversal, `.git` paths, gitlink/submodule boundaries, and ticket-vs-caller `review_target`/`scope_paths` mismatches fail-closed), returning `verified_head`, `verified_review_target`, `head_verification_mode` (`"exact_head"` or `"scoped_paths"`), and `verified_scope_paths` while preserving bare `expected_head` exact-HEAD semantics and unchanged MCP tool counts (`hub-review=16`, `full=40`).
+- **Decision Review Prompt Builder & Dual Copy Button (`relaypass/hub_workbench.py`, `relaypass/mcp_hub_decisions.py`, #86, #87):** Added `build_decision_review_prompt(...)` (supporting `cwd`, `expected_head`, `review_target`, `scope_paths`, and `authorize_writeback`) returned as `review_prompt` alongside `handoff_prompt` on `relaypass_request_decision`, and added a second `Copy writeback` button plus `target` metadata to Workbench snapshot decision cards.
+
 ## [2.4.5] - 2026-12-30 — MCP 2025-03-26 ToolAnnotations & Workflow-Guided Tool Descriptions
 
 ### Added
